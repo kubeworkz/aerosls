@@ -122,7 +122,7 @@ while IFS= read -r line; do
     g="$(printf '%s\n' "$line" | sed -n 's/.*TID \([0-9][0-9]*\) joins group \([0-9][0-9]*\).*/\2/p')"
     t="$(printf '%s\n' "$line" | sed -n 's/.*TID \([0-9][0-9]*\) joins group \([0-9][0-9]*\).*/\1/p')"
     [ -n "$g" ] || continue
-    if grep -aqF "[E7] futex wait: TID $g group $g " "$LOG" 2>/dev/null; then
+    if grep -aqE "\[E7\] futex wait: TID $g group $g [^]]*deadline=[1-9][0-9]* parked" "$LOG" 2>/dev/null; then
         gid="$g"
         ctid="$t"
         break
