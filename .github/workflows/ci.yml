@@ -1573,12 +1573,21 @@ jobs:
             tail -30 boot_rv.log >&2
             exit 1
           }
-          # 18 total = the smoke's 3 (A cold start, B, A reload) + the
-          # ready-queue demo's 15 (one per slice). Was -eq 3 from part 2
-          # until the demo's slices added theirs — a latent CI break the
-          # cadence stress work surfaced and fixed.
-          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv.log)" -eq 18 ] || {
-            echo "FAILED: expected exactly 18 lazy-saves (3 smoke + 15 demo slices)" >&2
+          # The smoke's 3 (A cold start, B, A reload) + the demo's own
+          # count. The demo saves exactly one owner row per armed slice
+          # start — the slices whose first fadd began with FS Off — and
+          # that is not the rotation count on a host that lets ticks land
+          # mid-work, so this is not the constant 18. Pin the
+          # RELATIONSHIP: every lazy-save in the run is the smoke's 3 plus
+          # the demo's count.
+          demo_lazy=$(grep -aoE 'lazy-saves during demo: [0-9]+' boot_rv.log | tail -1 | grep -oE '[0-9]+$' || true)
+          [ -n "$demo_lazy" ] || {
+            echo "FAILED: the ready-queue demo printed no lazy-save count" >&2
+            tail -30 boot_rv.log >&2
+            exit 1
+          }
+          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv.log)" -eq $((3 + demo_lazy)) ] || {
+            echo "FAILED: the run's lazy-saves are not the smoke's 3 + the demo's $demo_lazy" >&2
             tail -30 boot_rv.log >&2
             exit 1
           }
@@ -1600,9 +1609,12 @@ jobs:
           # rotates the running task (rv_scheduler_tick swaps the
           # trap-frame ctx image; the coroutine switch is left to the
           # boot-context entry/handoff only). FP state rides the fp_save
-          # owner rows, one lazy-save per slice = exactly 15 more after
-          # the smoke's 3, the preemption accounting (one tick rotation
-          # per slice boundary per task) is the same 15, and the
+          # owner rows, one lazy-save per slice whose first fadd began with
+          # FS Off (a mid-work entry keeps FS dirty and arms no trap), so
+          # this is NOT pinned to 15 — the demo's own line carries the
+          # count, and the total below is 3 + it. The
+          # preemption accounting (one tick rotation
+          # per slice boundary per task) is still exactly 15, and the
           # FAIRNESS probe holds at the ALL-HEAVY extreme: every task
           # ran the same 10x-heavy per-slice LCG work (1,000,000 each;
           # acc 0xf2dc5340 all three — the host-precomputed teeth) yet
@@ -1624,7 +1636,7 @@ jobs:
             tail -30 boot_rv.log >&2
             exit 1
           }
-          grep -a "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: 15 PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 (equal) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv.log || {
+          grep -aE "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: [0-9]+ \(armed [0-9]+\) PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 \(equal\) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv.log || {
             echo "FAILED: the ready-queue final rows/count did not hold in S-mode" >&2
             tail -30 boot_rv.log >&2
             exit 1
@@ -1707,9 +1719,16 @@ jobs:
             tail -30 boot_rv_m.log >&2
             exit 1
           }
-          # 18 total = the smoke's 3 + the demo's 15 per-slice lazy-saves.
-          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv_m.log)" -eq 18 ] || {
-            echo "FAILED: expected exactly 18 lazy-saves (3 smoke + 15 demo slices)" >&2
+          # The smoke's 3 + the demo's own count, same relationship as the
+          # S-mode leg: one lazy-save per armed slice start.
+          demo_lazy=$(grep -aoE 'lazy-saves during demo: [0-9]+' boot_rv_m.log | tail -1 | grep -oE '[0-9]+$' || true)
+          [ -n "$demo_lazy" ] || {
+            echo "FAILED: the ready-queue demo printed no lazy-save count" >&2
+            tail -30 boot_rv_m.log >&2
+            exit 1
+          }
+          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv_m.log)" -eq $((3 + demo_lazy)) ] || {
+            echo "FAILED: the run's lazy-saves are not the smoke's 3 + the demo's $demo_lazy" >&2
             tail -30 boot_rv_m.log >&2
             exit 1
           }
@@ -1723,8 +1742,8 @@ jobs:
           }
           # Design B part 3 + preemption follow-up: the three-task FP
           # ready queue on the bare-metal path too — the same preemptive
-          # tick-handler rotation + FP owner rows, 15 per-slice
-          # lazy-saves and 15 preemptions after the smoke's 3, plus the
+          # tick-handler rotation + FP owner rows (one lazy-save per armed
+          # slice start) and 15 preemptions after the smoke's 3, plus the
           # fairness probe (all-heavy extreme with exact accounting),
           # all at the tightened 2ms tick cadence (with the batched
           # preempt log + shortened lazy-save line keeping the print
@@ -1739,7 +1758,7 @@ jobs:
             tail -30 boot_rv_m.log >&2
             exit 1
           }
-          grep -a "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: 15 PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 (equal) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv_m.log || {
+          grep -aE "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: [0-9]+ \(armed [0-9]+\) PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 \(equal\) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv_m.log || {
             echo "FAILED: the ready-queue final rows/count did not hold in M-mode" >&2
             tail -30 boot_rv_m.log >&2
             exit 1
