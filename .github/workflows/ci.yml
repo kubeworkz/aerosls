@@ -1935,6 +1935,21 @@ jobs:
             echo "FAILED: RV64 FP gate teeth — a deliberate FP violation slipped through" >&2
             exit 1
           }
+          # The ready-queue demo's lazy-save count is keyed to the ARMED
+          # slice starts (each slice whose first fadd began with FS Off),
+          # not to a constant — so its teeth are a LOST save (delta one
+          # short) and a DOUBLED one (delta one over), which must each turn
+          # the demo's own line, and the ready-queue verdict, red while the
+          # clean kernel stays green.
+          # tools/simi/tests/rv64_fp_lazy_count_smoke.sh mutates the one
+          # g_fp_lazy_count++ in arch/riscv/trap_riscv.c, rebuilds, boots,
+          # asserts the line flipped the right way, and restores.
+          out=$(bash tools/simi/tests/rv64_fp_lazy_count_smoke.sh 2>&1) || true
+          echo "$out"
+          echo "$out" | grep -q "4 passed, 0 failed" || {
+            echo "FAILED: RV64 FP lazy-save count teeth — a lost or doubled save slipped through" >&2
+            exit 1
+          }
 
   arm64-guards:
     # M3 (docs/AeroSLS-SIMI-ARM-Backend-Plan-v0.1.md §6): the REAL
