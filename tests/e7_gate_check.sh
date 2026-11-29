@@ -1057,8 +1057,14 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     if [ "$(jval "$ard/restore.json" payloads)" = "0" ]; then
         # A recording even when nothing poured: facts are what the retry note
         # and a --replay read, and an attempt with no facts is indistinguishable
-        # from a broken directory.
+        # from a broken directory. `drill` belongs here for the same reason its
+        # absence was invisible: assert_artifacts() decides whether D1/D2 apply
+        # by reading it, so an omitted key made a refused pour on the DRILL
+        # build report "the recording says drill=0 (the plain gate image)" —
+        # the drill clauses were skipped and the build was misnamed, when the
+        # refusal is exactly the run whose drill evidence D1/D2 must judge.
         {
+            echo "drill=$DRILL"
             echo "payloads=0"
             echo "payload_skips=$(jval "$ard/restore.json" payload_skips)"
             echo "tooth=$(jval "$ard/restore.json" tooth)"
@@ -1222,16 +1228,29 @@ assert_group() {   # TG-2d: the two-thread barrier replay
 assert_selfkill() {
     local d="$1"
     local b="$d/boot1.log"
-    local stop exitl n tl el stop_span stop_deep
+    local stop exitl n tl el stop_span stop_deep sk_pid defer_line
     if [ ! -f "$b" ]; then
         bad "S1. the self-kill boot has no log at $b"
         return
     fi
-    if grep -aqF "[E7-GATE] self-kill:" "$b" && \
-       grep -aqE '\[PROC\] PID [0-9]+ kill deferred \(running\)' "$b"; then
-        ok "S1. the kill was requested while the tenant was RUNNING and process_kill() deferred it ($(grep -aoE 'self-kill: process_kill\(pid=[0-9]+\)' "$b" | head -1))"
+    # process_kill() has TWO deferral messages, and the gate tenant reaches the
+    # first one: it is a Linux thread-group leader, so kernel/process.c's group
+    # branch prints "group N kill deferred (member P running)" and returns
+    # before the non-group branch's "PID P kill deferred (running)". Both state
+    # the same thing — the task the stop asked to kill was RUNNING and was
+    # deferred — so both are accepted, and the pid they name must be the pid
+    # the request named: a deferral of some other task proves nothing.
+    sk_pid=$(grep -aoE 'self-kill: process_kill\(pid=[0-9]+\)' "$b" | head -1 | grep -oE '[0-9]+')
+    defer_line=""
+    if [ -n "$sk_pid" ]; then
+        defer_line=$(grep -aoE "\[PROC\] (PID $sk_pid kill deferred \(running\)|group [0-9]+ kill deferred \(member $sk_pid running\))" "$b" | head -1)
+    fi
+    if grep -aqF "[E7-GATE] self-kill:" "$b" && [ -n "$defer_line" ]; then
+        ok "S1. the kill was requested while the tenant was RUNNING and process_kill() deferred it ($(grep -aoF "[E7-GATE] self-kill: process_kill(pid=$sk_pid)" "$b" | head -1); ${defer_line})"
+    elif [ -z "$sk_pid" ]; then
+        bad "S1. no self-kill request line naming a pid — the stop arm did not fire"
     else
-        bad "S1. the self-kill request or its deferral line is missing — the stop arm did not fire, or process_kill() did not see the task RUNNING"
+        bad "S1. the kill of pid $sk_pid was not deferred as RUNNING — no 'PID $sk_pid kill deferred (running)' and no 'group N kill deferred (member $sk_pid running)': process_kill() did not see the task RUNNING"
     fi
     if grep -aqE "\[PROC\] PID [0-9]+ '[^']*' deferred teardown \(killed while running\)" "$b"; then
         ok "S2. the scheduler's deferred branch tore the tenant down ($(grep -aoE "\[PROC\] PID [0-9]+ '[^']*' deferred teardown" "$b" | head -1))"
