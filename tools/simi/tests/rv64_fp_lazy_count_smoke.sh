@@ -11,8 +11,9 @@
 # now counts ARMED SLICE STARTS (each slice whose first fadd begins with
 # sstatus.FS=Off) and requires the delta to equal that count exactly. This
 # smoke proves the new tooth can fail, the repo's rule for every guard:
-#   * tooth 0 (sanity): the CLEAN kernel boots green — "ready queue: ALL
-#     PASS" with saves == armed — so the teeth below are meaningful.
+#   * tooth 0 (sanity): the CLEAN kernel boots green on BOTH paths — "ready
+#     queue: ALL PASS" with saves == armed — so the teeth below are
+#     meaningful.
 #   * tooth 1 (one save LOST): make the trap handler skip exactly one
 #     lazy-save count (the first one the demo takes). The armed count is
 #     untouched, so the delta must come out ONE SHORT and the demo's own
@@ -22,15 +23,30 @@
 #     way. A tooth that only caught under-counts would let a re-trap (the
 #     spurious 11th lazy-save this demo's history is about) through.
 #
+# ─── Both boot paths, because the CI greps both ────────────────────────────
+# The kernel has two boot paths from the same sources: the S-mode build
+# (sls_riscv_kernel.elf, under OpenSBI, powers off via SBI_SRST) and the
+# bare-metal M-mode build (sls_riscv_kernel_m.elf, `-bios none`, a direct
+# payload that HALTs — no firmware, so QEMU is killed by the timeout,
+# rc=124). The riscv-guards job greps the same demo line on both legs, so
+# teeth 0/1/2 (and the restore leg) each build both ELFs, boot both, and
+# require the same verdict on each: a mutation that only reddened the S-mode
+# leg would leave the M-mode guard unproven. Every M-mode leg also requires
+# the halt's own `[SYSCALL] SYS_SLS_EXIT, code=42` report (which the CI greps
+# too), so a log truncated before/after the demo cannot be read as a red line
+# — "no line because the boot died" is reported as exactly that.
+#
 # Both mutations are inserted into arch/riscv/trap_riscv.c at the single
-# `g_fp_lazy_count++` the lazy-save branch has; the smoke asserts the
-# mutation APPLIED (the injected marker is in the file) before it believes a
-# red line, so a pattern that drifts out of the source fails as a stale
-# tooth instead of passing because nothing changed. The skip is aimed at the
-# 4th save — the smoke's three round-trip saves come first, so the demo's
-# first save is the 4th. If that ordering ever changes the mutation lands
-# outside the demo, the line stays green, and tooth 1/2 fail loudly with
-# "the mutation no longer lands inside the demo" for the same reason.
+# `g_fp_lazy_count++` the lazy-save branch has (that file is compiled into
+# both builds). The smoke asserts the mutation APPLIED (the injected marker
+# is in the file) before it believes a red line, so a pattern that drifts out
+# of the source fails as a stale tooth instead of passing because nothing
+# changed. The skip is aimed at the 4th save — the smoke's three round-trip
+# saves come first on BOTH paths (the CI total check is 3 + the demo's count
+# on each leg), so the demo's first save is the 4th. If that ordering ever
+# changes the mutation lands outside the demo, the line stays green, and
+# tooth 1/2 fail loudly with "the mutation no longer lands inside the demo"
+# for the same reason.
 #
 # Deliberately NOT globbed by tests/run_guard_smokes.sh (needs the
 # riscv64-unknown-elf toolchain AND qemu-system-riscv64): the riscv-guards
@@ -47,11 +63,11 @@ for t in riscv64-unknown-elf-gcc qemu-system-riscv64; do
     }
 done
 
-KERNEL=sls_riscv_kernel.elf      # the S-mode build: the demo runs on it too
+KERNEL_S=sls_riscv_kernel.elf    # S-mode: OpenSBI, SBI_SRST poweroff
+KERNEL_M=sls_riscv_kernel_m.elf  # bare-metal M-mode: `-bios none`, halts
 TRAP=arch/riscv/trap_riscv.c     # the one `g_fp_lazy_count++` the teeth mutate
 TMP=/tmp/rv64_fp_lazy_count_smoke
 mkdir -p "$TMP"
-LOG="$TMP/boot.log"
 
 # The smoke edits a kernel source in place; save it and guarantee the
 # restore even if the script dies mid-run (the explicit restore step below
@@ -63,65 +79,151 @@ trap 'cp "$TMP/save_trap_riscv.c" "$TRAP" 2>/dev/null || true' EXIT
 pass=0
 fail=0
 
-echo "RV64 FP lazy-save count smoke"
-echo "============================"
+echo "RV64 FP lazy-save count smoke (S-mode + bare-metal M-mode)"
+echo "=========================================================="
 echo
 
-# Prints "<saves> <armed> <verdict>" for the demo's own line, or nothing.
+# Prints "lazy-saves during demo: <saves> (armed <armed>) <verdict>" for the
+# demo's own line, or nothing.
 demo_line() {
     grep -aoE 'lazy-saves during demo: [0-9]+ \(armed [0-9]+\) (PASS|FAIL)' "$1" 2>/dev/null | tail -1
 }
-fields() {   # $1 = demo line -> "saves armed verdict"
-    printf '%s' "$1" | sed -E 's/.*demo: ([0-9]+) \(armed ([0-9]+)\) (PASS|FAIL).*/\1 \2 \3/'
+
+# Fills SAVES / ARMED / VERDICT from the demo line in $1; fails if absent.
+parse_demo() {
+    local line
+    SAVES=''; ARMED=''; VERDICT=''
+    line="$(demo_line "$1")"
+    [ -n "$line" ] || return 1
+    SAVES=$(printf '%s' "$line"  | sed -E 's/.*demo: ([0-9]+).*/\1/')
+    ARMED=$(printf '%s' "$line"  | sed -E 's/.*armed ([0-9]+)\).*/\1/')
+    VERDICT=$(printf '%s' "$line" | sed -E 's/.*(PASS|FAIL)$/\1/')
 }
 
-# Builds the S-mode kernel and boots it (it powers the machine off via
-# SBI_SRST, rc=0), leaving the log at $LOG. The FIRST boot of a session can
-# be slow on a loaded host (cold page cache, WSL still warming), and a sanity
-# leg that timed out would read exactly like a broken guard — so a boot is
-# retried once, and every failure prints its make/qemu return code and the
-# log tail instead of a bare "did not build or boot".
-build_and_boot() {
-    make "$KERNEL" >"$TMP/make.log" 2>&1
-    mrc=$?
-    if [ "$mrc" -ne 0 ]; then
-        echo "  build failed — make $KERNEL exited $mrc (last lines below)" >&2
-        tail -5 "$TMP/make.log" >&2
-        return 1
-    fi
-    attempt=1
+# Builds BOTH boot-path ELFs from the (possibly mutated) sources in one make
+# pass; leaves its log at $TMP/make.log.
+build_kernels() {
+    make "$KERNEL_S" "$KERNEL_M" >"$TMP/make.log" 2>&1
+}
+
+# The boot reached its end on that leg. On the M-mode leg the demo runs, then
+# the kernel reports the exit syscall and HALTs (no firmware to power off), so
+# that report is the marker — the CI greps it too. The S-mode leg's end is its
+# rc=0 SBI_SRST poweroff, which boot_leg already checked.
+boot_reached_end() {
+    [ "$1" = m ] || return 0
+    grep -aq '\[SYSCALL\] SYS_SLS_EXIT, code=42' "$TMP/boot_m.log"
+}
+
+# Boots one leg: s (S-mode, must power off rc=0) or m (bare-metal, must run to
+# its halt so the timeout kills qemu, rc=124 — exactly the CI expectation;
+# rc=0 there means it exited without firmware, which CI also treats as a
+# failure). Log at $TMP/boot_<mode>.log. The FIRST boot of a session can be
+# slow on a loaded host (cold page cache, WSL still warming), and a sanity leg
+# that timed out would read exactly like a broken guard — so a boot is retried
+# once, and every failure prints the return code meaning instead of a bare
+# "did not build or boot".
+boot_leg() {
+    local mode="$1" log="$TMP/boot_$1.log" attempt=1 rc
     while [ "$attempt" -le 2 ]; do
-        rm -f "$LOG"
-        timeout 60 qemu-system-riscv64 -M virt -bios default -kernel "$KERNEL" \
-            -m 1G -smp 4 -display none -serial "file:$LOG" -no-reboot >/dev/null 2>&1
-        rc=$?
-        [ "$rc" -eq 0 ] && return 0
-        echo "  boot attempt $attempt exited rc=$rc (a kernel that powered off via SBI_SRST returns 0)" >&2
+        rm -f "$log"
+        if [ "$mode" = s ]; then
+            timeout 60 qemu-system-riscv64 -M virt -bios default -kernel "$KERNEL_S" \
+                -m 1G -smp 4 -display none -serial "file:$log" -no-reboot >/dev/null 2>&1
+            rc=$?
+            [ "$rc" -eq 0 ] && return 0
+            echo "  boot (S-mode) attempt $attempt exited rc=$rc (a kernel that powered off via SBI_SRST returns 0)" >&2
+        else
+            timeout 60 qemu-system-riscv64 -M virt -bios none -kernel "$KERNEL_M" \
+                -m 4G -smp 4 -display none -serial "file:$log" -no-reboot >/dev/null 2>&1
+            rc=$?
+            [ "$rc" -eq 124 ] && return 0
+            echo "  boot (M-mode) attempt $attempt exited rc=$rc (a bare-metal kernel halts, so the timeout kills qemu: rc=124)" >&2
+        fi
         attempt=$((attempt + 1))
     done
-    tail -6 "$LOG" >&2
+    tail -6 "$log" >&2
     return 1
 }
 
-# ── tooth 0: the CLEAN kernel's demo is green and its numbers agree —
-# ── the sanity leg that makes the two mutations below meaningful.
-echo "tooth 0: the clean kernel's demo is green with saves == armed"
-if build_and_boot; then
-    line="$(demo_line "$LOG")"
-    read -r saves armed verdict <<EOF
-$(fields "$line")
-EOF
-    if [ "$verdict" = "PASS" ] && [ "${saves:-x}" = "${armed:-y}" ] \
-       && grep -aq '\[TASK\] ready queue: ALL PASS' "$LOG"; then
-        echo "  PASS  clean: saves=$saves armed=$armed, ready queue ALL PASS"
-        pass=$((pass + 1))
-    else
-        echo "  FAIL  clean kernel is not green (saves=${saves:-?} armed=${armed:-?} verdict=${verdict:-?}) — the tooth would be meaningless"
-        grep -a 'fp_save rows\|ready queue' "$LOG" | tail -2 >&2
-        fail=$((fail + 1))
+# Rebuilds, boots BOTH legs, and runs checker <mode> [want] on each; the pass
+# is only awarded if both legs agree. Prints one line per leg.
+run_legs() {
+    local checker="$1" want="${2:-}" mode ok=1
+    if ! build_kernels; then
+        echo "  FAIL  the kernels did not build — make exited $? (last lines below)"
+        tail -5 "$TMP/make.log" >&2
+        return 1
     fi
+    for mode in s m; do
+        if boot_leg "$mode"; then
+            # shellcheck disable=SC2086 # want is an optional numeric argument
+            "$checker" "$mode" $want || ok=0
+        else
+            echo "  FAIL  $mode: the kernel did not build or boot (see the diagnostics above)"
+            ok=0
+        fi
+    done
+    return $((1 - ok))
+}
+
+# Clean leg: green demo line, saves == armed, ready queue ALL PASS, and the log
+# proves the boot actually got to and past the demo.
+check_clean() {
+    local mode="$1" log="$TMP/boot_$1.log"
+    if ! parse_demo "$log"; then
+        echo "  FAIL  $mode: no lazy-save demo line — the boot did not reach the demo"
+        grep -a '\[TASK\] three-task\|ready queue' "$log" | tail -2 >&2
+        return 1
+    fi
+    if [ "$VERDICT" = PASS ] && [ "$SAVES" = "$ARMED" ] \
+       && grep -aq '\[TASK\] ready queue: ALL PASS' "$log" \
+       && boot_reached_end "$mode"; then
+        echo "  PASS  $mode: saves=$SAVES armed=$ARMED, ready queue ALL PASS"
+        return 0
+    fi
+    echo "  FAIL  $mode: the clean kernel is not green (saves=$SAVES armed=$ARMED verdict=$VERDICT) — this leg's tooth would be meaningless"
+    grep -a 'fp_save rows\|ready queue\|SYS_SLS_EXIT' "$log" | tail -3 >&2
+    return 1
+}
+
+# Mutant leg: want=-1 (one save lost) or +1 (one doubled). The demo line must
+# go FAIL with saves == armed+want, the ready-queue verdict must go red, and
+# the boot must still reach its end (a boot that died early is not a tooth).
+check_mutant() {
+    local mode="$1" want="$2" log expected
+    log="$TMP/boot_$mode.log"
+    if ! parse_demo "$log"; then
+        echo "  FAIL  $mode: the mutant printed no lazy-save demo line — the boot did not reach the demo"
+        grep -a '\[TASK\] three-task\|ready queue' "$log" | tail -2 >&2
+        return 1
+    fi
+    expected=$((ARMED + want))
+    if [ "$VERDICT" = FAIL ] && [ "$SAVES" -eq "$expected" ] \
+       && grep -aq '\[TASK\] ready queue: FAIL' "$log" \
+       && boot_reached_end "$mode"; then
+        if [ "$want" -lt 0 ]; then
+            echo "  PASS  $mode: lost save caught: saves=$SAVES armed=$ARMED (one short), ready queue FAIL"
+        else
+            echo "  PASS  $mode: doubled save caught: saves=$SAVES armed=$ARMED (one over), ready queue FAIL"
+        fi
+        return 0
+    fi
+    if [ "$VERDICT" = PASS ] && [ "$SAVES" = "$ARMED" ]; then
+        echo "  FAIL  $mode: the mutation no longer lands inside the demo (green line) — stale tooth, re-aim the skip"
+        return 1
+    fi
+    echo "  FAIL  $mode: the mutation was not caught as expected (saves=$SAVES armed=$ARMED verdict=$VERDICT, wanted saves=$expected FAIL)"
+    grep -a 'fp_save rows\|ready queue\|SYS_SLS_EXIT' "$log" | tail -3 >&2
+    return 1
+}
+
+# ── tooth 0: the CLEAN kernel's demo is green on both paths and its numbers
+# ── agree — the sanity leg that makes the two mutations below meaningful.
+echo "tooth 0: the clean kernel's demo is green with saves == armed on both boot paths"
+if run_legs check_clean; then
+    pass=$((pass + 1))
 else
-    echo "  FAIL  the clean kernel did not build or boot (see the diagnostics above)"
     fail=$((fail + 1))
 fi
 echo
@@ -129,29 +231,14 @@ echo
 # ── tooth 1: ONE SAVE LOST. Skip the count for the demo's first save (the
 # ── 4th overall: the FP smoke's three come first). The armed counter still
 # ── records that slice, so the delta is one SHORT of what the demo owes.
-echo "tooth 1: a lost lazy-save turns the demo's line red (delta one short)"
+echo "tooth 1: a lost lazy-save turns the demo's line red on both boot paths (delta one short)"
 sed -i 's/^            g_fp_lazy_count++;$/            { static int fp_save_teeth; if (++fp_save_teeth != 4) g_fp_lazy_count++; }/' "$TRAP"
 if ! grep -q 'fp_save_teeth' "$TRAP"; then
     echo "  FAIL  the lost-save mutation did not apply — the 'g_fp_lazy_count++;' anchor moved. Fix the pattern."
     fail=$((fail + 1))
-elif build_and_boot; then
-    line="$(demo_line "$LOG")"
-    read -r saves armed verdict <<EOF
-$(fields "$line")
-EOF
-    if [ "$verdict" = "FAIL" ] && grep -aq '\[TASK\] ready queue: FAIL' "$LOG" \
-       && [ -n "${saves:-}" ] && [ "$saves" -eq $((armed - 1)) ]; then
-        echo "  PASS  lost save caught: saves=$saves armed=$armed, ready queue FAIL"
-        pass=$((pass + 1))
-    elif [ "$verdict" = "PASS" ]; then
-        echo "  FAIL  the mutation no longer lands inside the demo (green line) — stale tooth, re-aim the skip"
-        fail=$((fail + 1))
-    else
-        echo "  FAIL  a lost save was not caught as such (saves=${saves:-?} armed=${armed:-?} verdict=${verdict:-?})"
-        fail=$((fail + 1))
-    fi
+elif run_legs check_mutant -1; then
+    pass=$((pass + 1))
 else
-    echo "  FAIL  the lost-save mutant did not build or boot"
     fail=$((fail + 1))
 fi
 echo
@@ -159,54 +246,31 @@ echo
 # ── tooth 2: ONE SAVE DOUBLED. Count the same save twice: the delta is one
 # ── OVER the armed count, the mirror image of tooth 1 (this is the
 # ── spurious-re-trap class the demo's history is about).
-echo "tooth 2: a doubled lazy-save turns the demo's line red (delta one over)"
+echo "tooth 2: a doubled lazy-save turns the demo's line red on both boot paths (delta one over)"
 cp "$TMP/save_trap_riscv.c" "$TRAP"
 sed -i 's/^            g_fp_lazy_count++;$/            { static int fp_save_teeth; g_fp_lazy_count++; if (++fp_save_teeth == 4) g_fp_lazy_count++; }/' "$TRAP"
 if ! grep -q 'fp_save_teeth' "$TRAP"; then
     echo "  FAIL  the doubled-save mutation did not apply — the 'g_fp_lazy_count++;' anchor moved. Fix the pattern."
     fail=$((fail + 1))
-elif build_and_boot; then
-    line="$(demo_line "$LOG")"
-    read -r saves armed verdict <<EOF
-$(fields "$line")
-EOF
-    if [ "$verdict" = "FAIL" ] && grep -aq '\[TASK\] ready queue: FAIL' "$LOG" \
-       && [ -n "${saves:-}" ] && [ "$saves" -eq $((armed + 1)) ]; then
-        echo "  PASS  doubled save caught: saves=$saves armed=$armed, ready queue FAIL"
-        pass=$((pass + 1))
-    elif [ "$verdict" = "PASS" ]; then
-        echo "  FAIL  the mutation no longer lands inside the demo (green line) — stale tooth, re-aim the skip"
-        fail=$((fail + 1))
-    else
-        echo "  FAIL  a doubled save was not caught as such (saves=${saves:-?} armed=${armed:-?} verdict=${verdict:-?})"
-        fail=$((fail + 1))
-    fi
+elif run_legs check_mutant 1; then
+    pass=$((pass + 1))
 else
-    echo "  FAIL  the doubled-save mutant did not build or boot"
     fail=$((fail + 1))
 fi
 echo
 
-# ── restore: revert the mutant and rebuild, so the tree and the on-disk
-# ── ELF are clean again (the EXIT trap also restores the source).
-echo "restore: revert the mutant and rebuild"
-if cp "$TMP/save_trap_riscv.c" "$TRAP" \
-   && ! grep -q 'fp_save_teeth' "$TRAP" \
-   && build_and_boot; then
-    line="$(demo_line "$LOG")"
-    read -r saves armed verdict <<EOF
-$(fields "$line")
-EOF
-    if [ "$verdict" = "PASS" ] && [ "${saves:-x}" = "${armed:-y}" ] \
-       && grep -aq '\[TASK\] ready queue: ALL PASS' "$LOG"; then
-        echo "  PASS  restored tree is clean and green again"
+# ── restore: revert the mutant and rebuild, so the tree and the on-disk ELFs
+# ── are clean again (the EXIT trap also restores the source).
+echo "restore: revert the mutant, rebuild both ELFs and re-boot both paths"
+if cp "$TMP/save_trap_riscv.c" "$TRAP" && ! grep -q 'fp_save_teeth' "$TRAP"; then
+    if run_legs check_clean; then
+        echo "  PASS  restored tree is clean and green on both paths again"
         pass=$((pass + 1))
     else
-        echo "  FAIL  restored tree is not green (saves=${saves:-?} armed=${armed:-?} verdict=${verdict:-?})"
         fail=$((fail + 1))
     fi
 else
-    echo "  FAIL  restore failed — the tree is dirty or the rebuild broke"
+    echo "  FAIL  restore failed — the tree is still dirty"
     fail=$((fail + 1))
 fi
 echo

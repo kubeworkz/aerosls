@@ -1942,8 +1942,12 @@ jobs:
           # the demo's own line, and the ready-queue verdict, red while the
           # clean kernel stays green.
           # tools/simi/tests/rv64_fp_lazy_count_smoke.sh mutates the one
-          # g_fp_lazy_count++ in arch/riscv/trap_riscv.c, rebuilds, boots,
-          # asserts the line flipped the right way, and restores.
+          # g_fp_lazy_count++ in arch/riscv/trap_riscv.c, rebuilds, and
+          # proves each mutation on BOTH boot paths the two boots below
+          # grep — the S-mode OpenSBI leg and the bare-metal M-mode leg —
+          # asserting the line flipped the right way on each, then
+          # restores. A mutation that only reddened one leg would leave the
+          # other leg's guard unproven.
           out=$(bash tools/simi/tests/rv64_fp_lazy_count_smoke.sh 2>&1) || true
           echo "$out"
           echo "$out" | grep -q "4 passed, 0 failed" || {
