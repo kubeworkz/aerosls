@@ -27,14 +27,21 @@
 # The kernel has two boot paths from the same sources: the S-mode build
 # (sls_riscv_kernel.elf, under OpenSBI, powers off via SBI_SRST) and the
 # bare-metal M-mode build (sls_riscv_kernel_m.elf, `-bios none`, a direct
-# payload that HALTs — no firmware, so QEMU is killed by the timeout,
-# rc=124). The riscv-guards job greps the same demo line on both legs, so
+# payload that HALTs — no firmware to power the machine off, so QEMU has to be
+# stopped and the CI accepts rc=124). The riscv-guards job greps the same demo
+# line on both legs, so
 # teeth 0/1/2 (and the restore leg) each build both ELFs, boot both, and
 # require the same verdict on each: a mutation that only reddened the S-mode
 # leg would leave the M-mode guard unproven. Every M-mode leg also requires
 # the halt's own `[SYSCALL] SYS_SLS_EXIT, code=42` report (which the CI greps
 # too), so a log truncated before/after the demo cannot be read as a red line
 # — "no line because the boot died" is reported as exactly that.
+#
+# The M-mode boots do not sit out the CI's full 60s deadline four times (that
+# was ~4 min of the job): the smoke watches the serial log and stops QEMU as
+# soon as the halt report is on disk — the same stop the CI's `timeout` makes,
+# just not waited for — and reports 124 for it, so the accepted result stays
+# "rc=124" and the halt marker is still required.
 #
 # Both mutations are inserted into arch/riscv/trap_riscv.c at the single
 # `g_fp_lazy_count++` the lazy-save branch has (that file is compiled into
@@ -69,12 +76,19 @@ TRAP=arch/riscv/trap_riscv.c     # the one `g_fp_lazy_count++` the teeth mutate
 TMP=/tmp/rv64_fp_lazy_count_smoke
 mkdir -p "$TMP"
 
+# The bare-metal M-mode boot's LAST write: the kernel reports the exit syscall
+# and halts (no firmware to power off). It doubles as this smoke's cutoff —
+# once it is on disk, everything the boot printed before it, the demo line
+# included, is already there.
+HALT_MARK='[SYSCALL] SYS_SLS_EXIT, code=42'
+
 # The smoke edits a kernel source in place; save it and guarantee the
 # restore even if the script dies mid-run (the explicit restore step below
 # also re-asserts it). No git dependency: the backup travels with the script
 # across WSL/Git Bash/CI alike.
 cp "$TRAP" "$TMP/save_trap_riscv.c"
-trap 'cp "$TMP/save_trap_riscv.c" "$TRAP" 2>/dev/null || true' EXIT
+QPID=''   # the live M-mode QEMU, so an interrupted run does not leave it behind
+trap 'if [ -n "${QPID:-}" ]; then kill "$QPID" 2>/dev/null; fi; cp "$TMP/save_trap_riscv.c" "$TRAP" 2>/dev/null || true' EXIT
 
 pass=0
 fail=0
@@ -112,13 +126,44 @@ build_kernels() {
 # rc=0 SBI_SRST poweroff, which boot_leg already checked.
 boot_reached_end() {
     [ "$1" = m ] || return 0
-    grep -aq '\[SYSCALL\] SYS_SLS_EXIT, code=42' "$TMP/boot_m.log"
+    grep -aqF "$HALT_MARK" "$TMP/boot_m.log"
 }
 
-# Boots one leg: s (S-mode, must power off rc=0) or m (bare-metal, must run to
-# its halt so the timeout kills qemu, rc=124 — exactly the CI expectation;
-# rc=0 there means it exited without firmware, which CI also treats as a
-# failure). Log at $TMP/boot_<mode>.log. The FIRST boot of a session can be
+# Boots the bare-metal M-mode kernel and STOPS it at its halt report instead of
+# waiting out the CI's 60s deadline: the marker is the boot's last write, so
+# everything before it is already on disk when it appears, and stopping there
+# captures exactly what the CI's `timeout 60` kill would. Sets BOOT_RC: 124 for
+# that stop (the CI-accepted result, now produced deliberately), qemu's own
+# status otherwise. A boot that never reaches the halt still runs to the 60s
+# deadline and is stopped the same way — its missing marker is what the teeth
+# report, with the log tail, rather than a bogus rc taking the blame.
+boot_m() {
+    local log="$1" deadline
+    qemu-system-riscv64 -M virt -bios none -kernel "$KERNEL_M" \
+        -m 4G -smp 4 -display none -serial "file:$log" -no-reboot >/dev/null 2>&1 &
+    QPID=$!
+    deadline=$((SECONDS + 60))
+    while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$QPID" 2>/dev/null; do
+        grep -aqF "$HALT_MARK" "$log" 2>/dev/null && break
+        sleep 0.2
+    done
+    if kill -0 "$QPID" 2>/dev/null; then
+        kill -TERM "$QPID" 2>/dev/null
+        wait "$QPID" 2>/dev/null
+        QPID=''
+        BOOT_RC=124
+        return 0
+    fi
+    wait "$QPID" 2>/dev/null
+    BOOT_RC=$?
+    QPID=''
+    return 0
+}
+
+# Boots one leg: s (S-mode, must power off rc=0) or m (bare-metal, stopped at
+# its halt report as rc=124 — exactly the CI expectation; rc=0 there means it
+# exited without firmware, which CI also treats as a failure). Log at
+# $TMP/boot_<mode>.log. The FIRST boot of a session can be
 # slow on a loaded host (cold page cache, WSL still warming), and a sanity leg
 # that timed out would read exactly like a broken guard — so a boot is retried
 # once, and every failure prints the return code meaning instead of a bare
@@ -134,11 +179,10 @@ boot_leg() {
             [ "$rc" -eq 0 ] && return 0
             echo "  boot (S-mode) attempt $attempt exited rc=$rc (a kernel that powered off via SBI_SRST returns 0)" >&2
         else
-            timeout 60 qemu-system-riscv64 -M virt -bios none -kernel "$KERNEL_M" \
-                -m 4G -smp 4 -display none -serial "file:$log" -no-reboot >/dev/null 2>&1
-            rc=$?
+            boot_m "$log"
+            rc=$BOOT_RC
             [ "$rc" -eq 124 ] && return 0
-            echo "  boot (M-mode) attempt $attempt exited rc=$rc (a bare-metal kernel halts, so the timeout kills qemu: rc=124)" >&2
+            echo "  boot (M-mode) attempt $attempt exited rc=$rc before its halt (a bare-metal kernel halts: the smoke's stop reports 124; rc=0 means it exited without firmware)" >&2
         fi
         attempt=$((attempt + 1))
     done
