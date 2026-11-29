@@ -41,7 +41,9 @@
 # was ~4 min of the job): the smoke watches the serial log and stops QEMU as
 # soon as the halt report is on disk — the same stop the CI's `timeout` makes,
 # just not waited for — and reports 124 for it, so the accepted result stays
-# "rc=124" and the halt marker is still required.
+# "rc=124" and the halt marker is still required. A boot that dies on its own
+# is never mistaken for that stop: it reports the rc it really exited with, at
+# once, together with the log tail.
 #
 # Both mutations are inserted into arch/riscv/trap_riscv.c at the single
 # `g_fp_lazy_count++` the lazy-save branch has (that file is compiled into
@@ -129,31 +131,45 @@ boot_reached_end() {
     grep -aqF "$HALT_MARK" "$TMP/boot_m.log"
 }
 
+# True while the background QEMU is still RUNNING. `kill -0` alone is not
+# enough: a child that has exited but not yet been reaped still answers it, so
+# a boot that crashed at startup looked alive, the loop ran out the whole 60s
+# deadline, and the crash was reported as the deliberate stop. A finished child
+# drops out of `jobs -r`, so the pair separates "still running" from "already
+# gone" in one poll — and `wait` afterwards still yields the status it exited
+# with.
+qemu_running() {
+    kill -0 "$QPID" 2>/dev/null && jobs -rp | grep -qx "$QPID"
+}
+
 # Boots the bare-metal M-mode kernel and STOPS it at its halt report instead of
 # waiting out the CI's 60s deadline: the marker is the boot's last write, so
 # everything before it is already on disk when it appears, and stopping there
 # captures exactly what the CI's `timeout 60` kill would. Sets BOOT_RC: 124 for
 # that stop (the CI-accepted result, now produced deliberately), qemu's own
-# status otherwise. A boot that never reaches the halt still runs to the 60s
-# deadline and is stopped the same way — its missing marker is what the teeth
-# report, with the log tail, rather than a bogus rc taking the blame.
+# status when it exited by itself — so a startup crash reports its real rc at
+# once, with the caller's log tail, instead of masquerading as the stop. A boot
+# that is alive but never reaches the halt still runs to the 60s deadline and
+# is stopped the same way; its missing marker is what the teeth then report.
 boot_m() {
     local log="$1" deadline
     qemu-system-riscv64 -M virt -bios none -kernel "$KERNEL_M" \
         -m 4G -smp 4 -display none -serial "file:$log" -no-reboot >/dev/null 2>&1 &
     QPID=$!
     deadline=$((SECONDS + 60))
-    while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$QPID" 2>/dev/null; do
+    while [ "$SECONDS" -lt "$deadline" ] && qemu_running; do
         grep -aqF "$HALT_MARK" "$log" 2>/dev/null && break
         sleep 0.2
     done
-    if kill -0 "$QPID" 2>/dev/null; then
+    if qemu_running; then
         kill -TERM "$QPID" 2>/dev/null
         wait "$QPID" 2>/dev/null
         QPID=''
         BOOT_RC=124
         return 0
     fi
+    # It stopped on its own (a crash, or an exit without firmware): report the
+    # status it really exited with rather than the stop we did not make.
     wait "$QPID" 2>/dev/null
     BOOT_RC=$?
     QPID=''
@@ -182,7 +198,7 @@ boot_leg() {
             boot_m "$log"
             rc=$BOOT_RC
             [ "$rc" -eq 124 ] && return 0
-            echo "  boot (M-mode) attempt $attempt exited rc=$rc before its halt (a bare-metal kernel halts: the smoke's stop reports 124; rc=0 means it exited without firmware)" >&2
+            echo "  boot (M-mode) attempt $attempt exited rc=$rc on its own before its halt — a crash, not the deliberate stop (rc=124 is the stop; rc=0 means it exited without firmware)" >&2
         fi
         attempt=$((attempt + 1))
     done
