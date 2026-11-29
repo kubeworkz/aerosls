@@ -1058,6 +1058,48 @@ jobs:
         working-directory: aerosls2
         timeout-minutes: 40
 
+      # ─── E7 gate: the live run, and its teeth ────────────────────────────
+      # B1–B7 and D1–D2 are the clauses the Linux ABI shim's gate is accepted
+      # on, and the four breaks (descriptor, no-fd, no-heap, fs_base) are the
+      # proof those clauses can fail. Both existed only as hand runs on a build
+      # host: tests/e7_gate_check.sh said so in its own header, and a replay or
+      # a tooth that rotted between runs failed only where somebody remembered
+      # to type the command. This job is where they can run (make + QEMU), so
+      # both arms run here on every push, after TG-2d — the same reasoning that
+      # put that arm here, one gate over.
+      #
+      # Each arm builds its OWN image, exactly as TG-2d does: --live compiles
+      # the drill profile (`E7_SLOW_BOOT=1`, which makes the replay's boot
+      # outlast the old fixed wait bound with a sidecar RUNNING) and --teeth
+      # compiles the tooth profile (`E7_TOOTH=1`); both are build-time sidecar
+      # profiles, and a shipped image must never carry one. The plain ISO from
+      # the step above is therefore not reused. The two builds are incremental
+      # after the E3 ISO step, so the arms pay the config-stamp rebuild, not a
+      # cold tree.
+      #
+      # `timeout-minutes` bounds a wedged boot the way TG-2d's does. Each arm
+      # already bounds its own waits (E7G_WORKLOAD_S at 900 s, the drill's
+      # progress-bounded spawn window, three attempts per tooth), but a QEMU
+      # that never reaches its markers under TCG must not hold the single
+      # runner. The ceilings are the measured runs with headroom: --live takes
+      # ~15 min on this host and --teeth ~40 (one capture, five replays, of
+      # which the 512 KiB firstuser build is the slow part). E7G_ARTIFACTS
+      # keeps each arm's boot logs, facts and route reports under the runner's
+      # temp dir, so a red clause can be read after the job instead of re-run.
+      - name: E7 gate live arm (drill build, one capture, one replay, B1–B7 + D1–D2)
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-live
+        run: bash tests/e7_gate_check.sh --live
+        working-directory: aerosls2
+        timeout-minutes: 40
+
+      - name: E7 gate teeth arm (one capture, five replays, four breaks by name)
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-teeth
+        run: bash tests/e7_gate_check.sh --teeth
+        working-directory: aerosls2
+        timeout-minutes: 60
+
       # P1b's gate (POSIX-Environments v0.2 §10, step 2): a file larger than
       # 71 168 bytes survives a reboot and is charged to the partition. The
       # guard's source clauses and its teeth run in `verify`; only THIS job

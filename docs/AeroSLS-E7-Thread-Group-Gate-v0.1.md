@@ -1160,7 +1160,13 @@ dir and a 40-minute step timeout. The guard's T7 clause fails if that step is
 deleted or renamed, and its source clauses already ran on every push through
 `run_checks.sh`. The step builds its own image (`E7_GROUP_CKPT=1`): the group
 workload is a build-time sidecar profile and a shipped image must not carry
-it, so it cannot reuse the plain ISO.
+it, so it cannot reuse the plain ISO. The same job runs the E7 gate's other
+live arms beside it — `bash tests/e7_gate_check.sh --live` (drill build, two
+boots, B1–B7 + D1–D2) and `--teeth` (one capture, five replays, the four
+breaks by name) — each in its own step with a 40- and 60-minute ceiling, so
+the gate's own recordings are CI evidence rather than hand runs; the gate
+harness's G8 clause fails if either step loses its timeout or its artifacts
+dir. Only `--selfkill` has no CI step.
 
 **Cost per run** (measured on the 6-core WSL host used for the live arms, TCG,
 no KVM): a full forced `make x86-iso-e3 ... E7_GROUP_CKPT=1` is **213 s**, the

@@ -104,13 +104,18 @@
 #                      slower host is not failed for being slow
 #   E7G_SPAWN_CEIL_S   the DRILL's absolute tenant-spawn ceiling (default 900)
 #
-# ─── What this does NOT claim ──────────────────────────────────────────────
-# It does not run in CI: the source clauses do (they need only bash), but
-# --live and --teeth need make + QEMU and take ~15 and ~40 minutes on this host
-# (the 512 KiB firstuser build is the slow part; the five replays are ~4).
-# The `--group` live arm is the exception: kernel-guards runs it on every push
-# (tests/thread_group_ckpt_check.sh --live), because the two-thread restore
-# path has no cheaper way to be proven and no recorded replay covers it. The
+# ─── What runs where, and what this does NOT claim ─────────────────────────
+# The source clauses run in `verify` (tests/run_checks.sh; they need only
+# bash). The live arms run in `kernel-guards` on every push, each in its own
+# step with a timeout-minutes ceiling: --group via
+# tests/thread_group_ckpt_check.sh --live (40 min) and --live and --teeth as
+# themselves (40 and 60 min) — they need make + QEMU, and the measured cost on
+# this host is ~5, ~15 and ~40 minutes (the 512 KiB firstuser build is the slow
+# part; the five replays are ~4). Their CI evidence was previously hand-run
+# only, which is the rot the steps exist to end; clause G8 below fails if a
+# step loses its timeout or its artifacts dir. --selfkill still has no CI step:
+# one boot, and the deferred-teardown clause it observes rides the same
+# teardown code B7 counts. The
 # teeth cover all four breaks increment 22/23 name (descriptor, fd, heap page,
 # TLS base); the restart tooth is not a separate arm — it is what `descriptor`
 # produces as a consequence and is asserted as B3/B4. B7's exit scan rides BOTH teardown
@@ -324,6 +329,45 @@ if [ -n "$spawn_missing" ]; then
     bad "G7. the drill spawn wait is not wired:$spawn_missing — the live drill would fall back to a fixed window or lose the plain gate's prompt failure"
 else
     ok "G7. the drill tenant-spawn wait is progress-bounded (serial growth restarts the 120 s stall; 900 s ceiling), the knobs are validated, and the plain gate keeps its 240 x 0.5 s fixed loop"
+fi
+
+# G8. Both live arms are evidence only if CI takes it. `--live` and `--teeth`
+# need make + QEMU, so `verify` cannot run them and `kernel-guards` is the job
+# that can; until these steps existed the recordings in evidence/ were the
+# whole account, and a regression in the replay create, the pour or a tooth's
+# arm failed only where somebody remembered to type the command. Each arm must
+# be its own step, carry `E7G_ARTIFACTS` under the runner's temp dir (so a red
+# clause is readable after the job) and carry `timeout-minutes` (the arms
+# bound their own waits, but a boot that never reaches its markers must not
+# hold the single runner). The clause reads the STEP BLOCK the `run:` line
+# belongs to — a timeout anywhere else in the job does not satisfy it.
+ci_arm_block() {   # ci_arm_block <live|teeth> -> the step block that runs it, or empty
+    # The command is matched as a WHOLE LINE: a substring match would accept
+    # `--teeths`, which is a step that runs nothing, as the teeth arm.
+    awk -v want="        run: bash tests/e7_gate_check.sh --$1" '
+        /^      - / { if (hit) { printf "%s", buf; printed = 1; exit } ; buf = "" }
+        { buf = buf $0 "\n"; if ($0 == want) hit = 1 }
+        END { if (hit && !printed) printf "%s", buf }
+    ' "$ROOT/.github/workflows/ci.yml" 2>/dev/null
+}
+ci_missing=""
+for arm in live teeth; do
+    blk=$(ci_arm_block "$arm")
+    if [ -z "$blk" ]; then
+        ci_missing="$ci_missing --$arm(not-run)"
+        continue
+    fi
+    printf '%s\n' "$blk" | grep -qE '^        timeout-minutes: [0-9]+$' || \
+        ci_missing="$ci_missing --$arm(no-timeout)"
+    printf '%s\n' "$blk" | grep -qF 'E7G_ARTIFACTS: ${{ runner.temp }}/' || \
+        ci_missing="$ci_missing --$arm(no-artifacts-dir)"
+done
+if [ -n "$ci_missing" ]; then
+    bad "G8. the live arms are not wired into CI:$ci_missing — an arm that runs only when somebody types it is a recording, not a gate, and this job is where it can run"
+else
+    live_to=$(ci_arm_block live | sed -n 's/^        timeout-minutes: //p' | head -1)
+    teeth_to=$(ci_arm_block teeth | sed -n 's/^        timeout-minutes: //p' | head -1)
+    ok "G8. kernel-guards runs both live arms in their own steps with artifacts under the runner's temp dir and a ceiling (--live ${live_to} min, --teeth ${teeth_to} min) — the recordings are produced by CI, not by hand"
 fi
 
 # ─── The recorded-run validator (--replay, and the live arm's own last step) ─
