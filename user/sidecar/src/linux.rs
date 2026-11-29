@@ -3724,7 +3724,8 @@ mod tests {
     fn socket_poll_maps_service_events_and_unknown_fds() {
         let console = CharNode::console();
         let mut fds = fds();
-        fds[3] = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 9, flags: 0 };
+        fds[3] = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 9, flags: 0,
+                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
         let mut boxed: Box<dyn SocketOps> = Box::new(FakeNet);
         let mut net = Some(&mut boxed);
         let mut payload = [0u8; LINUX_POLL_PAYLOAD_BYTES];
