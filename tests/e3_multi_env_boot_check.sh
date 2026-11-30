@@ -84,12 +84,30 @@ WINDOW_S=300              # the tenant envs are spawned last (after the system
 command -v "${QEMU%% *}" >/dev/null 2>&1 || { echo "ABORT: ${QEMU%% *} not installed" >&2; exit 2; }
 
 rm -f "$LOG"
+# Accelerator and SMP: the same detection every other boot check uses. Left to
+# QEMU's default this check ran silent SINGLE-vCPU TCG while its siblings ran
+# multi-threaded TCG on four vCPUs — the slowest and most host-timing-sensitive
+# way to boot the Phase 5 demo chain this guard's gate sits behind, on a runner
+# whose guests are emulated (no usable /dev/kvm). KVM when the host exposes it,
+# else the documented MTTCG fallback, chosen explicitly so the mode is visible
+# in the launch rather than implied by QEMU's default.
+# QEMU_ACCEL overrides the detection entirely (e.g. QEMU_ACCEL="-accel kvm").
+ACCEL="${QEMU_ACCEL:-}"
+if [ -z "$ACCEL" ]; then
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+        ACCEL="-accel kvm"
+    else
+        ACCEL="-accel tcg,thread=multi"
+    fi
+fi
+
 # Same device model as phase5_boot_smoke / x86-run: the system POSIX still does
 # its network + DEV bring-up (the tenants use neither). The tenant environments
 # ride on top of an otherwise-normal Phase 5 boot.
-$QEMU -cdrom "$ISO" -display none -m 4G -no-reboot \
+$QEMU -cdrom "$ISO" -display none -m 4G -smp 4 -no-reboot \
     -netdev user,id=net0 \
     -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
+    $ACCEL \
     -serial file:"$LOG" 2>/dev/null &
 QPID=$!
 

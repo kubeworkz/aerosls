@@ -110,8 +110,22 @@ done
 [ "$saw_banner" -eq 1 ] || { echo "FAILED: boot banner not seen"; qemu_err; kill "$QPID" 2>/dev/null; exit 1; }
 
 # Wait for the Phase-5 POSIX shell prompt ('$ ') before typing.
+#
+# 300 s, not 120: the same boot reaches this prompt at a MEASURED 183 s under
+# -accel kvm (banner 5.6 s, 2501 serial lines), so a 120 s window failed a boot
+# that was healthy and still making progress. Why kvm is slower here than
+# emulated TCG (which reaches the prompt at ~65 s): a nested KVM guest pays a
+# VM exit for every PIO/MMIO access, and this path is almost nothing else — PCI
+# config reads, e1000 register pokes, and per-character serial writes. The
+# guest's own timer calibration is identical in both modes (tsc 2.49 GHz, lapic
+# 62.5 MHz, ticr 625k), and -smp 1 takes the same time as -smp 4, so this is
+# exit cost, not a clock or AP-bring-up problem.
+#
+# This is NOT the IO-APIC wedge the E3 and env guards can report: that one goes
+# silent and never finishes at any window, whereas this boot completes. A wider
+# window is only justified because the boot was measured finishing inside it.
 saw_prompt=0
-for i in $(seq 1 120); do
+for i in $(seq 1 300); do
     if [ -f boot_cap.log ] && grep -aqF '$ ' boot_cap.log 2>/dev/null; then
         saw_prompt=1
         break
