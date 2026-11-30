@@ -1100,6 +1100,26 @@ jobs:
         working-directory: aerosls2
         timeout-minutes: 60
 
+      # `--selfkill` is the gate's third live arm and the only one nothing else
+      # covers: process_kill's deferred branch — a stop that asks for the
+      # RUNNING tenant's own death, the scheduler's sweep of it, and the exit
+      # scan taken at that teardown — is reached by no recorded replay, because
+      # every replay's kill targets a parked task. S1–S5 therefore had no
+      # witness but a hand run. Its knob is gate-only (`E7_SELFKILL=1`, like the
+      # drill's and the teeth's), so it builds its own image instead of reusing
+      # the plain ISO: a plain image carries no request line and would red S1
+      # for the wrong reason. One boot, no checkpoint — the lightest of the
+      # three arms after its image build — so its ceiling (30 min) is headroom
+      # rather than a measurement of its own. E7G_ARTIFACTS keeps its serial
+      # log and route bodies under the runner's temp dir so a red clause can be
+      # read after the job.
+      - name: E7 gate self-kill arm (E7_SELFKILL=1 build, one boot, deferred teardown S1–S5)
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-selfkill
+        run: bash tests/e7_gate_check.sh --selfkill
+        working-directory: aerosls2
+        timeout-minutes: 30
+
       # P1b's gate (POSIX-Environments v0.2 §10, step 2): a file larger than
       # 71 168 bytes survives a reboot and is charged to the partition. The
       # guard's source clauses and its teeth run in `verify`; only THIS job

@@ -113,13 +113,17 @@
 # bash). The live arms run in `kernel-guards` on every push, each in its own
 # step with a timeout-minutes ceiling: --group via
 # tests/thread_group_ckpt_check.sh --live (40 min) and --live and --teeth as
-# themselves (40 and 60 min) — they need make + QEMU, and the measured cost on
-# this host is ~5, ~15 and ~40 minutes (the 512 KiB firstuser build is the slow
-# part; the five replays are ~4). Their CI evidence was previously hand-run
-# only, which is the rot the steps exist to end; clause G8 below fails if a
-# step loses its timeout or its artifacts dir. --selfkill still has no CI step:
-# one boot, and the deferred-teardown clause it observes rides the same
-# teardown code B7 counts. The
+# themselves (40, 60 and 30 min) — they need make + QEMU, and the measured cost
+# on this host is ~5, ~15 and ~40 minutes (the 512 KiB firstuser build is the
+# slow part; the five replays are ~4). --selfkill's own figure is not
+# separately measured; it is one boot plus its build, hence its 30. Their CI
+# evidence was previously hand-run only, which is the rot the steps exist to
+# end; clause G8 below fails if a live step loses its timeout or its artifacts
+# dir, and G10 does the same for --selfkill's. --selfkill is the arm nothing
+# else covers: its boot is the only place process_kill's deferred teardown — a
+# stop that asks for the RUNNING tenant's own death — is reached, since every
+# recorded replay's kill targets a parked task, so B7's exit scan rides the
+# other path. The
 # teeth cover all four breaks increment 22/23 name (descriptor, fd, heap page,
 # TLS base); the restart tooth is not a separate arm — it is what `descriptor`
 # produces as a consequence and is asserted as B3/B4. B7's exit scan rides BOTH teardown
@@ -417,6 +421,68 @@ if [ -n "$retry_missing" ]; then
     bad "G9. the live retry is not bounded-and-reddening:$retry_missing — a refused pour measures nothing, so a retry that repeats, that keeps no reason, or whose exhaustion still asserts the recording would pass on an empty replay"
 else
     ok "G9. the live arm retries a refused pour ONCE (two attempts) on a fresh copy of the capture, keeps each refused attempt's transcript and named reason under refused/, and fails the run when both attempts are refused — the retry buys a posture, not a pass"
+fi
+
+# G10. `--selfkill` is the gate's third live arm and the only one whose
+# coverage nothing else duplicates: process_kill's deferred branch — a stop
+# that asks for the RUNNING tenant's own death — is reached by no recorded
+# replay, because every replay's kill targets a parked task. That makes this
+# step the only place S1–S5 can redden, so its wiring is pinned the way the
+# live arms' is: own step, `E7G_ARTIFACTS` under the runner's temp dir, a
+# `timeout-minutes` ceiling. The build knob is pinned too, and read from the
+# SCRIPT rather than the step — the arm is only the arm if the image it boots
+# was built with E7_SELFKILL=1; a plain image carries no request line, so the
+# step would red S1 for the wrong reason or pass on a boot that never asked.
+selfkill_build() {   # selfkill_build -> the build branch --selfkill takes, or empty
+    awk '/^    elif \[ "\$SELF" -eq 1 \]; then$/ { inside = 1 }
+         inside { print }
+         inside && /did not build/ { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+sk_missing=""
+sk_blk=$(ci_arm_block selfkill)
+sk_build=$(selfkill_build)
+if [ -z "$sk_blk" ]; then
+    sk_missing=" --selfkill(not-run)"
+else
+    # The block must START as a step: without its name line the extractor would
+    # swallow the preceding step (the teeth arm), whose timeout and artifacts
+    # dir would then satisfy this clause for a step that has neither.
+    printf '%s\n' "$sk_blk" | grep -qE '^      - name: ' || \
+        sk_missing="$sk_missing --selfkill(no-step-header)"
+    printf '%s\n' "$sk_blk" | grep -qE '^        timeout-minutes: [0-9]+$' || \
+        sk_missing="$sk_missing --selfkill(no-timeout)"
+    # Exactly one ceiling: a block carrying two belongs to two steps, which is
+    # what a self-kill step that lost its `- name:` line leaves behind (its
+    # env and run lines bleed into the teeth block above). A single step can
+    # hold only one.
+    sk_tmo=$(printf '%s\n' "$sk_blk" | grep -cE '^        timeout-minutes: [0-9]+$')
+    [ "$sk_tmo" -eq 1 ] || \
+        sk_missing="$sk_missing --selfkill(block-holds-$sk_tmo-ceilings)"
+    # The arm's OWN directory, not any e7-* one: a shared or borrowed dir would
+    # hide a self-kill red behind a neighbouring arm's artifacts.
+    printf '%s\n' "$sk_blk" | grep -qF 'E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-selfkill' || \
+        sk_missing="$sk_missing --selfkill(no-artifacts-dir)"
+fi
+# Read the branch's MAKE line, not the branch: the echo above it also names
+# E7_SELFKILL=1, so a substring match over the whole branch would stay green
+# with the knob stripped from the command that actually builds the image — the
+# same self-match that made the first G9 report green.
+sk_make=$(printf '%s\n' "$sk_build" | grep -E '^ +make ')
+if [ -z "$sk_build" ]; then
+    sk_missing="$sk_missing selfkill-build-branch-not-found"
+elif [ -z "$sk_make" ]; then
+    sk_missing="$sk_missing selfkill-builds-no-image"
+else
+    printf '%s\n' "$sk_make" | grep -qE 'make x86-iso-e3' || \
+        sk_missing="$sk_missing selfkill-builds-no-image"
+    printf '%s\n' "$sk_make" | grep -qF 'E7_SELFKILL=1' || \
+        sk_missing="$sk_missing selfkill-make-without-knob"
+fi
+if [ -n "$sk_missing" ]; then
+    bad "G10. the self-kill arm is not wired into CI:$sk_missing — the deferred teardown is the one E7 path no replay reaches, so a step that is missing, unbounded, or booting an image without E7_SELFKILL=1 leaves it proven only by hand"
+else
+    sk_to=$(printf '%s\n' "$sk_blk" | sed -n 's/^        timeout-minutes: //p' | head -1)
+    ok "G10. kernel-guards runs the self-kill arm in its own step (--selfkill, E7_SELFKILL=1 build, one boot) with its artifacts under the runner's temp dir and a ${sk_to}-minute ceiling — the deferred teardown is observed by CI, not by hand"
 fi
 
 # ─── The recorded-run validator (--replay, and the live arm's own last step) ─

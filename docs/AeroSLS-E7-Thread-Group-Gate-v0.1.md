@@ -1166,7 +1166,10 @@ boots, B1–B7 + D1–D2) and `--teeth` (one capture, five replays, the four
 breaks by name) — each in its own step with a 40- and 60-minute ceiling, so
 the gate's own recordings are CI evidence rather than hand runs; the gate
 harness's G8 clause fails if either step loses its timeout or its artifacts
-dir. Only `--selfkill` has no CI step.
+dir. `--selfkill` runs beside them in the same job as its own step
+(`E7_SELFKILL=1` build, one boot, a 30-minute ceiling), because its deferred
+teardown is the one E7 path no recorded replay reaches; clause G10 pins that
+step and its build knob.
 
 **Cost per run** (measured on the 6-core WSL host used for the live arms, TCG,
 no KVM): a full forced `make x86-iso-e3 ... E7_GROUP_CKPT=1` is **213 s**, the
