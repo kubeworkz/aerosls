@@ -65,7 +65,11 @@
 # asked to break an environment. A replay whose pour is REFUSED (the P1a
 # posture window: a sidecar still running when the wait's ceiling expires)
 # never applied its tooth, so that boot is retried on a fresh copy, visibly;
-# a pour that refuses every attempt fails the run.
+# a pour that refuses every attempt fails the run. `--live` gets ONE such
+# retry: the live arm meets the same posture window, and a single refused boot
+# on a loaded host must not read as a red clause — but the rule is the teeth's
+# rule, so a live run whose every attempt is refused reddens instead of
+# passing on an empty replay.
 #
 # ─── Modes ─────────────────────────────────────────────────────────────────
 #   (no arguments)     the SOURCE clauses over this tree only (no build, no QEMU)
@@ -368,6 +372,51 @@ else
     live_to=$(ci_arm_block live | sed -n 's/^        timeout-minutes: //p' | head -1)
     teeth_to=$(ci_arm_block teeth | sed -n 's/^        timeout-minutes: //p' | head -1)
     ok "G8. kernel-guards runs both live arms in their own steps with artifacts under the runner's temp dir and a ceiling (--live ${live_to} min, --teeth ${teeth_to} min) — the recordings are produced by CI, not by hand"
+fi
+
+# G9. The live arm's retry is BOUNDED, and exhausting it REDDENS. A refused
+# pour applies nothing, so a boot that comes back payloads=0 on a busy host is
+# a posture that was never observed — retrying it once is honest, but a retry
+# that could repeat until something pours, that asserted a recording holding
+# no payload, or that kept nothing of the refused attempt, would turn "the
+# pour never landed" into a pass. The clause reads the --live block itself:
+# the arm must go through live_replays and must not call gate_replay on its
+# own, which is what keeps a future edit from bypassing the retry (or the
+# check on it).
+live_block() {   # live_block -> the `if [ "$LIVE" -eq 1 ]` block, or empty
+    awk '/^if \[ "\$LIVE" -eq 1 \]; then$/ { inside = 1 }
+         inside { print }
+         inside && $0 == "fi" { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+# The retry's own body, not the whole file: a pin that grepped the file would
+# match the clause's OWN text ("has ... 'for try in 1 2;'"), which is how the
+# first version of this clause reported green on a 1-2-3 loop.
+live_retry_fn() {   # live_retry_fn -> the live_replays() body, or empty
+    awk '/^live_replays\(\) \{/ { inside = 1 }
+         inside { print }
+         inside && $0 == "}" { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+retry_missing=""
+live_blk=$(live_block)
+live_fn=$(live_retry_fn)
+[ -n "$live_blk" ] || retry_missing="$retry_missing live-block-not-found"
+[ -n "$live_fn" ] || retry_missing="$retry_missing live-retry-not-found"
+printf '%s\n' "$live_blk" | grep -qF 'live_replays "$CAP_IMG" "$ART"' || \
+    retry_missing="$retry_missing live-not-via-retry"
+printf '%s\n' "$live_blk" | grep -qF 'gate_replay' && \
+    retry_missing="$retry_missing live-calls-gate_replay-itself"
+printf '%s\n' "$live_fn" | grep -qF 'for try in 1 2; do' || \
+    retry_missing="$retry_missing attempts-not-bounded-to-one-retry"
+printf '%s\n' "$live_fn" | grep -qF 'cp --sparse=always "$src" "$ard/two.img"' || \
+    retry_missing="$retry_missing retry-not-on-a-fresh-copy"
+printf '%s\n' "$live_fn" | grep -qF 'kept="$ard/refused/two.r$try"' || \
+    retry_missing="$retry_missing refused-attempt-not-kept"
+printf '%s\n' "$live_fn" | grep -qF 'the live replay was refused on both attempts' || \
+    retry_missing="$retry_missing exhaustion-does-not-redden"
+if [ -n "$retry_missing" ]; then
+    bad "G9. the live retry is not bounded-and-reddening:$retry_missing — a refused pour measures nothing, so a retry that repeats, that keeps no reason, or whose exhaustion still asserts the recording would pass on an empty replay"
+else
+    ok "G9. the live arm retries a refused pour ONCE (two attempts) on a fresh copy of the capture, keeps each refused attempt's transcript and named reason under refused/, and fails the run when both attempts are refused — the retry buys a posture, not a pass"
 fi
 
 # ─── The recorded-run validator (--replay, and the live arm's own last step) ─
@@ -1125,6 +1174,64 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     [ -f "$ard/boot2.log" ] || fail "boot 2's serial log was not recorded"
 }
 
+# A pour that was REFUSED applied nothing: the replay stands, the contents are
+# not claimed, and nothing in the boot can be measured. The kernel names the
+# reason in the transcript — a withheld pour in env_service.c's
+# "[ENV_PAYLOAD] contents not restored ...", a refused record in
+# "[ENV_RESTORE] last refusal: ..." — and this reduces it to one line, so a
+# retry can say WHY it is retrying instead of just retrying.
+pour_refusal() {   # pour_refusal <boot log> -> the named reason on one line, or empty
+    local log="$1" line
+    line=$(grep -aF "[ENV_PAYLOAD] contents not restored" "$log" 2>/dev/null | tail -1)
+    if [ -z "$line" ]; then
+        line=$(grep -aF "[ENV_RESTORE] last refusal:" "$log" 2>/dev/null | tail -1)
+    fi
+    [ -n "$line" ] || return 0
+    printf '%s\n' "$line" | sed \
+        -e 's/^.*contents not restored for (partition [0-9][0-9]*, index [0-9][0-9]*): //' \
+        -e 's/^.*last refusal: //' \
+        -e 's/ -- the replay stands.*$//' \
+        -e 's/\.$//'
+}
+
+# ─── The live arm's one retry ───────────────────────────────────────────────
+# The gate's posture window can expire with the record's sidecars still
+# unparked on a host that is busy with something else — the teeth met this
+# window first, and a live arm that came back payloads=0 measured nothing at
+# all. So `--live` gets ONE retry on a FRESH COPY of the captured image, and
+# the refused attempt is kept and named exactly as the teeth keep theirs.
+# ONE, not "until it pours": the retry buys a second posture, never a pass.
+# `fail` on exhaustion is what makes that true — the arm reddens on a pour it
+# never got, rather than asserting a recording that holds no payload.
+live_replays() {   # live_replays <captured image> <artifact dir> -> 0 when a pour landed
+    local src="$1" ard="$2" try payloads skips reason kept kept_rel
+    for try in 1 2; do
+        cp --sparse=always "$src" "$ard/two.img" || \
+            fail "could not copy the checkpointed image for the replay"
+        IMG="$ard/two.img"
+        gate_replay "$ard/boot2.log" two '{}' "$ard"
+        payloads=$(fact "$ard" payloads)
+        [ "$payloads" = "1" ] && return 0
+        skips=$(fact "$ard" payload_skips)
+        reason=$(pour_refusal "$ard/boot2.log")
+        # Keep the refused attempt before the next one overwrites the very
+        # files that say why: the reason must outlive the retry.
+        kept="$ard/refused/two.r$try"
+        kept_rel="${kept#$ART/}"
+        mkdir -p "$kept" || fail "cannot keep the refused replay attempt"
+        for f in boot2.log facts restore.json; do
+            [ -f "$ard/$f" ] && { cp "$ard/$f" "$kept/$f" || fail "cannot keep the refused attempt's $f" ; }
+        done
+        printf '%s\n' "${reason:-no refusal line in the transcript}" > "$kept/reason"
+        if [ "$try" -lt 2 ]; then
+            echo "note: live replay attempt $try got no pour (payloads=${payloads:-?}, payload_skips=${skips:-?}) — ${reason:-no refusal line in the transcript}; kept in $kept_rel; retrying once on a fresh copy"
+        else
+            echo "note: live replay attempt $try got no pour (payloads=${payloads:-?}, payload_skips=${skips:-?}) — ${reason:-no refusal line in the transcript}; kept in $kept_rel"
+        fi
+    done
+    fail "the live replay was refused on both attempts — an empty replay measured nothing, so this is a red, not a retry (reasons kept under $ART/refused/, artifacts in $ART)"
+}
+
 assert_group() {   # TG-2d: the two-thread barrier replay
     local d="$1" b1="$1/boot1.log" b2="$1/boot2.log"
     local gl gid threads cap0 cap1 ad0 ad1 rsp0 rsp1 rel tmo sum n
@@ -1346,8 +1453,11 @@ if [ "$LIVE" -eq 1 ]; then
     rm -f "$IMG"
     truncate -s 10G "$IMG" || fail "could not make the NVMe image"
     gate_capture
-    L2="$ART/boot2.log"
-    gate_replay "$L2" two '{}' "$ART"
+    # The capture, before any replay writes to the image it holds: the retry
+    # needs the post-checkpoint bytes as the capture left them, not as the
+    # refused boot left them.
+    CAP_IMG="$IMG"
+    live_replays "$CAP_IMG" "$ART"
 
     echo "=== gate clauses (the recording is reusable with --replay $ART) ==="
     assert_artifacts "$ART"
@@ -1382,27 +1492,11 @@ retries=0
 # A replay whose pour was REFUSED never applied its tooth: all four breaks
 # live in the pour or in the forward path after it. Such a boot is not a
 # tooth's red, so this arm retries it ON A FRESH COPY — bounded, and printed
-# with the reason the transcript names. Attribution is part of the retry: the
-# kernel states a withheld pour in "[ENV_PAYLOAD] contents not restored ..."
-# and a refused record in "[ENV_RESTORE] last refusal: ...", and the attempt's
-# own transcript is kept under $TC/refused/ before the next attempt's
-# directory replaces it, so the counters are never the only account of why a
-# replay came back empty. A pour that refuses EVERY attempt fails the run
-# instead of being retried away.
-pour_refusal() {   # pour_refusal <boot log> -> the named reason on one line, or empty
-    local log="$1" line
-    line=$(grep -aF "[ENV_PAYLOAD] contents not restored" "$log" 2>/dev/null | tail -1)
-    if [ -z "$line" ]; then
-        line=$(grep -aF "[ENV_RESTORE] last refusal:" "$log" 2>/dev/null | tail -1)
-    fi
-    [ -n "$line" ] || return 0
-    printf '%s\n' "$line" | sed \
-        -e 's/^.*contents not restored for (partition [0-9][0-9]*, index [0-9][0-9]*): //' \
-        -e 's/^.*last refusal: //' \
-        -e 's/ -- the replay stands.*$//' \
-        -e 's/\.$//'
-}
-
+# with the reason the transcript names (pour_refusal, shared with --live).
+# Attribution is part of the retry: the attempt's own transcript is kept under
+# $TC/refused/ before the next attempt's directory replaces it, so the
+# counters are never the only account of why a replay came back empty. A pour
+# that refuses EVERY attempt fails the run instead of being retried away.
 replay_for_tooth() {   # <name> <tag-base> <body> -> 0 when the pour landed
     local name="$1" tag="$2" body="$3" try payloads skips reason kept kept_rel
     for try in 1 2 3; do
