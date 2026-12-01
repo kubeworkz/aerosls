@@ -113,8 +113,24 @@ if [ "$saw" -eq 0 ]; then
         echo "      boot log kept at ${E7FS_LOG:-/tmp/linux_fault_sig_boot.log}"
     exit 1
 fi
-# The handler runs (and exits) within a second of its marker.
-sleep 8
+# E7FH-ARM is written BEFORE the arm's syscalls; the handler then runs and
+# exits after the fault is delivered, and how long that delivery takes is the
+# machine's, not a constant. A fixed sleep here is a snapshot calibrated on
+# TCG — on `-accel kvm` the handler line and E7FH-OK arrive much later than the
+# marker, so grading after a constant read them as missing. Wait, bounded, for
+# the lines this script grades — the delivered frame's line and the handler's
+# own verdict — and only then grade: the clauses below and their messages are
+# unchanged.
+saw_done=0
+for _ in $(seq 1 120); do
+    if grep -aqE '\[E7\] fault sig 11 \(code [12]\) addr 0x[0-9a-f]+ -> handler [0-9a-f]+, frame [0-9a-f]+' "$LOG" 2>/dev/null &&
+       grep -aqF 'E7FH-OK' "$LOG" 2>/dev/null; then
+        saw_done=1; break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+[ "$saw_done" -eq 1 ] || echo "note: the delivered-frame line and E7FH-OK were not both present 120s after E7FH-ARM; grading what the log holds"
 
 fails=0
 ok()  { echo "ok:   $1"; }

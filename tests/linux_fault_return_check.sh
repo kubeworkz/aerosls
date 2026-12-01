@@ -133,8 +133,26 @@ if [ "$saw" -eq 0 ]; then
         echo "      boot log kept at ${E7FR_LOG:-/tmp/linux_fault_return_boot.log}"
     exit 1
 fi
-# The handler runs, returns and the resumed program exits within seconds.
-sleep 10
+# E7FR-ARM is written BEFORE the arm's forwarded syscalls; the handler then
+# runs, returns, and the resumed program exits after that. How long those
+# forwards take is the machine's, not a constant: a fixed sleep here is a
+# snapshot calibrated on TCG, and on `-accel kvm` the arm is still inside its
+# first forward when it ends, so E7FR-OK had not been written and every marker
+# below read as missing. Wait, bounded, for the lines this script grades — this
+# arm's verdict, increment 31's E7FH-OK, and the handlerless arm's attributed
+# kill — and only then grade: the clauses below and their messages are
+# unchanged.
+saw_done=0
+for _ in $(seq 1 120); do
+    if grep -aqF 'E7FR-OK' "$LOG" 2>/dev/null &&
+       grep -aqF 'E7FH-OK' "$LOG" 2>/dev/null &&
+       grep -aqE '\[FAULT\] Ring-3 #PF .*addr=0x[0-9a-f]+.*killing process' "$LOG" 2>/dev/null; then
+        saw_done=1; break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+[ "$saw_done" -eq 1 ] || echo "note: E7FR-OK, E7FH-OK and the attributed kill were not all present 120s after E7FR-ARM; grading what the log holds"
 
 fails=0
 ok()  { echo "ok:   $1"; }

@@ -132,7 +132,27 @@ if [ "$saw" -eq 0 ]; then
         echo "      boot log kept at ${E7RV_LOG:-/tmp/linux_fault_reveal_boot.log}"
     exit 1
 fi
-sleep 10
+# E7RV-ARM is written BEFORE the arm's forwarded syscalls: the SIGTERM block,
+# the tkill, the fault delivery and the reveal ladder all still have to cross
+# the group's forward lease, and how long that takes is the machine's. A fixed
+# sleep here is a snapshot calibrated on TCG — on `-accel kvm` the arm is still
+# inside its first forward when it ends, so the reveal's kill line had not been
+# written and every marker below read as missing. Wait, bounded, for the lines
+# this script grades — the forwarded unmask, the revealed SIGTERM, and the two
+# earlier arms that must still pass on this boot — and only then grade: the
+# clauses below and their messages are unchanged.
+saw_done=0
+for _ in $(seq 1 120); do
+    if grep -aqF '[E7] fault handler unmask: forwarding the reveal, mask' "$LOG" 2>/dev/null &&
+       grep -aqF 'sig=15 default-action -> kill' "$LOG" 2>/dev/null &&
+       grep -aqF 'E7FR-OK' "$LOG" 2>/dev/null &&
+       grep -aqF 'E7FH-OK' "$LOG" 2>/dev/null; then
+        saw_done=1; break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+[ "$saw_done" -eq 1 ] || echo "note: the forwarded unmask, the revealed SIGTERM, E7FR-OK and E7FH-OK were not all present 120s after E7RV-ARM; grading what the log holds"
 
 fails=0
 ok()  { echo "ok:   $1"; }

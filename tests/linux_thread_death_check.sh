@@ -114,8 +114,36 @@ if [ "$saw" -eq 0 ]; then
         echo "      boot log kept at ${E7TD_LOG:-/tmp/linux_thread_death_boot.log}"
     exit 1
 fi
-# The teardowns land a few hundred ms after the markers.
-sleep 8
+# The teardowns are written once each arm's death has been forwarded, and how
+# long that forward takes is the machine's, not a constant. A fixed sleep here
+# is a snapshot calibrated on TCG (where a forward is ~hundreds of ticks) — on
+# `-accel kvm` the arms are still inside their first forward when it ends, so
+# their clear and teardown lines had not been written and read as missing.
+# Wait, bounded, for exactly the lines this script grades — each arm's clear-TID,
+# its robust walk and its group's teardown — and only then grade: the clauses
+# below and their messages are unchanged.
+saw_done=0
+for _ in $(seq 1 120); do
+    done_all=1
+    for suffix in 78 58; do
+        cline="$(grep -aE "\[E7\] clear-TID: TID [0-9]+ word 0x[0-9a-f]*${suffix} cleared, joiner woken \(n=[1-9]" "$LOG" | head -1)"
+        if [ -z "$cline" ]; then done_all=0; continue; fi
+        dtid="$(printf '%s\n' "$cline" | sed -n 's/.*clear-TID: TID \([0-9][0-9]*\) .*/\1/p')"
+        grep -aqE "\[E7\] robust list: TID $dtid walked 1 entries, released [1-9]" "$LOG" \
+            || done_all=0
+        dgid="$(grep -a "\[E7\] clone: TID $dtid joins group " "$LOG" | head -1 |
+               sed -n 's/.*joins group \([0-9][0-9]*\).*/\1/p')"
+        if [ -n "$dgid" ]; then
+            grep -aqF "[E7] group exit: group $dgid " "$LOG" || done_all=0
+        else
+            done_all=0
+        fi
+    done
+    if [ "$done_all" -eq 1 ]; then saw_done=1; break; fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+[ "$saw_done" -eq 1 ] || echo "note: the death arms had not both logged their clear, robust walk and teardown within 120s; grading what the log holds"
 
 fails=0
 ok()  { echo "ok:   $1"; }
