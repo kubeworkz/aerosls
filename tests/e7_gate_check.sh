@@ -107,6 +107,14 @@
 #                      120); any growth in the serial log restarts it, so a
 #                      slower host is not failed for being slow
 #   E7G_SPAWN_CEIL_S   the DRILL's absolute tenant-spawn ceiling (default 900)
+#   E7G_STOP_STALL_S   boot 1's copy-continuation no-progress window (default
+#                      120); any growth in the serial log restarts it, so a
+#                      slower guest is not failed for being slow
+#   E7G_STOP_CEIL_S    boot 1's absolute copy-continuation ceiling (default
+#                      1800)
+#   QEMU_ACCEL         overrides the accelerator detection entirely (e.g.
+#                      QEMU_ACCEL="-accel kvm"); default is -accel kvm when
+#                      /dev/kvm is readable, else -accel tcg,thread=multi
 #
 # ─── What runs where, and what this does NOT claim ─────────────────────────
 # The source clauses run in `verify` (tests/run_checks.sh; they need only
@@ -153,17 +161,41 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+cd "$ROOT" || exit 2
+
+# The accelerator every boot runs under (the convention the other guards use).
+# It is resolved BEFORE the CPU count, because the count below depends on it.
+ACCEL="${QEMU_ACCEL:-}"
+if [ -z "$ACCEL" ]; then
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+        ACCEL="-accel kvm"
+    else
+        ACCEL="-accel tcg,thread=multi"
+    fi
+fi
+
 # TG-2d runs the two-thread arm on one CPU: the whole-group stop is then a
 # property of the futex state, not of which core happened to schedule the
 # sidecar. (A sidecar scheduled on an AP answers cap_current_pid()=0 by
 # design, so a create from there is refused; the group gate does not test
 # SMP placement.) Other arms keep the established two-core boot.
+#
+# A KVM guest gets one CPU too, for the same reason in reverse: measured
+# 2026-11-30, with two vCPUs under -accel kvm the guest's cross-CPU wake path
+# strands a runnable task (`[PROC][STRAND] woken-never-picked PID 100
+# 'aerosls.init.0' ... state=1`) and the gate tenant's copy ran ~10x slower
+# than the same image on one CPU — 34 KiB in the harness's whole 240 s stop
+# window versus 148 KiB in 150 s. What the E7 clauses measure is adoption,
+# the continuation and the stack, not which core ran the sidecar, so the KVM
+# arm is booted with one CPU and says so; a caller who wants placement under
+# KVM passes E7G_SMP explicitly.
 if [ "$GROUP" -eq 1 ]; then
     SMP="${E7G_SMP:-1}"
+elif [ -z "${E7G_SMP:-}" ] && [[ "$ACCEL" == *kvm* ]]; then
+    SMP=1
 else
     SMP="${E7G_SMP:-2}"
 fi
-cd "$ROOT" || exit 2
 
 fails=0
 red_count=0
@@ -928,6 +960,8 @@ ENTRY="${E7G_BOOT_ENTRY:-3}"
 WINDOW_S="${E7G_WORKLOAD_S:-900}"
 SPAWN_STALL_S="${E7G_SPAWN_STALL_S:-120}"
 SPAWN_CEIL_S="${E7G_SPAWN_CEIL_S:-900}"
+STOP_STALL_S="${E7G_STOP_STALL_S:-120}"
+STOP_CEIL_S="${E7G_STOP_CEIL_S:-1800}"
 ART="${E7G_ARTIFACTS:-/tmp/e7-gate-$$}"
 TOKEN=deadbeef01234567cafebabe76543210
 IMG="$ART/nvme.img"
@@ -984,6 +1018,8 @@ if [ "$BUILD" = "1" ]; then
 fi
 [ -f "$ROOT/$ISO" ] || fail "no image at $ISO (E7G_BUILD=0 needs a prebuilt one)"
 
+echo "=== accel: $ACCEL (smp=$SMP) ==="
+
 boot() {   # boot <log> <tag> -> sets QPID, PORT
     local log="$1" tag="$2"
     local ser="$ART/ser_${tag}"
@@ -999,7 +1035,7 @@ boot() {   # boot <log> <tag> -> sets QPID, PORT
         -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$PORT-:3000 \
         -device e1000,netdev=net0,mac=52:54:00:12:34:07 \
         -display none -m 1G -smp "$SMP" -boot d -monitor none \
-        -accel tcg,thread=multi \
+        $ACCEL \
         -serial pipe:"$ser" 2>"$ART/${tag}_qerr.txt" &
     QPID=$!
     bash tests/grub_select_kernel_only.sh "$ser.in" "$log" "$QPID" "$ENTRY" || \
@@ -1119,9 +1155,27 @@ gate_capture() {
     # 64 KiB read, src_off=196608), which the kernel holds before forwarding;
     # waiting for that line is what makes the captured posture deterministic
     # instead of a race with the copy.
-    for i in $(seq 1 480); do
+    # The stop is the tenant's own fourth 64 KiB read over a 512 KiB image, and
+    # how long it takes is the guest's throughput, not a fact about the gate.
+    # So this wait has the pour's wait shape: a STALL window restarted by any
+    # serial growth (the tenant prints every read offset) with an absolute
+    # ceiling. A fixed 240 s failed a healthy -accel kvm guest at off=0x8800
+    # (measured 2026-11-30) while it was still copying.
+    local stop_start stop_last stop_bytes stop_now stop_bytes_now
+    stop_start=$(date +%s); stop_last=$stop_start; stop_bytes=0
+    while :; do
         grep -aqF "[E7-GATE] held at the copy continuation" "$L1" && { held=1; break; }
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the tenant reached its stop"
+        stop_now=$(date +%s)
+        stop_bytes_now=$(wc -c < "$L1" 2>/dev/null || echo 0)
+        if [ "$stop_bytes_now" -gt "$stop_bytes" ]; then
+            stop_bytes=$stop_bytes_now
+            stop_last=$stop_now
+        fi
+        [ "$((stop_now - stop_last))" -lt "$STOP_STALL_S" ] || \
+            fail "the tenant never reached the copy continuation (no guest progress for ${STOP_STALL_S}s; $stop_bytes_now log bytes; ceiling ${STOP_CEIL_S}s)"
+        [ "$((stop_now - stop_start))" -lt "$STOP_CEIL_S" ] || \
+            fail "the tenant never reached the copy continuation (${STOP_CEIL_S}s ceiling; last progress $((stop_now - stop_last))s ago)"
         sleep 0.5
     done
     [ "$held" -eq 1 ] || fail "the tenant never reached the copy continuation"

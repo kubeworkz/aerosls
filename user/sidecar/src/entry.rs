@@ -341,14 +341,19 @@ pub(crate) fn serial_write_raw(data: &[u8]) {
 /// at most samples, and the pour would then land under the OLD code too — it
 /// would prove the wait extended, but not the refusal being fixed.
 ///
-/// Duration: a serial multiply-add chain, measured on this drill host at
-/// ~6.7M iterations per timer tick (a 6.0G attempt spanned heartbeats 66→156,
-/// ~900 ticks, and ended BEFORE the old bound — the drill's own assertion
-/// caught it). 45G iterations is ~6,700 ticks (~67 s) nominal: above
-/// EP_WAIT_TICKS (3,000 / ~30 s) with ~2.2x of tolerance on the fast side and
-/// under EP_WAIT_CEIL_TICKS (18,000 / ~3 min) with ~2.5x on the slow side.
-/// The burst is sized in iterations and not in wall time because the guest
-/// has no clock to read.
+/// Duration: 60 s of GUEST time, read from SYS_SLS_NOW_NS (`Kernel::now_ns`),
+/// which is kernel_tick_counter * KERNEL_TICK_NS — the SAME clock EP_WAIT_TICKS
+/// and EP_WAIT_CEIL_TICKS count in. That makes the stretch mean one thing on
+/// every accelerator: above EP_WAIT_TICKS (3,000 ticks / ~30 s) with 2x on the
+/// fast side, and under EP_WAIT_CEIL_TICKS (18,000 / ~180 s) with 3x on the
+/// slow side. It used to be a fixed 45G-iteration multiply-add chain
+/// calibrated on the TCG host (~6.7M iterations per timer tick); under
+/// `-accel kvm` on a slower guest that same chain outlasted the ceiling and
+/// the replay was refused by name on both attempts (2026-11-30). Iterations
+/// measure the host's throughput, not the guest's clock — so they are not the
+/// unit this drill can be sized in. The chain is still pure compute between
+/// clock reads (a few thousand iterations apart): it never parks, which is the
+/// RUNNING state the drill exists to produce.
 ///
 /// The announcement (`[env-id]`) is written by the main loop after this
 /// returns, so `announced=0` holds throughout and no posture inside the
@@ -358,20 +363,26 @@ pub(crate) fn serial_write_raw(data: &[u8]) {
 /// the feature is on, and is never enabled by a shipped image.
 #[cfg(feature = "e7_slow_boot")]
 fn gate_boot_stretch(k: &RealKernel, console_r: Option<u32>) {
-    const BURST: u64 = 45_000_000_000;
+    const STRETCH_NS: u64 = 60_000_000_000;   /* 60 s of guest time */
+    const SAMPLE: u64 = 8_192;                /* iterations between clock reads */
     const TAIL_CYCLES: u32 = 10;
     const TAIL_NS: u64 = 100_000_000;
 
     /* klog truncates its tag at 24 bytes: keep both markers inside it. */
-    klog(b"[E7-GATE] stretch-start", (BURST / 1_000_000) as u32, b"Miters");
+    klog(b"[E7-GATE] stretch-start", (STRETCH_NS / 1_000_000) as u32, b"ms");
+    let start = k.now_ns();
     let mut acc: u64 = 0x9E37_79B9_7F4A_7C15;
-    for i in 0..BURST {
-        acc = acc.wrapping_mul(6364136223846793005)
-                 .wrapping_add(i ^ 0xA5A5);
+    let mut i: u64 = 0;
+    while k.now_ns().wrapping_sub(start) < STRETCH_NS {
+        for _ in 0..SAMPLE {
+            acc = acc.wrapping_mul(6364136223846793005)
+                     .wrapping_add(i ^ 0xA5A5);
+            i = i.wrapping_add(1);
+        }
+        /* Volatile so the chain cannot be folded away with the accumulator
+         * it feeds between clock reads. */
+        unsafe { core::ptr::read_volatile(&acc as *const u64); }
     }
-    /* Volatile so the burst cannot be folded away with the accumulator it
-     * feeds. */
-    unsafe { core::ptr::read_volatile(&acc as *const u64); }
 
     /* A short parked tail, not a pacing mechanism: it keeps the done marker
      * after a real park and gives the replay's wait a clean transition out of
@@ -389,7 +400,7 @@ fn gate_boot_stretch(k: &RealKernel, console_r: Option<u32>) {
         }
         None => klog(b"[E7-GATE] stretch-nochan", 0, b"skipped"),
     }
-    klog(b"[E7-GATE] stretch-done", (BURST / 1_000_000) as u32, b"Miters");
+    klog(b"[E7-GATE] stretch-done", (STRETCH_NS / 1_000_000) as u32, b"ms");
 }
 
 #[no_mangle]
@@ -562,9 +573,19 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     // needed (measured: 3–5 leaked slots per environment, which is what stopped
     // E5's recycle loop at cycle 5–10 with CAP_ETABLEFULL). NIC-less is exactly
     // what this predicate keeps.
+    // Increment 25: `caps.identity.is_none()` — a tenant ENVIRONMENT's POSIX
+    // is never where the thread-death arms belong, and on the gate image it
+    // was the thing that kept the replay's ramdisk busy: the six children
+    // spawned into a gate tenant are held for the restore pour, but the spawn
+    // sequence (and each child's first reads) runs inside the restore's own
+    // wait, so drv.ramdisk.1 was woken and refused the pour by name on BOTH
+    // accelerators (2026-11-30: state=1, waiting=65535 at the pour). The
+    // system POSIX (no identity) still runs them, which is where the comment
+    // above always meant them to be.
     let e7_arms = !cfg!(feature = "e7_go_gate")
         && !cfg!(feature = "e7_group_ckpt")
-        && (census_host || gate);
+        && (census_host || gate)
+        && caps.identity.is_none();
     /* E7 TG-1's live Go acceptance profile: a dedicated build (never the
      * shipped image) spawns the real static Go fixture from the system POSIX
      * sidecar instead of the native probes. Its markers are the G1.1–G1.5
@@ -944,6 +965,28 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
      * unsatisfiable: it burned its whole bound and poured at an arbitrary
      * instant. So the announcement alone still goes, once. */
     let mut gate_identity_sent = false;
+    /* The announcement is held back until the gate profile's own post-boot
+     * work is finished (see the console arm below): the thread-death arms in
+     * this loop spawn six Linux children, and every spawn reads its image off
+     * this environment's ramdisk. Announcing first let the restore's wait
+     * accept "parked + announced" between two of those reads; the pour then
+     * found drv.ramdisk.1 woken by the read still in flight and refused by
+     * name (measured on -accel kvm, both attempts: state=1, waiting=65535).
+     *
+     * The one-shot boot diagnostic and the applet suite are the SAME hazard,
+     * one build later: both run after this console arm, so they kept waking
+     * this environment's ramdisk inside the restore. Measured on -accel tcg:
+     * the pour's straight-line posture found drv.ramdisk.1 woken by the
+     * diagnostic's own `open("/etc/init.rc")` (state=1, waiting=65535) on
+     * both attempts; with that probe dropped, the applet suite's reads woke
+     * it just as well. Neither runs in the gate profile (see both sites):
+     * this boot's workload is the Linux tenant, its rootfs has already been
+     * walked by the stage, and the demo applets are the IRQ storm the gate
+     * image's quiet init.rc exists to keep away. */
+    static E7_ARMS_DONE: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+    let mut gate_identity = [0u8; 64];
+    let mut gate_identity_len = 0usize;
     loop {
         // ── Console input: recv from kernel, push into ConsoleIo ──
         // The kernel's console_service_tick polls serial input and sends
@@ -980,14 +1023,33 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
             } else if !gate_identity_sent {
                 /* Exactly the announcement line — never the rest of the
                  * buffer. One message of one line cannot park this sidecar,
-                 * and it is the only byte the restore's predicate reads. */
+                 * and it is the only byte the restore's predicate reads.
+                 *
+                 * Increment 25: it is CAPTURED here and SENT only once the
+                 * thread-death arms below have all been spawned. The drain
+                 * that finds it runs before those arms, and their spawns are
+                 * this environment's own ramdisk reads; sending the line
+                 * while they are still to come makes "announced" mean "boot
+                 * started", and the pour can land on a ramdisk woken by a
+                 * read that is still in flight. `E7_ARMS_DONE` is set by the
+                 * arms block below on the pass their last child is tracked,
+                 * so the predicate finally means what the wait reads it as:
+                 * this boot finished its own I/O and parked. */
                 let m = crate::boot::IDENTITY_MARKER.as_bytes();
-                if let Some(at) = out.windows(m.len()).position(|w| w == m) {
-                    if let Some(rel) = out[at..].iter().position(|&b| b == b'\n') {
-                        let line = &out[at..at + rel + 1];
-                        let _ = RealKernel.send(cw, 0, 0, line, &[], TIMEOUT_NONE);
-                        gate_identity_sent = true;
+                if gate_identity_len == 0 {
+                    if let Some(at) = out.windows(m.len()).position(|w| w == m) {
+                        if let Some(rel) = out[at..].iter().position(|&b| b == b'\n') {
+                            let n = core::cmp::min(rel + 1, gate_identity.len());
+                            gate_identity[..n].copy_from_slice(&out[at..at + n]);
+                            gate_identity_len = n;
+                        }
                     }
+                }
+                if gate_identity_len > 0 &&
+                   (!e7_arms || E7_ARMS_DONE.load(core::sync::atomic::Ordering::Relaxed)) {
+                    let _ =
+                        RealKernel.send(cw, 0, 0, &gate_identity[..gate_identity_len], &[], TIMEOUT_NONE);
+                    gate_identity_sent = true;
                 }
             }
         }
@@ -1134,6 +1196,22 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                     }
                 }
             }
+            /* Increment 25: the churn is over — every arm this boot owes has
+             * been spawned and tracked (the spawns above are paced over
+             * passes because PROC_MAX has no room for them at once). Only
+             * now may the gate profile announce its identity: the console
+             * arm's send is gated on this flag, so the restore's wait cannot
+             * accept the parked posture while a spawn's ramdisk read is still
+             * to come. */
+            if FAULT_SPAWNED.load(Ordering::Relaxed)
+                && GROUP_SPAWNED.load(Ordering::Relaxed)
+                && FH_SPAWNED.load(Ordering::Relaxed)
+                && FR_SPAWNED.load(Ordering::Relaxed)
+                && FRV_SPAWNED.load(Ordering::Relaxed)
+                && AB_SPAWNED.load(Ordering::Relaxed)
+            {
+                E7_ARMS_DONE.store(true, Ordering::Relaxed);
+            }
         }
         // One-shot boot diagnostic: report what task 0 (init) did and how
         // many tasks are live, so a quiet boot can be told apart from a
@@ -1141,7 +1219,6 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         // interleaved with the shell prompt and re-read /etc/init.rc on
         // every idle pass.
         if !boot_stats_sent {
-            boot_stats_sent = true;
             let code = booted.proc.exit_code(0);
             let live = booted.proc.task_count() as u32;
             // Show the exit code if the init task has exited, else
@@ -1154,21 +1231,39 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
             // VFS and report the errno (0 = ok). If the open succeeds,
             // report the script length. This isolates a data/transport
             // problem (corrupted block 0) from an init-applet logic one.
-            match booted.proc.vfs.open(0, "/etc/init.rc", aerosls_vfs::O_RDONLY, 0) {
-                Ok(fd) => {
-                    let mut b = [0u8; 128];
-                    match booted.proc.vfs.read(0, fd, &mut b) {
-                        Ok(n) => klog(b"[POSIX] rc read=", n as u32, b""),
-                        Err(e) => klog(b"[POSIX] rc read err=", e.code() as u32, b""),
+            //
+            // NOT in the gate profile: this open+read is a ramdisk request,
+            // the diagnostic runs after boot.rs wrote the identity line, and
+            // the restore's wait reads that line as "this boot is finished".
+            // Measured on -accel tcg: the driver was woken by this very read
+            // when the pour checked its posture (state=1, waiting=65535), on
+            // both attempts. The gate profile walked this rootfs already (it
+            // staged the 512 KiB image through it), so the probe is dropped
+            // there and kept everywhere else.
+            if !gate {
+                match booted.proc.vfs.open(0, "/etc/init.rc", aerosls_vfs::O_RDONLY, 0) {
+                    Ok(fd) => {
+                        let mut b = [0u8; 128];
+                        match booted.proc.vfs.read(0, fd, &mut b) {
+                            Ok(n) => klog(b"[POSIX] rc read=", n as u32, b""),
+                            Err(e) => klog(b"[POSIX] rc read err=", e.code() as u32, b""),
+                        }
+                        booted.proc.vfs.close(0, fd).ok();
                     }
-                    booted.proc.vfs.close(0, fd).ok();
+                    Err(e) => klog(b"[POSIX] rc open err=", e.code() as u32, b""),
                 }
-                Err(e) => klog(b"[POSIX] rc open err=", e.code() as u32, b""),
+            } else {
+                klog(b"[POSIX] rc probe=", 0, b"skipped (gate)");
             }
             // Report the root aerofs cache's device state (0 = Live;
             // otherwise the stale-reason code) so an EIO can be attributed
             // to a stale device vs. a parse failure.
             klog(b"[POSIX] aero state=", booted.proc.vfs.aerofs_state(), b"");
+            /* Set LAST, not first: the gate profile's identity send is gated
+             * on it (see the announcement comment), so the flag has to mean
+             * "the diagnostic's own ramdisk I/O is done", not "the diagnostic
+             * has started". */
+            boot_stats_sent = true;
         }
         /* The dedicated Go gate image runs the fixture, not the E7 applet
          * suite. `irqtest` p4 deliberately kills its driver process and
@@ -1176,7 +1271,16 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
          * is the co-resident workload that kill orphans the Go child mid-run
          * and G1.6/G1.7 can never be read from one clean run. Ordinary and
          * E7 gate images keep the suite unchanged. */
-        match if cfg!(feature = "e7_go_gate") || cfg!(feature = "e7_group_ckpt") {
+        /* The gate profile runs no demo applet suite either: every applet
+         * step is another read of this environment's ramdisk, and the
+         * restore's pour needs the driver parked at the instant it checks —
+         * the wait's "parked + announced" is only honest if nothing in this
+         * boot is still reading. Measured on -accel tcg: with the suite
+         * running, the applet reads woke drv.ramdisk.1 right after the
+         * announcement and the pour refused by name on both attempts. The
+         * gate's own workload is the Linux tenant (serviced by linux::service
+         * above), and the gate image's init.rc is already the quiet one. */
+        match if cfg!(feature = "e7_go_gate") || cfg!(feature = "e7_group_ckpt") || gate {
             None
         } else {
             booted.proc.run_next()

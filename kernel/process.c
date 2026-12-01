@@ -2056,8 +2056,19 @@ static uint64_t g_strand_since[PROC_MAX];    /* tick the posture was first seen,
 static uint8_t  g_strand_printed[PROC_MAX];  /* already reported this episode */
 static uint8_t  g_strand_running_printed;    /* detector (c) one-shot for the boot */
 
-static void proc_strand_diag_print(const struct ProcessDescriptor* pd,
-                                   const char* why) {
+static int proc_strand_diag_print(const struct ProcessDescriptor* pd,
+                                  const char* why) {
+    /* A DIAGNOSTIC MAY BE LATE; IT MAY NOT TEAR EVIDENCE. kernel_serial_printf
+     * holds the TX lock for its whole line, but that hold is BOUNDED
+     * (SERIAL_TX_SPIN_LIMIT, ~2 ms) while a line this long takes far longer
+     * than that to shift out of the 115200-baud UART — so a second writer
+     * gives up and prints anyway, byte-interleaved. Measured on the 2-vCPU TCG
+     * gate: this line landed INSIDE the pour's "[ENV_PAYLOAD] linux task ...
+     * adopted at ... form=3 held=1 stop=spent" line and split it, reddening
+     * the gate's B2 for a line that was never wrong. Try the port first and
+     * skip this tick when another writer owns it; the caller retries on the
+     * next tick because it only marks the episode printed when this returns 1. */
+    if (!kernel_serial_tx_lock()) return 0;
     kernel_serial_printf(
         "[PROC][STRAND] %s PID %u '%s' act=%u state=%u prio=%u part=%u "
         "park=%u req=0x%lx wch=0x%x wn=%u wd=%lu krsp=0x%lx hr3=%u "
@@ -2069,6 +2080,8 @@ static void proc_strand_diag_print(const struct ProcessDescriptor* pd,
         (unsigned long)pd->kernel_rsp, pd->has_ring3_ctx, pd->resume_kernel,
         pd->resume_sysret, pd->resume_control, pd->is_control_plane,
         (unsigned long)kernel_tick_counter);
+    kernel_serial_tx_unlock();
+    return 1;
 }
 
 static void proc_strand_diag_tick(void) {
@@ -2108,8 +2121,7 @@ static void proc_strand_diag_tick(void) {
         if (g_strand_since[i] == 0) g_strand_since[i] = now ? now : 1;
         if (g_strand_printed[i]) continue;
         if (now - g_strand_since[i] < PROC_STRAND_DIAG_TICKS) continue;
-        proc_strand_diag_print(pd, why);
-        g_strand_printed[i] = 1;
+        if (proc_strand_diag_print(pd, why)) g_strand_printed[i] = 1;
     }
     if (nrun > 1 && !g_strand_running_printed) {
         g_strand_running_printed = 1;
