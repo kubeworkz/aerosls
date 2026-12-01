@@ -27,6 +27,13 @@
  *     AT_FDCWD, "/", O_RDONLY|O_DIRECTORY, 0) — a really forwarded, really
  *     measured path open. It publishes the fd and close(3)s it, a second
  *     forward from the same sibling, and publishes close's 0;
+ *   - the post-exchange settle (2026-12-01) is a 100 ms relative FUTEX_WAIT
+ *     on a word nobody writes, not a 0x2000000 spin: the spin's length is the
+ *     machine's (~2 s under `-accel tcg`, ~50 ms under `-accel kvm`), so one
+ *     constant paced a different machine every boot. The 100 ms is a clock the
+ *     timer tick services at the same length under either accelerator, and it
+ *     only has to outlast the child's exit(60), whose arrival the at_exit word
+ *     already pins;
  *   - the child exit(60)s (thread-local); the parent's exit_group(231) tears
  *     the group down once.
  *
@@ -55,11 +62,12 @@
  *   0x08 u64 fd          child: openat's return (signed)
  *   0x10 u64 close_ret   child: close's return (signed)
  *   0x18 u64 child_tid   child: its own gettid
- *   0x20 u64 settle      parent: grace-period counter (post-exchange only)
+ *   0x20 u64 settle      the settle's futex word: never written, stays 0
  *   0x28 u64 at_exit     child: 1 once its last forward is done, written
  *                        immediately before exit(60); the parent waits for
  *                        it so the settle below paces ONE syscall, not the
  *                        whole exchange
+ *   0x30 timespec        the settle's {sec = 0, nsec = 100000000}
  */
 
     .text
@@ -136,15 +144,23 @@ _start:
     /* Let the child take its exit(60) before exit_group reaps the group (so
      * the live log shows both halves). 0x28 is written by the child once its
      * last forward has returned, so this wait covers one syscall and the
-     * count after it is a grace period — not a deadline for the exchange. */
+     * grace after it is not a deadline for the exchange. */
 .Lsettle_ready:
     cmpq    $0, 0x28(%r12)
     je      .Lsettle_ready
+    /* The grace is wall-clock: a 100 ms relative FUTEX_WAIT on 0x20 (never
+     * written, still 0) parks the parent and the timer tick resumes it with
+     * -ETIMEDOUT. Same length under `-accel kvm` and `-accel tcg`, unlike the
+     * 0x2000000 spin this replaces, whose length was the machine's. */
     movq    $0, 0x20(%r12)
-.Lsettle:
-    incq    0x20(%r12)
-    cmpq    $0x2000000, 0x20(%r12)
-    jb      .Lsettle
+    movq    $0, 0x30(%r12)            /* ts.tv_sec  = 0 */
+    movq    $100000000, 0x38(%r12)    /* ts.tv_nsec = 100 ms */
+    lea     0x20(%r12), %rdi          /* uaddr: never written */
+    mov     $128, %esi                /* FUTEX_WAIT_PRIVATE */
+    xor     %edx, %edx                /* expected value 0 */
+    lea     0x30(%r12), %r10          /* the timespec above */
+    mov     $202, %eax
+    syscall                           /* -ETIMEDOUT: the wait IS the grace */
 
     lea     .Lok(%rip), %rsi
     mov     $1, %edi

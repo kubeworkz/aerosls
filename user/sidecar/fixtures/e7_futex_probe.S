@@ -29,6 +29,25 @@
  * it and wake the leader. All child-to-parent evidence travels through the
  * group's shared page.
  *
+ * ─── Why these waits are not spin counts (2026-12-01) ─────────────────────
+ * A spin count's length is the machine's, not the exchange's: the same
+ * 0x2000000 iterations are ~5 timer ticks under `-accel kvm` and ~225 under
+ * `-accel tcg`, so one constant meant "nearly give up at once" on one
+ * accelerator and "wait several seconds" on the other, and a machine faster
+ * or slower than the one the constant was tuned on could turn a working
+ * exchange into E7FX-FAIL. So neither wait below carries a deadline that the
+ * fixture invented:
+ *   - the parent's waits for the child's published woke and seen words have
+ *     NO iteration deadline. tests/linux_futex_probe_check.sh polls 300 s for
+ *     E7FX-OK and then kills the VM, so an exchange that truly stalls is that
+ *     named failure, not a verdict from a count;
+ *   - the post-exchange settle is a 100 ms relative FUTEX_WAIT (a wall-clock
+ *     grace the timer tick services at the same length under either
+ *     accelerator) instead of a 0x4000000 spin.
+ * E7FX-FAIL therefore means a refusal or a mismatch — clone refused, a wrong
+ * gettid, a wait that did not return 0, a timeout that was not ETIMEDOUT —
+ * never "this machine is not the one the constant was tuned for".
+ *
  * Serial markers (the positive evidence):
  *   E7FX-START        the program ran and cloned
  *   E7FX-WAIT-OK      the parent's wait returned 0 with a published wake=1
@@ -52,9 +71,9 @@
  *   0x10 u32 wait_ret    parent: phase-1 futex_wait result (debug)
  *   0x18 u64 child_tid   child: its own gettid (the shared write)
  *   0x20 u32 gate2       the never-written word the timeout waits on
- *   0x28 timespec        {sec = 0, nsec = 20000000}: 20 ms = 2 ticks
+ *   0x28 timespec        {sec = 0, nsec = 20000000}: 20 ms = 2 ticks, for
+ *                        phase 2; the settle below rewrites nsec to 100 ms
  *   0x38 u64 rounds      child: per-round delay counter
- *   0x40 u64 spins       parent: bounded-wait counter
  */
 
     .text
@@ -117,16 +136,12 @@ _start:
 .Lwaited:
     movl    %eax, 0x10(%r12)          /* wait_ret, for the log's truth */
 
-    /* The waker publishes woke=1 after its wake returns; give it time to
-     * finish that store even if the timer preempted it at the syscall. */
-    movq    $0, 0x40(%r12)
+    /* The waker publishes woke=1 after its wake returns, even if the timer
+     * preempted it at the syscall. No iteration deadline: the store is the
+     * event, and the harness bounds the boot (see the header). */
 .Lwoke_wait:
     cmpl    $1, 4(%r12)
-    je      .Lwoke_ok
-    incq    0x40(%r12)
-    cmpq    $0x2000000, 0x40(%r12)
-    jb      .Lwoke_wait
-    jmp     .Lfail
+    jne     .Lwoke_wait
 .Lwoke_ok:
     mov     0x18(%r12), %rbx          /* child-published gettid */
     cmp     %r14, %rbx                /* equals the clone's return tid */
@@ -160,20 +175,25 @@ _start:
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
-    movq    $0, 0x40(%r12)
+    /* Also unbounded, for the same reason: the child's observed-stop store
+     * is the event, and the harness bounds the wait. */
 .Lseen_wait:
     cmpl    $1, 0x0c(%r12)
-    je      .Lseen_ok
-    incq    0x40(%r12)
-    cmpq    $0x2000000, 0x40(%r12)
-    jb      .Lseen_wait
-    jmp     .Lfail
+    jne     .Lseen_wait
 .Lseen_ok:
-    movq    $0, 0x40(%r12)
-.Lsettle:
-    incq    0x40(%r12)
-    cmpq    $0x4000000, 0x40(%r12)
-    jb      .Lsettle
+    /* The child's next instruction is exit(60). Let it take that exit before
+     * exit_group reaps the group, so the live log shows both halves. A
+     * wall-clock grace, not a spin: a 100 ms relative FUTEX_WAIT on gate2
+     * (never written, still 0) parks the parent and the timer tick resumes it
+     * with -ETIMEDOUT, which is the delay. A count's length is the machine's;
+     * this one is 100 ms under `-accel kvm` and under `-accel tcg` alike. */
+    movq    $100000000, 0x30(%r12)    /* ts.tv_nsec = 100 ms (tv_sec is 0) */
+    lea     0x20(%r12), %rdi          /* uaddr = gate2, still 0 */
+    mov     $128, %esi                /* FUTEX_WAIT_PRIVATE */
+    xor     %edx, %edx                /* expected value 0 */
+    lea     0x28(%r12), %r10          /* the timespec above */
+    mov     $202, %eax
+    syscall                           /* -ETIMEDOUT: the wait IS the grace */
 
     lea     .Lok(%rip), %rsi
     mov     $1, %edi
