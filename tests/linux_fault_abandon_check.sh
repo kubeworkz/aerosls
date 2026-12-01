@@ -142,7 +142,23 @@ if [ "$saw" -eq 0 ]; then
         echo "      boot log kept at ${E7AB_LOG:-/tmp/linux_fault_abandon_boot.log}"
     exit 1
 fi
-sleep 10
+
+# E7AB-ARM is written BEFORE the arm's forwarded syscalls: the signal mask
+# query, the fault delivery and the closure's reply all still have to cross
+# the group's forward lease, and how long that takes is the machine's. A fixed
+# sleep here is a snapshot calibrated on TCG (where a forward is ~hundreds of
+# ticks) — on `-accel kvm` the same arm is inside its first forward when the
+# sleep ends, so E7AB-OK had not been written yet and every marker below read
+# as missing. Wait for the arm's own verdict instead, bounded, and only then
+# grade: the positive is the same positive, the failure messages are the ones
+# they always were.
+saw_ok=0
+for _ in $(seq 1 120); do
+    if grep -aqF 'E7AB-OK' "$LOG" 2>/dev/null; then saw_ok=1; break; fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+[ "$saw_ok" -eq 1 ] || echo "note: E7AB-OK did not appear within 120s of E7AB-ARM; grading what the log holds"
 
 fails=0
 ok()  { echo "ok:   $1"; }

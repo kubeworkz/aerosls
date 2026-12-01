@@ -11,7 +11,18 @@
  *
  *   - brk(0)/brk(base+0x2000) maps the shared word page and the child stack;
  *   - clone(56) with Go's thread shape creates one sibling (the group);
- *   - the parent does NOT forward anything; it spins on the shared page;
+ *   - the parent does NOT forward anything; it watches the shared page;
+ *     its wait has NO spin-count deadline (2026-12-01): the loop's rate is
+ *     the machine's, not the exchange's. A 0x4000000 bound is ~450 ticks
+ *     under `-accel tcg` but ~10 under `-accel kvm` — shorter than the
+ *     child's first forwarded openat's round trip, so the parent printed
+ *     E7OA-FAIL, and then its own E7OA-FAIL write queued behind the child's
+ *     forward lease and was applied AFTER the openat succeeded. A bound in
+ *     iterations cannot separate "the child is broken" from "this machine
+ *     is slower/faster than the bound was calibrated for", so the wait is
+ *     bounded by the harness instead (tests/linux_openat_probe_check.sh
+ *     polls 300 s for E7OA-OK, then kills the VM): E7OA-FAIL now means a
+ *     refusal or a mismatch, never "slower than the fixture's tuning";
  *   - the child gettid(186)s (kernel-local), then openat(257,
  *     AT_FDCWD, "/", O_RDONLY|O_DIRECTORY, 0) — a really forwarded, really
  *     measured path open. It publishes the fd and close(3)s it, a second
@@ -44,7 +55,11 @@
  *   0x08 u64 fd          child: openat's return (signed)
  *   0x10 u64 close_ret   child: close's return (signed)
  *   0x18 u64 child_tid   child: its own gettid
- *   0x20 u64 spins       parent: bounded-wait counter
+ *   0x20 u64 settle      parent: grace-period counter (post-exchange only)
+ *   0x28 u64 at_exit     child: 1 once its last forward is done, written
+ *                        immediately before exit(60); the parent waits for
+ *                        it so the settle below paces ONE syscall, not the
+ *                        whole exchange
  */
 
     .text
@@ -71,6 +86,7 @@ _start:
     syscall
     cmp     %r13, %rax
     jne     .Lfail
+    movq    $0, 0x28(%r12)            /* the child's at_exit word, before it exists */
 
     /* clone(flags, child_stack, 0, 0, tls): the measured Go shape. */
     mov     $0x000D0F00, %edi
@@ -85,16 +101,12 @@ _start:
     jz      .Lchild                   /* child's clone return is 0 */
 
     /* ── parent: no forward at all, just watch the shared page ───────── */
+    /* No spin-count deadline: see the header. The harness bounds this wait. */
     mov     %rax, %r14                /* r14 = child tid from clone */
-    movq    $0, 0x20(%r12)
 .Lwait_done:
     movl    (%r12), %eax
     test    %eax, %eax
-    jnz     .Lcheck
-    incq    0x20(%r12)
-    cmpq    $0x4000000, 0x20(%r12)
-    jb      .Lwait_done
-    jmp     .Lfail                    /* child never finished */
+    jz      .Lwait_done
 
 .Lcheck:
     cmpl    $1, %eax
@@ -121,8 +133,13 @@ _start:
     mov     $1, %eax
     syscall
 
-    /* Let the child observe nothing further and take its exit(60) before
-     * exit_group reaps the group (so the live log shows both halves). */
+    /* Let the child take its exit(60) before exit_group reaps the group (so
+     * the live log shows both halves). 0x28 is written by the child once its
+     * last forward has returned, so this wait covers one syscall and the
+     * count after it is a grace period — not a deadline for the exchange. */
+.Lsettle_ready:
+    cmpq    $0, 0x28(%r12)
+    je      .Lsettle_ready
     movq    $0, 0x20(%r12)
 .Lsettle:
     incq    0x20(%r12)
@@ -176,6 +193,7 @@ _start:
 .Lchild_close_fail:
     movl    $3, (%r12)
 .Lchild_exit:
+    movq    $1, 0x28(%r12)            /* every forward is done: at exit */
     xor     %edi, %edi
     mov     $60, %eax                 /* exit: thread-local */
     syscall
