@@ -53,6 +53,18 @@ void kernel_serial_printf(const char* fmt, ...);
 int  kernel_serial_tx_lock(void);   /* 1 = acquired (must unlock), 0 = print anyway */
 void kernel_serial_tx_unlock(void);
 
+/* ONE test-and-set, no wait, for a caller that must not spend the bounded
+ * spin budget -- i.e. anything running in the timer tick, where under
+ * -accel kvm every pause of that budget is a VM exit. 1 = acquired (must
+ * unlock), 0 = the port is busy: do not print, retry later. */
+int  kernel_serial_tx_try_lock(void);
+
+/* The formatted body of kernel_serial_printf(), WITHOUT taking the TX lock:
+ * for a caller that already holds it. The lock is bounded and not reentrant,
+ * so this is the only way to print from inside a hold without spending the
+ * nested acquisition's whole budget first. */
+void kernel_serial_vprintf_locked(const char* fmt, va_list ap);
+
 // ─── Output capture (Kernel-Side Shell Refactor, docs/AeroSLS-Web-Terminal-
 // Plan-v0.1.md §10.2) ───────────────────────────────────────────────────────
 // kernel_serial_putchar() is the single choke point every kernel_serial_

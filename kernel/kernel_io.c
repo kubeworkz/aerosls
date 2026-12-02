@@ -273,6 +273,17 @@ void kernel_serial_tx_unlock(void) {
     serial_tx_busy = 0;
 }
 
+/* ONE test-and-set, no wait. For a caller that must never spend the bounded
+ * spin budget -- the strand diagnostic runs in the timer tick, and under
+ * -accel kvm every `pause` of that budget is a VM exit, so a spinning try
+ * there stalls the very guest whose serial line it is trying not to tear
+ * (measured 2026-12-01: the teeth arm's control replay wedged right after
+ * the adoption line with this call as a bounded spin). A busy port costs
+ * this caller one atomic and nothing else; it simply prints next tick. */
+int kernel_serial_tx_try_lock(void) {
+    return kernel_serial_tx_try_acquire(&serial_tx_busy);
+}
+
 // ─── Output primitives ────────────────────────────────────────────────────────
 void kernel_serial_putchar(char c) {
     /* Loopback ownership: while the probe owns the port, kernel TX must not
@@ -398,14 +409,14 @@ static void emit_str(const char* s, int width, int left) {
     if (left)  for (int i = len; i < width; i++) kernel_serial_putchar(' ');
 }
 
-void kernel_serial_printf(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    /* One printf is one line of console text: hold the TX lock for all of
-     * it, so a second writer (the AP's sidecar drain in a unified boot)
-     * cannot land between two of its characters. */
-    int held = kernel_serial_tx_lock();
-
+/* The formatted body, WITHOUT taking the TX lock: the caller already owns it
+ * (or has chosen to print anyway). Split out because the lock is bounded and
+ * NOT reentrant -- a nested kernel_serial_tx_lock() spends its whole budget
+ * before printing (see the %p case below and kernel_io.h) -- so the two
+ * callers that arrive holding it must not call the locking entry point:
+ * kernel_serial_printf below, and kernel/process.c's strand diagnostic. The
+ * print family stays flat. */
+void kernel_serial_vprintf_locked(const char* fmt, va_list ap) {
     for (; *fmt; fmt++) {
         if (*fmt != '%') { kernel_serial_putchar(*fmt); continue; }
         fmt++;
@@ -473,6 +484,16 @@ void kernel_serial_printf(const char* fmt, ...) {
             break;
         }
     }
+}
+
+void kernel_serial_printf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    /* One printf is one line of console text: hold the TX lock for all of
+     * it, so a second writer (the AP's sidecar drain in a unified boot)
+     * cannot land between two of its characters. */
+    int held = kernel_serial_tx_lock();
+    kernel_serial_vprintf_locked(fmt, ap);
     if (held) kernel_serial_tx_unlock();
     va_end(ap);
 }

@@ -2056,6 +2056,16 @@ static uint64_t g_strand_since[PROC_MAX];    /* tick the posture was first seen,
 static uint8_t  g_strand_printed[PROC_MAX];  /* already reported this episode */
 static uint8_t  g_strand_running_printed;    /* detector (c) one-shot for the boot */
 
+/* Formatting entry point for proc_strand_diag_print(): the caller holds the
+ * TX lock, so this must not acquire it again (kernel_io.h: the lock is
+ * bounded, not reentrant). */
+static void proc_strand_diag_body(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    kernel_serial_vprintf_locked(fmt, ap);
+    va_end(ap);
+}
+
 static int proc_strand_diag_print(const struct ProcessDescriptor* pd,
                                   const char* why) {
     /* A DIAGNOSTIC MAY BE LATE; IT MAY NOT TEAR EVIDENCE. kernel_serial_printf
@@ -2065,11 +2075,19 @@ static int proc_strand_diag_print(const struct ProcessDescriptor* pd,
      * gives up and prints anyway, byte-interleaved. Measured on the 2-vCPU TCG
      * gate: this line landed INSIDE the pour's "[ENV_PAYLOAD] linux task ...
      * adopted at ... form=3 held=1 stop=spent" line and split it, reddening
-     * the gate's B2 for a line that was never wrong. Try the port first and
-     * skip this tick when another writer owns it; the caller retries on the
-     * next tick because it only marks the episode printed when this returns 1. */
-    if (!kernel_serial_tx_lock()) return 0;
-    kernel_serial_printf(
+     * the gate's B2 for a line that was never wrong.
+     *
+     * The acquire is the NON-WAITING one: this runs in the timer tick, and a
+     * bounded spin here is not cheap -- under -accel kvm each `pause` of that
+     * budget is a VM exit, so a busy port would stall the tick (and with it
+     * the guest whose line it is trying not to tear) for far longer than the
+     * line it protects; measured 2026-12-01, the teeth arm's control replay
+     * stopped mid-adoption on the spin form of exactly this call. A busy port
+     * now costs one atomic: skip this tick and retry on the next, because the
+     * caller only marks the episode printed when this returns 1. The body is
+     * printed through the un-locking entry point since we already hold it. */
+    if (!kernel_serial_tx_try_lock()) return 0;
+    proc_strand_diag_body(
         "[PROC][STRAND] %s PID %u '%s' act=%u state=%u prio=%u part=%u "
         "park=%u req=0x%lx wch=0x%x wn=%u wd=%lu krsp=0x%lx hr3=%u "
         "rk=%u rs=%u rc=%u ctl=%u ticks=%lu\n",
