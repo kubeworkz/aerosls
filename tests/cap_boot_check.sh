@@ -140,32 +140,37 @@ done
 
 # Wait for the Phase-5 POSIX shell prompt ('$ ') before typing.
 #
-# 600 s, not 300: this boot reaches the prompt at a MEASURED 237 s on an idle
-# WSL/KVM host (banner 10 s, 2468 serial lines), and a second run on the same
-# host took ~300 s. The old 300 s window therefore clipped a healthy boot that
-# was still making progress -- CI run 46893081773 reported "shell prompt not
-# seen" after 363 s total, which is exactly this bound expiring. 600 s is
-# twice the slowest measured time-to-prompt and four times the fastest
-# (MEASURED on this host: 152 s, 237 s, ~300 s), and a prompt that never
-# arrives still fails by clause. The 120 s banner window stays: the banner
-# lands at 6-10 s.
+# 900 s, not 300: this boot reaches the prompt at a MEASURED 152 s, 237 s,
+# ~300 s and 430 s on this WSL/KVM host (banner 6-10 s, ~2300-2500 serial
+# lines), so the cost is both large and unstable, and any tight bound clips a
+# healthy boot that is still making progress. The old 300 s window did exactly
+# that -- CI run 46893081773 reported "shell prompt not seen" after 363 s
+# total. 600 s was tried next and then measured at only 1.4x the slowest boot
+# (430 s), too little margin for a cost that swings 2.8x run to run; 900 s is
+# ~2x the slowest measured time-to-prompt and ~6x the fastest. A prompt that
+# never arrives still fails by clause at the bound. The 120 s banner window
+# stays: the banner lands at 6-10 s.
 #
 # Why this window has to be wide at all: the boot used to reach the prompt at a
 # MEASURED 183 s under -accel kvm (banner 5.6 s, 2501 serial lines), so a 120 s
 # window failed a boot that was healthy and still making progress. Why kvm is
 # slower here than
-# emulated TCG (which reaches the prompt at ~65 s): a nested KVM guest pays a
-# VM exit for every PIO/MMIO access, and this path is almost nothing else — PCI
-# config reads, e1000 register pokes, and per-character serial writes. The
-# guest's own timer calibration is identical in both modes (tsc 2.49 GHz, lapic
-# 62.5 MHz, ticr 625k), and -smp 1 takes the same time as -smp 4, so this is
-# exit cost, not a clock or AP-bring-up problem.
+# emulated TCG (MEASURED 67 s to the prompt, banner 7 s, rc=0, against 152-430 s
+# under kvm on the same ISO): a nested KVM guest pays a VM exit for every
+# PIO/MMIO access, and this path is almost nothing else — PCI config reads,
+# e1000 register pokes, and per-character serial writes. The guest's own timer
+# calibration is identical in both modes (tsc 2.49 GHz, lapic 62.5 MHz, ticr
+# 625k), and -smp 1 takes the same time as -smp 4, so this is exit cost, not a
+# clock or AP-bring-up problem. The serial log itself is not the cost: it is
+# ~110 KB per boot, and the largest line kind ([CAP] woken PID) is only 16-18%
+# of those bytes, so the spread is paid in unlogged polling and exit latency,
+# not in writing the transcript.
 #
 # This is NOT the IO-APIC wedge the E3 and env guards can report: that one goes
 # silent and never finishes at any window, whereas this boot completes. A wider
 # window is only justified because the boot was measured finishing inside it.
 saw_prompt=0
-for i in $(seq 1 600); do
+for i in $(seq 1 900); do
     if [ -f boot_cap.log ] && grep -aqF '$ ' boot_cap.log 2>/dev/null; then
         saw_prompt=1
         break
