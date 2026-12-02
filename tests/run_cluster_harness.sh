@@ -126,17 +126,37 @@ run() { (cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY "$@" 2>&1); }
 LAUNCH_PID=""
 launch_bg() {
     local want="$1"; shift
+    local up=0
     : > "$T/launch.out"
     ( cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY ./run-cluster.sh "$@" \
         >"$T/launch.out" 2>&1 ) &
     LAUNCH_PID=$!
+    # Phase 1: the launcher has recorded all N nodes.
     for _ in $(seq 1 60); do
         if [ -f "$T/cluster/cluster.pids" ] && \
            [ "$(wc -l < "$T/cluster/cluster.pids" 2>/dev/null || echo 0)" -ge "$want" ]; then
-            sleep 0.3; return 0
+            up=1; break
         fi
         kill -0 "$LAUNCH_PID" 2>/dev/null || return 1   # it exited early
         sleep 0.5
+    done
+    [ "$up" -eq 1 ] || return 1
+
+    # Phase 2: the launcher's own "N nodes up and confirmed running" banner.
+    #
+    # The pid file is written BEFORE the banner is printed, so returning as
+    # soon as the pid file has N lines hands the caller an output file the
+    # banner may not have reached yet. That is not hypothetical: the first CI
+    # run that failed here failed clause 11's "3 nodes come up" on the text
+    # alone, while every argv/grub assertion from that same launch passed --
+    # so the cluster really was up and only the capture was early. Wait for
+    # the launcher's evidence rather than for a fixed settle (the same shape
+    # as the signal probe's fixed-settle fix). Bounded, and still fails fast
+    # if the launcher itself exits.
+    for _ in $(seq 1 150); do
+        grep -qF "$want nodes up and confirmed running" "$T/launch.out" 2>/dev/null && return 0
+        kill -0 "$LAUNCH_PID" 2>/dev/null || return 1
+        sleep 0.2
     done
     return 1
 }
