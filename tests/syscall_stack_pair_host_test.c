@@ -63,6 +63,7 @@
 #include "kernel/object_catalog.h"
 #include "kernel/loader.h"
 #include "tests/process_host_stubs.h"   /* weak stubs; frame_pool.c's strong defs win */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,6 +87,14 @@ char _kernel_image_end[1];
 
 void kernel_serial_print(const char* s) { (void)s; }
 void kernel_serial_printf(const char* fmt, ...) { (void)fmt; }
+/* bcb5642's proc_strand_diag_print() serializes its line under the kernel's
+ * TX serializer (kernel/kernel_io.c, not linked here: no port I/O in a host
+ * process). Nothing else runs concurrently in this test, so "always acquired"
+ * is the kernel's uncontended behaviour. */
+int  kernel_serial_tx_lock(void)  { return 1; }
+int  kernel_serial_tx_try_lock(void) { return 1; }
+void kernel_serial_tx_unlock(void) { }
+void kernel_serial_vprintf_locked(const char* fmt, va_list ap) { (void)fmt; (void)ap; }
 
 /* process.c reads the tick counter for its channel deadlines. */
 volatile uint64_t kernel_tick_counter = 0;
