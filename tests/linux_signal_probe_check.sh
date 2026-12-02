@@ -137,13 +137,23 @@ for _ in $(seq 1 420); do
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
-# Let the handler's exit_group land its teardown lines.
-for _ in $(seq 1 30); do
-    grep -aqF 'SIGHAND-OK' "$LOG" 2>/dev/null && break
+# SIGHAND-OK is the handler's FIRST instruction, not its return. The
+# restorer's rt_sigreturn(15) is a forwarded syscall with a sidecar round trip
+# behind it, so a fixed settle races it on a loaded host: CI run 46779959821
+# copied the transcript with the handler between its marker and its return —
+# no SIGRET-OK, no 411, and one restore in the boot (the fault arm's) — while
+# the same image returns cleanly here. Wait for the trip itself, bounded so a
+# return that never comes still fails by name below; 411/412 already say the
+# trip answered wrongly, so either one ends the wait early.
+for _ in $(seq 1 "${SIGRET_WAIT_S:-120}"); do
+    grep -aqF '|SIGRET-OK.|' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=411' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=412' "$LOG" 2>/dev/null && break
     ! kill -0 "$QPID" 2>/dev/null && break
     sleep 1
 done
-sleep 2
+# Let the return's own teardown lines land behind the marker.
+sleep 1
 
 if [ "$saw" -eq 1 ]; then
     ok "SIGHAND-OK reached the serial log — the bytes were written by the HANDLER"
