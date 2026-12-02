@@ -1086,7 +1086,22 @@ jobs:
       # which the 512 KiB firstuser build is the slow part). E7G_ARTIFACTS
       # keeps each arm's boot logs, facts and route reports under the runner's
       # temp dir, so a red clause can be read after the job instead of re-run.
+      #
+      # `if: !cancelled()` is what keeps these arms from being SKIPPED rather
+      # than run. GitHub skips every remaining step once one fails, and this
+      # job's steps 11–14 (the guards, the 61 smokes, the service smoke,
+      # TG-2d) run before the E7 arms; a red guard therefore retired all three
+      # arms without ever attempting them, which is how "the arm runs on every
+      # push" stayed true on paper while the recordings below stopped being
+      # produced (runs 46779959821 and 46893081773 both ended at the guards
+      # step with steps 15–17 skipped). The condition does not make an arm
+      # pass: if a prerequisite that the arm needs (checkout, the build tools,
+      # the Rust toolchain) failed, the arm runs and fails with its own output
+      # instead of vanishing from the run. The three arms are ~6, ~12 and ~2
+      # minutes on this host, so running them after an unrelated red costs
+      # little and buys the evidence.
       - name: E7 gate live arm (drill build, one capture, one replay, B1–B7 + D1–D2)
+        if: ${{ !cancelled() }}
         env:
           E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-live
         run: bash tests/e7_gate_check.sh --live
@@ -1094,6 +1109,7 @@ jobs:
         timeout-minutes: 40
 
       - name: E7 gate teeth arm (one capture, five replays, four breaks by name)
+        if: ${{ !cancelled() }}
         env:
           E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-teeth
         run: bash tests/e7_gate_check.sh --teeth
@@ -1114,11 +1130,41 @@ jobs:
       # log and route bodies under the runner's temp dir so a red clause can be
       # read after the job.
       - name: E7 gate self-kill arm (E7_SELFKILL=1 build, one boot, deferred teardown S1–S5)
+        if: ${{ !cancelled() }}
         env:
           E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-selfkill
         run: bash tests/e7_gate_check.sh --selfkill
         working-directory: aerosls2
         timeout-minutes: 30
+
+      # E7G_ARTIFACTS keeps the arms' evidence under ${{ runner.temp }}, which
+      # the runner clears between jobs and which nobody can read from the run
+      # page. Uploading it is what makes the recording durable after the fact;
+      # `if: !cancelled()` so a red arm (or an earlier red step that let the
+      # arms run) still leaves its boot logs behind. The paths are the
+      # transcripts, facts and route reports ONLY: each arm's work dir also
+      # holds its sparse 10 GiB NVMe images, and those are scratch, not
+      # evidence. `if-no-files-found: warn` because an arm that failed before
+      # boot leaves nothing to keep, and that absence is already narrated by
+      # the arm's own step.
+      - name: Keep the E7 gate arms' artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e7-gate-artifacts
+          path: |
+            ${{ runner.temp }}/e7-gate-live/boot*.log
+            ${{ runner.temp }}/e7-gate-live/facts
+            ${{ runner.temp }}/e7-gate-live/restore.json
+            ${{ runner.temp }}/e7-gate-live/refused/**
+            ${{ runner.temp }}/e7-gate-teeth/boot*.log
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/boot*.log
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/facts
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/restore.json
+            ${{ runner.temp }}/e7-gate-teeth/teeth/refused/**
+            ${{ runner.temp }}/e7-gate-selfkill/boot*.log
+          if-no-files-found: warn
+          retention-days: 14
 
       # P1b's gate (POSIX-Environments v0.2 §10, step 2): a file larger than
       # 71 168 bytes survives a reboot and is charged to the partition. The
