@@ -140,9 +140,20 @@ done
 
 # Wait for the Phase-5 POSIX shell prompt ('$ ') before typing.
 #
-# 300 s, not 120: the same boot reaches this prompt at a MEASURED 183 s under
-# -accel kvm (banner 5.6 s, 2501 serial lines), so a 120 s window failed a boot
-# that was healthy and still making progress. Why kvm is slower here than
+# 600 s, not 300: this boot reaches the prompt at a MEASURED 237 s on an idle
+# WSL/KVM host (banner 10 s, 2468 serial lines), and a second run on the same
+# host took ~300 s. The old 300 s window therefore clipped a healthy boot that
+# was still making progress -- CI run 46893081773 reported "shell prompt not
+# seen" after 363 s total, which is exactly this bound expiring. 600 s is
+# twice the slowest measured time-to-prompt and four times the fastest
+# (MEASURED on this host: 152 s, 237 s, ~300 s), and a prompt that never
+# arrives still fails by clause. The 120 s banner window stays: the banner
+# lands at 6-10 s.
+#
+# Why this window has to be wide at all: the boot used to reach the prompt at a
+# MEASURED 183 s under -accel kvm (banner 5.6 s, 2501 serial lines), so a 120 s
+# window failed a boot that was healthy and still making progress. Why kvm is
+# slower here than
 # emulated TCG (which reaches the prompt at ~65 s): a nested KVM guest pays a
 # VM exit for every PIO/MMIO access, and this path is almost nothing else — PCI
 # config reads, e1000 register pokes, and per-character serial writes. The
@@ -154,7 +165,7 @@ done
 # silent and never finishes at any window, whereas this boot completes. A wider
 # window is only justified because the boot was measured finishing inside it.
 saw_prompt=0
-for i in $(seq 1 300); do
+for i in $(seq 1 600); do
     if [ -f boot_cap.log ] && grep -aqF '$ ' boot_cap.log 2>/dev/null; then
         saw_prompt=1
         break
