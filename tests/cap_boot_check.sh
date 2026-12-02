@@ -77,6 +77,29 @@ fi
 # stderr is kept so a failed start names its cause.
 qemu_err() { [ -s "$W/qemu.err" ] && sed 's/^/      qemu: /' "$W/qemu.err" >&2; }
 
+# What the serial stream actually did.
+#
+# "shell prompt not seen" on its own cannot distinguish "the boot never
+# reached init.rc's shell" from "the prompt is there but not spelled '$ '" --
+# and once this check exits, the EXIT trap deletes $W, so the job log is the
+# only surviving record of a failed boot. A CI run failed exactly here twice
+# with nothing but that one line to go on. Print the evidence before dying.
+boot_tail() {
+    if [ -s boot_cap.log ]; then
+        # Bounded twice on purpose. GRUB emits carriage returns rather than
+        # newlines, so a wedged boot can sit in this log as ONE very long
+        # line -- a line count alone would dump the whole file. Bytes first,
+        # then lines, so either shape stays readable in the job log.
+        local bytes
+        bytes="$(wc -c < boot_cap.log)"
+        echo "      serial tail (last 40 lines / last 4000 bytes of boot_cap.log):" >&2
+        [ "$bytes" -gt 4000 ] && echo "      ...(earlier serial output truncated)" >&2
+        tail -c 4000 boot_cap.log | tail -40 | sed 's/^/      /' >&2
+    else
+        echo "      boot_cap.log is empty -- the guest printed nothing on serial" >&2
+    fi
+}
+
 qemu-system-x86_64 -cdrom sls_operating_system.iso \
     -drive id=disk,file="$IMG",if=none,format=raw \
     -device nvme,drive=disk,serial=slsdev0 \
@@ -107,7 +130,13 @@ for i in $(seq 1 120); do
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
-[ "$saw_banner" -eq 1 ] || { echo "FAILED: boot banner not seen"; qemu_err; kill "$QPID" 2>/dev/null; exit 1; }
+[ "$saw_banner" -eq 1 ] || {
+    echo "FAILED: boot banner not seen"
+    boot_tail
+    qemu_err
+    kill "$QPID" 2>/dev/null
+    exit 1
+}
 
 # Wait for the Phase-5 POSIX shell prompt ('$ ') before typing.
 #
@@ -133,7 +162,13 @@ for i in $(seq 1 300); do
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
-[ "$saw_prompt" -eq 1 ] || { echo "FAILED: shell prompt not seen"; kill "$QPID" 2>/dev/null; exit 1; }
+[ "$saw_prompt" -eq 1 ] || {
+    echo "FAILED: shell prompt not seen"
+    boot_tail
+    qemu_err
+    kill "$QPID" 2>/dev/null
+    exit 1
+}
 
 # Exercise SYS_SLS_CAP_LIST from the live shell: type `caps` at the
 # prompt — the kernel console service (console_service_tick) forwards the
