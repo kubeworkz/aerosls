@@ -112,6 +112,10 @@
 #                      slower guest is not failed for being slow
 #   E7G_STOP_CEIL_S    boot 1's absolute copy-continuation ceiling (default
 #                      1800)
+#   E7G_FAULT_CEIL_S   boot 2's post-[FAULT] ceiling (default 60); a fault is
+#                      where the tenant's exit BEGINS, so the wait keeps
+#                      polling for its teardown ("frame(s) freed", the exit
+#                      scan) and this bounds it when that teardown never comes
 #   QEMU_ACCEL         overrides the accelerator detection entirely (e.g.
 #                      QEMU_ACCEL="-accel kvm"); default is -accel kvm when
 #                      /dev/kvm is readable, else -accel tcg,thread=multi
@@ -962,6 +966,7 @@ SPAWN_STALL_S="${E7G_SPAWN_STALL_S:-120}"
 SPAWN_CEIL_S="${E7G_SPAWN_CEIL_S:-900}"
 STOP_STALL_S="${E7G_STOP_STALL_S:-120}"
 STOP_CEIL_S="${E7G_STOP_CEIL_S:-1800}"
+FAULT_CEIL_S="${E7G_FAULT_CEIL_S:-60}"
 ART="${E7G_ARTIFACTS:-/tmp/e7-gate-$$}"
 TOKEN=deadbeef01234567cafebabe76543210
 IMG="$ART/nvme.img"
@@ -995,6 +1000,9 @@ case "$SPAWN_CEIL_S" in
 esac
 [ "$SPAWN_CEIL_S" -ge "$SPAWN_STALL_S" ] || \
     fail "E7G_SPAWN_CEIL_S ($SPAWN_CEIL_S) must be at least E7G_SPAWN_STALL_S ($SPAWN_STALL_S)"
+case "$FAULT_CEIL_S" in
+    ''|*[!0-9]*|0) fail "E7G_FAULT_CEIL_S must be a positive integer (got '$FAULT_CEIL_S')" ;;
+esac
 # The Makefile's knob is EMPTY-or-1: 0 is refused by name (it cannot be told
 # apart from an unset value in the config stamp). The control build therefore
 # passes the empty string; only the teeth build passes 1.
@@ -1256,17 +1264,42 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         return 0
     fi
 
-    local i
+    local i fault_iter=-1 fault_cut=0
     for i in $(seq 1 $((WINDOW_S * 2))); do
         if [ "$GROUP" -eq 1 ]; then
             grep -aqF "G2-DONE" "$log" && break
         else
             grep -aq "frame(s) freed" "$log" && break
         fi
-        grep -aqF "[FAULT]" "$log" && break
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the workload concluded ($tag)"
+        # A [FAULT] line is where the tenant's own exit BEGINS, not where it
+        # ends: the handler still dumps the user stack and only then runs the
+        # teardown B6 and B7 read ("frame(s) freed", the exit scan). This loop
+        # used to break on the first [FAULT] line and power off a fixed 2 s
+        # later — measured 2026-12-01: under -accel kvm both faulting teeth
+        # (no-heap, fs_base) were cut off inside the stack dump with no
+        # teardown, so B6/B7 reddened on a recording that had not finished,
+        # while TCG completed it inside that same window. The fault now only
+        # stops the wait from being open-ended: keep polling for the teardown,
+        # bounded by FAULT_CEIL_S counted from the fault line itself (progress
+        # cannot be the bound here — a guest that keeps printing its heartbeats
+        # after a reaping fault would never silence the wait).
+        if [ "$fault_iter" -lt 0 ] && grep -aqF "[FAULT]" "$log"; then
+            fault_iter=$i
+        fi
+        if [ "$fault_iter" -ge 0 ] &&
+           [ $((i - fault_iter)) -ge $((FAULT_CEIL_S * 2)) ]; then
+            fault_cut=1
+            break
+        fi
         sleep 0.5
     done
+    # Say so when the ceiling, not the teardown, ended the wait: otherwise a
+    # recording cut off mid-exit reads exactly like one whose teardown never
+    # ran, and B6/B7 blame the boot instead of this bound.
+    if [ "$fault_cut" -eq 1 ]; then
+        echo "note: ${FAULT_CEIL_S}s after the [FAULT] line and still inside its teardown (no \"frame(s) freed\") — powering off"
+    fi
     sleep 2
     power_off
 
@@ -1533,9 +1566,29 @@ if [ "$SELF" -eq 1 ]; then
     api "$WD/create.json" -X POST -d '{"index":1}' "$BASE/api/partition/$PID/env" || fail "POST env"
     echo "create: $(cat "$WD/create.json")"
 
-    for i in $(seq 1 480); do
+    # The request lands when the TENANT's own read reaches the copy continuation
+    # -- a fact about the guest's throughput, not about the self-kill case -- so
+    # this wait has the stop wait's shape: a stall window restarted by any
+    # serial growth, with an absolute ceiling. The fixed 240 s this used to be
+    # (480 x 0.5 s) failed a healthy boot on a loaded host (measured 2026-12-01,
+    # -accel kvm: the tenant was still inside its signal frames' syscalls when
+    # the loop's count ran out, it powered the VM off anyway, and S1-S4 reddened
+    # for a stop that had not happened yet, with no line saying so). The
+    # clauses are untouched; only how long the arm waits for its own subject is.
+    sk_start=$(date +%s); sk_last=$sk_start; sk_bytes=0; sk_now=0; sk_bytes_now=0
+    while :; do
         grep -aqF "deferred teardown (killed while running)" "$L1" && break
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the deferred teardown"
+        sk_now=$(date +%s)
+        sk_bytes_now=$(wc -c < "$L1" 2>/dev/null || echo 0)
+        if [ "$sk_bytes_now" -gt "$sk_bytes" ]; then
+            sk_bytes=$sk_bytes_now
+            sk_last=$sk_now
+        fi
+        [ "$((sk_now - sk_last))" -lt "$STOP_STALL_S" ] || \
+            fail "the tenant never reached the stop the self-kill is requested at (no guest progress for ${STOP_STALL_S}s; $sk_bytes_now log bytes; ceiling ${STOP_CEIL_S}s)"
+        [ "$((sk_now - sk_start))" -lt "$STOP_CEIL_S" ] || \
+            fail "the tenant never reached the stop the self-kill is requested at (${STOP_CEIL_S}s ceiling; last progress $((sk_now - sk_last))s ago)"
         sleep 0.5
     done
     sleep 1
