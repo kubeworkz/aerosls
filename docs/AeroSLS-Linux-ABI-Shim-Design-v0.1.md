@@ -4838,9 +4838,10 @@ as long as it was parked, so a *blocked* sibling stopped every other thread's
 I/O. That is the "blocked sibling stalls the group" row in the remediation
 plan, and it cannot be scheduled around — it has to be deleted.
 
-**The pair.** `clone` now mints a pair between the group pair's far end (the
-environment's sidecar, found by reading the channel's own endpoints rather
-than a name, so a respawned sidecar still resolves) and the NEW tid:
+**The pair.** `clone` now mints a pair between the group pair's far end — the
+pid the create stamped on the group (`fwd_peer`) when it minted that pair, so
+a respawned sidecar still resolves and the value cannot drift from the pair it
+describes — and the NEW tid:
 `cap_linux_thread_pair()` (`kernel/cap.c`), two ends into the sidecar's table
 and two into the group's shared one. The thread's two slots are stored on its
 descriptor (`linux_ch_w`/`linux_ch_r`, `kernel/process.h`) and flagged by
@@ -4901,22 +4902,48 @@ sidecar's table holds 12 pairs per task, and a registration that finds no free
 slot is logged and dropped — the kernel side still works, but that thread's
 first forward would park with nothing polling it.
 
-**One live degradation, measured and named.** `cap_linux_peer()` finds the
-sidecar by reading the GROUP pair's own endpoints, and for the E7 gate
-tenant's group those endpoints do not resolve to a cap table
-(`CAP_ETABLEFULL`, peer pid 104): the mint fails on every clone that group
-makes. Refusing the clone there would be worse than the tree P1-A started
-from — one environment cannot clone at all — so the mint failure is a
-DEGRADATION, not a refusal: the thread joins with `linux_pair_owned = 0` and
-forwards on the group pair, exactly as before P1-A, with one line saying so
-(`clone: thread N DEGRADED to the group pair … — its forwards serialize
-again`). The restore path still refuses rather than degrade, because a
-restored group that silently came back single-threaded is the failure mode
-this increment exists to prevent. Closing the gap means teaching the create
-to stamp the group pair's far end on the group (`fwd_peer`) instead of
-re-deriving it from a channel endpoint after the fact; until then, an
-environment whose pair's far end resolves gets the whole improvement, and one
-whose does not gets the old serialization plus a named log line.
+**The degradation, measured and closed.** The first live build degraded one
+environment: the E7 gate tenant's clones all finished `CAP_ETABLEFULL` (peer
+pid 104) and forwarded on the group pair again. Two causes, each fixed at its
+source rather than covered by a larger table.
+
+*The peer was re-derived.* `cap_linux_peer()` used to scan the leader's
+`CHAN_R` slots for a channel with the leader as an end — a scan that cannot
+say which channel is the group pair once the manifest's console pair is wired
+into the same table. The create now stamps the pid it minted the group pair
+towards (`linux_group_stamp_forward_peer`, `kernel/linux_thread.c`, called
+from `cap.c` step 8) and `cap_linux_peer()` reads that stamp
+(`linux_group_forward_peer`) — never an endpoint. Guard clauses F4b/F4c pin
+both halves.
+
+*The near end had no table yet.* `clone` minted before publishing the new
+descriptor, and `cap_table_index()` redirects a member to the group's table
+only through `proc_group_cap_owner()`, which skips inactive descriptors. An
+unpublished tid therefore bound a **private** cap table (16 exist for the
+whole system, `CAP_TABLE_MAX`) instead of a slot in the group's shared one,
+and after a handful of clones there was no table left to bind: every mint
+returned `CAP_ETABLEFULL`. `clone` now publishes the slot right after the
+group join — `active`, `PROC_SUSPENDED` — before minting, exactly as the
+restore's siblings already were: findable by pid and by the group, schedulable
+by nothing.
+
+**The boot, re-measured.** Default image, `-accel kvm`: 14 `clone: TID … joins
+group …` lines over 10 groups, **14** `pair registered` lines, **zero**
+`DEGRADED` lines, **zero** `CAP_ETABLEFULL`, and the cloned thread's own
+forwarded write still prints (`write ok len=18 |E7TG-CHILD-FWD-OK.|`) while
+its leader is parked in the join futex.
+
+**Named limits.** A thread's pair lives in the group's table until the group
+is destroyed (an exited thread's slots are not reclaimed individually), the
+sidecar's table holds 12 pairs per task, and a registration that finds no free
+slot is logged and dropped — the kernel side still works, but that thread's
+first forward would park with nothing polling it. The mint failure is still a
+DEGRADATION rather than a refusal (the thread joins with
+`linux_pair_owned = 0`, forwards on the group pair and says so in one line):
+refusing there would turn any future table exhaustion into an environment
+that cannot clone at all, which is the worse tree. The restore path still
+refuses, because a restored group that silently came back single-threaded is
+the failure mode this increment exists to prevent.
 
 ---
 

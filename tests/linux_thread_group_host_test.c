@@ -144,6 +144,18 @@ int main(void) {
     CHECK(proc_group_cap_owner(200) == 200,
           "a descriptor with no group keeps its own cap table");
 
+    /* ── 5b. P1-A: the group pair's far end is stamped once, read by members ── */
+    CHECK(linux_group_forward_peer(100) == 0 &&
+          linux_group_forward_peer(101) == 0,
+          "a group created without a pair names no forward peer");
+    linux_group_stamp_forward_peer(&proc_table[0], 104);
+    CHECK(linux_group_forward_peer(100) == 104 &&
+          linux_group_forward_peer(101) == 104,
+          "the create's stamp is the peer the leader AND every member resolves");
+    linux_group_stamp_forward_peer(&proc_table[2], 7);
+    CHECK(linux_group_forward_peer(200) == 0,
+          "stamping a group-less descriptor is a no-op, so no peer leaks onto it");
+
     /* ── 6. Admission cap ────────────────────────────────────────────────── */
     {
         struct LinuxThreadGroup* g = linux_group_of(&proc_table[0]);
@@ -290,6 +302,8 @@ int main(void) {
                 linux_group_destroy(&linux_group_table[i]);
         CHECK(g_cap_teardowns == 2 + PROC_MAX && g_page_teardowns == 2 + PROC_MAX,
               "each created group tears down once, and only once");
+        CHECK(linux_group_forward_peer(300) == 0,
+              "destroying a group drops its stamped forward peer with the rest of its state");
     }
 
     printf("\nlinux_thread_group_host_test: %d passed, %d failed\n",

@@ -4302,6 +4302,16 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
         return (int)ch_r;
     }
 
+    /* P1-A: this messenger channel IS the Linux group's forward pair, so the
+     * pid it was minted towards is the group's far end — stamped here, by the
+     * one create that made the pair, and read back by cap_linux_peer() when a
+     * clone mints a thread's own pair. Deriving it later from a channel
+     * endpoint cannot tell this pair from the console pair the manifest may
+     * wire next, and finishes every clone in an environment whose second
+     * answer is the wrong sidecar. */
+    if (personality == PROC_PERSONALITY_LINUX)
+        linux_group_stamp_forward_peer(pd, parent_pid);
+
     /* Mint CAP_MEM capabilities from the manifest into the child's table.
      * The manifest's size is in BYTES (Phase 2 §2.2); convert to whole
      * pages for cap_create_mem. */
@@ -5031,44 +5041,24 @@ int cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
  * thread's own pair is the same two principals, minted afresh for that tid:
  * one interpreter per channel, which is what retires the group-wide lease.
  *
- * `cap_linux_peer` reads the peer off the CHANNEL's own endpoints instead of
- * looking for a name: the sidecar may be re-created (a different pid), but
- * the endpoint the group pair was minted with is the peer the new pair
- * belongs to. Only the group pair has the leader's pid as an end, so
- * matching on it cannot pick up a sibling's pair (whose ends are the sidecar
- * and that sibling's tid). */
+ * `cap_linux_peer` returns the far end the CREATE stamped on the group
+ * (linux_group_stamp_forward_peer, at the messenger mint), never a pid
+ * re-derived from a channel endpoint. The scan could not tell the group pair
+ * from any other channel the leader owns — the manifest's console pair is
+ * wired into the same table — and a wrong peer is not merely imprecise: the
+ * mint has to bind a cap table for it, and once the 16-table budget is spent
+ * every clone degrades with CAP_ETABLEFULL (measured on the gate tenant).
+ * The stamp goes in with the pair, so it names the sidecar that actually
+ * answers that pair, including across a sidecar respawn. */
 int cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer) {
-    int cti = cap_table_index(leader_pid);
+    uint32_t peer;
 
     if (!out_peer) return -1;
     *out_peer = 0;
-    if (cti < 0) return -1;
-    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
-        uint64_t w = cap_tables[cti].slots[si].word;
-        uint32_t oid, chan_id;
-        struct CapObject* o;
-        struct CapChannel* ch;
-
-        if (!cap_word_valid(w)) continue;
-        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_R) continue;
-        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_RECV)) continue;
-        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
-        o = cap_object_get(oid);
-        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
-        chan_id = o->chan_id;
-        if (chan_id >= CAP_CHAN_MAX) continue;
-        ch = &cap_channels[chan_id];
-        if (!ch->active) continue;
-        if ((uint32_t)ch->end1_pid == leader_pid) {
-            *out_peer = (uint32_t)ch->end0_pid;
-            return 0;
-        }
-        if ((uint32_t)ch->end0_pid == leader_pid) {
-            *out_peer = (uint32_t)ch->end1_pid;
-            return 0;
-        }
-    }
-    return -1;
+    peer = linux_group_forward_peer(leader_pid);
+    if (peer == 0) return -1;   /* no group pair: nothing to hang a pair off */
+    *out_peer = peer;
+    return 0;
 }
 
 /* The group's own pair, by identity rather than by count: the channel whose

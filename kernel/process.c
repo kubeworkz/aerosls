@@ -951,6 +951,21 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
         return -LINUX_EAGAIN;
     }
 
+    /* P1-A: make the membership resolvable BEFORE the pair is minted. The
+     * mint looks its near end up by pid (cap_chan_create(peer, tid, ...)),
+     * and cap_table_index() only redirects a member to the group's table
+     * through proc_group_cap_owner(), which skips inactive descriptors. An
+     * unpublished tid therefore BINDS A PRIVATE TABLE of its own (16 exist
+     * for the whole system, CAP_TABLE_MAX) instead of landing in the group's
+     * shared one, and after a handful of clones every mint fails with
+     * CAP_ETABLEFULL — the measured gate-tenant degradation. The slot is
+     * SUSPENDED, so publishing it here schedules nothing: it is findable by
+     * pid and by the group, exactly as the restore's siblings already are. */
+    child->has_ring3_ctx = 1;
+    child->state         = PROC_SUSPENDED;
+    child->active        = 1;
+    proc_count++;
+
     /* P1-B: the two settid words. Linux stores the parent's before clone
      * returns and the child's before the child runs; the child here is born
      * SUSPENDED and made schedulable only below, so both writes precede any
@@ -1032,12 +1047,8 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
                 child->tid, (unsigned)self_w, (unsigned)self_r);
     }
 
-    /* Only now is the slot visible: active + a schedulable resume shape. */
-    child->has_ring3_ctx = 1;
-    child->state         = PROC_SUSPENDED;
-    child->active        = 1;
-    proc_count++;
-
+    /* Active and SUSPENDED since just after the join (above); the resume
+     * shape it returns with is complete by now. */
     *out_tid = child->tid;
     kernel_serial_printf(
         "[E7] clone: TID %u joins group %u (leader %u) "

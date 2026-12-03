@@ -82,6 +82,19 @@ __attribute__((weak)) int linux_restore_group_siblings(
     return 0;
 }
 
+/* P1-A: cap.c stamps the group pair's far end at create and reads it back
+ * when a clone mints a thread's pair. A test that never builds a group has
+ * no pair to name, so the read answers 0 (cap_linux_peer's "no pair"). */
+__attribute__((weak)) void linux_group_stamp_forward_peer(
+    struct ProcessDescriptor* pd, uint32_t peer) {
+    (void)pd; (void)peer;
+}
+
+__attribute__((weak)) uint32_t linux_group_forward_peer(uint32_t pid) {
+    (void)pid;
+    return 0;
+}
+
 __attribute__((weak)) int linux_sig_reply_apply(struct ProcessDescriptor* pd,
                                                 const uint8_t* pay,
                                                 uint32_t n) {

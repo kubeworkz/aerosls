@@ -319,6 +319,24 @@ void linux_group_stamp_memory(struct ProcessDescriptor* pd,
     g->dir_pos = 0;
 }
 
+void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd, uint32_t peer) {
+    struct LinuxThreadGroup* g = linux_group_of(pd);
+    if (!g) return;
+    g->fwd_peer = peer;
+}
+
+uint32_t linux_group_forward_peer(uint32_t pid) {
+    if (pid == 0) return 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (!proc_table[i].active || proc_table[i].pid != pid) continue;
+        {
+            struct LinuxThreadGroup* g = linux_group_of(&proc_table[i]);
+            return g ? g->fwd_peer : 0;
+        }
+    }
+    return 0;
+}
+
 int linux_group_add_thread(struct LinuxThreadGroup* g) {
     if (!g || !g->used || g->exiting) return -1;
     if (g->live_threads >= LINUX_THREADS_MAX) return -1;
@@ -442,6 +460,7 @@ void linux_group_destroy(struct LinuxThreadGroup* g) {
     g->leader_pid = 0;
     g->cap_owner_pid = 0;
     g->next_thread_index = 0;
+    g->fwd_peer = 0;
     g->cr3 = 0;
     g->heap_base = 0;
     g->heap_limit = 0;

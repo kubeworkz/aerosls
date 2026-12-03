@@ -280,6 +280,11 @@ all_fixed "$CAPC" "F4" "resolution prefers the thread's own slots, and the leade
     'proc_table[pi].linux_pair_owned' \
     'cap_linux_group_pair(pid, out_ch_w, out_ch_r)'
 
+need "$CAPC" 'linux_group_stamp_forward_peer(pd, parent_pid);' "F4b" \
+    "the group pair's far end is stamped on the group by the ONE create that minted it, so it cannot drift from the pair"
+need "$CAPC" 'peer = linux_group_forward_peer(leader_pid);' "F4c" \
+    "cap_linux_peer reads that stamp instead of re-deriving the peer from a channel endpoint (the scan picks the console pair, and the mint then binds a table for the wrong pid)"
+
 all_fixed "$CHC" "F5" "the announcement rides the GROUP pair and carries the SIDECAR's two ends" \
     'req.num = LINUX_THREAD_PAIR_TAG;' \
     'req.args[1] = (uint64_t)far_r;' \

@@ -100,6 +100,14 @@ struct LinuxThreadGroup {
     uint32_t leader_pid;       /* the descriptor whose identity stays valid */
     uint32_t cap_owner_pid;    /* descriptor whose cap table the group uses */
     uint32_t next_thread_index; /* TG-2a: next stable group-relative index; 1 after create */
+    uint32_t fwd_peer;         /* P1-A: the pid the GROUP pair's far end belongs
+                                * to — the sidecar that minted it. Stamped by
+                                * the create that made the pair, so a
+                                * per-thread pair is minted towards the sidecar
+                                * that actually answers, instead of re-deriving
+                                * the peer from a channel endpoint (which scans
+                                * pick the wrong channel as soon as the table
+                                * holds a console pair too). 0 = no pair. */
     uint8_t  _pad[3];
     uint64_t cr3;              /* the one user page-table root (owner) */
     uint64_t heap_base;        /* the BUDGET span, stamped by the create */
@@ -146,6 +154,16 @@ int linux_group_create(struct ProcessDescriptor* pd);
 void linux_group_stamp_memory(struct ProcessDescriptor* pd,
                               uint64_t heap_base, uint64_t heap_limit,
                               uint64_t image_lo, uint64_t image_hi);
+
+/* P1-A: stamp the group pair's far end. Called by the ONE create that mints
+ * that pair (cap.c step 8), for the same pid the messenger channel was minted
+ * towards, so the value cannot drift from the pair it describes. */
+void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd,
+                                    uint32_t peer);
+
+/* The stamped far end of `pid`'s group pair (0 when the pid has no group, the
+ * group has no pair, or the pair's peer was never stamped). */
+uint32_t linux_group_forward_peer(uint32_t pid);
 
 /* Admission for I2's clone: 0 when the group has room, -1 at the cap. */
 int linux_group_add_thread(struct LinuxThreadGroup* g);

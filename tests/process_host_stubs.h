@@ -83,6 +83,15 @@ __attribute__((weak)) void user_destroy_page_table(uint64_t pml4_phys) { (void)p
 __attribute__((weak)) void linux_groups_init(void) { }
 __attribute__((weak)) struct LinuxThreadGroup* linux_group_of(const struct ProcessDescriptor* pd) { (void)pd; return 0; }
 __attribute__((weak)) struct LinuxThreadGroup* linux_group_find(uint32_t id) { (void)id; return 0; }
+/* P1-A: cap.c's create stamps the group pair's far end and cap_linux_peer
+ * reads it back. A test with no group has no pair, which is what 0 means. */
+__attribute__((weak)) void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd, uint32_t peer) { (void)pd; (void)peer; }
+__attribute__((weak)) uint32_t linux_group_forward_peer(uint32_t pid) { (void)pid; return 0; }
+/* P1-A's mint itself lives in cap.c, which a test that only includes
+ * process.c does not link. No group pair means no thread pair: the clone
+ * takes its named degradation path, which is the pre-P1-A behaviour. */
+__attribute__((weak)) int cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer) { (void)leader_pid; if (out_peer) *out_peer = 0; return -1; }
+__attribute__((weak)) int cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid, uint16_t* out_w, uint16_t* out_r, uint16_t* out_far_r, uint16_t* out_far_w) { (void)leader_pid; (void)tid; if (out_w) *out_w = 0xFFFFu; if (out_r) *out_r = 0xFFFFu; if (out_far_r) *out_far_r = 0xFFFFu; if (out_far_w) *out_far_w = 0xFFFFu; return -1; }
 __attribute__((weak)) int linux_group_create(struct ProcessDescriptor* pd) { (void)pd; return 0; }
 __attribute__((weak)) void linux_group_stamp_memory(struct ProcessDescriptor* pd, uint64_t heap_base, uint64_t heap_limit, uint64_t image_lo, uint64_t image_hi) { (void)pd; (void)heap_base; (void)heap_limit; (void)image_lo; (void)image_hi; }
 __attribute__((weak)) int linux_group_add_thread(struct LinuxThreadGroup* g) { (void)g; return 0; }
