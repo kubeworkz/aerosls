@@ -80,7 +80,8 @@ __attribute__((weak)) int env_replica_push(const struct EnvCkptRecord* rec) {
 #define EP_STAGE_BYTES   (4096u * 16u)
 #define EP_MAX_TASKS     ENV_CKPT_MAX_TASKS
 _Static_assert(sizeof(struct EnvPayloadTask) == 432u,
-               "EnvPayloadTask is the v5 shape; a layout change must bump "
+               "EnvPayloadTask is the v6 shape (P1-A added fwd_pair); a layout "
+               "change must bump "
                "ENV_PAYLOAD_REC_VERSION");
 /* EP_WAIT_TICKS / EP_WAIT_CEIL_TICKS live in env_payload.h: the wait's two
  * bounds are part of its contract now, and the host test asserts WHICH of the
@@ -1000,6 +1001,12 @@ uint32_t env_payload_capture_all(void) {
             tk.leader = rec->tasks[t].leader;
             tk.n_pages = task_npages[t];
             const struct ProcessDescriptor* pd = pds[t];
+            /* P1-A: the pair is a per-THREAD fact, read off the descriptor
+             * being captured. The handles are boot-local and are re-minted
+             * at restore; what the payload carries is that the thread HAD
+             * one, so N sibling records restore as N forwarding threads
+             * instead of one. */
+            tk.fwd_pair = (pd && pd->linux_pair_owned) ? 1u : 0u;
             if (tk.kind == ENV_CKPT_TASK_LINUX) {
                 /* The Linux task's form is the one this capture can honestly
                  * resume from. A task parked in a forwarded syscall has a

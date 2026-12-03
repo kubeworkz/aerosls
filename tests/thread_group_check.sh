@@ -107,6 +107,9 @@ PDH=kernel/process.h
 PDC=kernel/process.c
 CAPC=kernel/cap.c
 DISP=kernel/syscall_dispatch.c
+CHC=kernel/chan.c
+EPH=kernel/env_payload.h
+EPC=kernel/env_payload.c
 CAN=kernel/chan.c
 LRS=user/sidecar/src/linux.rs
 GHT=tests/linux_thread_group_host_test.c
@@ -139,7 +142,7 @@ fi
 # ─── B. The group owns the shared state, and one site destroys it ─────────
 # A field that drifts back onto the descriptor is a per-thread copy of shared
 # state: two heaps, two cursor pairs, two cr3s, or a lease state per thread.
-all_regex "$LTH" "B1" "the group struct owns cr3, the shared cursors and the lease state" \
+all_regex "$LTH" "B1" "the group struct owns cr3 and the shared cursors" \
     'uint64_t[[:space:]]+cr3;' \
     'uint64_t[[:space:]]+heap_base;' \
     'uint64_t[[:space:]]+heap_limit;' \
@@ -150,10 +153,7 @@ all_regex "$LTH" "B1" "the group struct owns cr3, the shared cursors and the lea
     'uint64_t[[:space:]]+dir_pos;' \
     'uint8_t[[:space:]]+live_threads;' \
     'uint32_t[[:space:]]+leader_pid;' \
-    'uint32_t[[:space:]]+cap_owner_pid;' \
-    'uint8_t[[:space:]]+fwd_busy;' \
-    'uint32_t[[:space:]]+fwd_owner_tid;' \
-    'uint32_t[[:space:]]+fwd_wait_mask;'
+    'uint32_t[[:space:]]+cap_owner_pid;'
 
 all_fixed "$LTC" "B2" "create stamps the group id, leader, cap owner, root and identity" \
     'g->group_id = pd->pid;' \
@@ -252,59 +252,64 @@ need "$CAN" 'pid = proc_group_cap_owner(pid);' "E2" \
 need "$CAPC" 'pid = proc_group_cap_owner(pid);' "E3" \
     "cap_table_index resolves a group member to the leader's table"
 
-# ─── F. The per-thread forward lease ──────────────────────────────────────
-all_fixed "$LTH" "F1" "the lease's six transitions are declared in the group header" \
-    'int linux_group_fwd_acquire(struct LinuxThreadGroup* g, uint32_t tid);' \
-    'int linux_group_fwd_wait(struct LinuxThreadGroup* g, uint32_t slot);' \
-    'int linux_group_fwd_cancel_wait(struct LinuxThreadGroup* g, uint32_t slot);' \
-    'int linux_group_fwd_release(struct LinuxThreadGroup* g, uint32_t tid);' \
-    'int linux_group_fwd_grant(struct LinuxThreadGroup* g, uint32_t tid);' \
-    'uint32_t linux_group_fwd_next_waiter(struct LinuxThreadGroup* g);'
-
-need "$LTC" 'return (g->fwd_owner_tid == tid) ? 0 : 1;' "F2" \
-    "a busy acquire reports the conflict instead of granting a second owner"
-need "$LTC" 'g->fwd_wait_mask |= (1u << slot);' "F3" \
-    "a busy sibling records its wait bit"
-need "$PDC" 'cur->park_syscall = SYS_LINUX_LEASE_RESUME;' "F3b" \
-    "the waiting sibling arms the lease-restart sentinel"
-need "$PDC" 'cur->park_req     = num;' "F3c" \
-    "the waiting sibling remembers the syscall to restart"
-need "$LTC" 'for (uint32_t i = 0; i < PROC_MAX; i++) {' "F4" \
-    "next_waiter scans from the lowest slot"
-need "$LTC" 'g->fwd_wait_mask &= ~(1u << i);' "F4b" \
-    "next_waiter removes the slot it returns"
-need "$LTC" 'if (!g->fwd_busy || g->fwd_owner_tid != tid) return -1;' "F5" \
-    "only the owner may release the lease"
-all_fixed "$PDC" "F5b" "release hands the lease to a live waiter and restarts it" \
-    'linux_group_fwd_next_waiter(g)' \
-    'pd->park_syscall != SYS_LINUX_LEASE_RESUME' \
-    'linux_group_fwd_grant(g, pd->tid) != 0' \
-    'linux_forward_lease_restart(pd);'
-all_fixed "$PDC" "F6" "a granted waiter restarts at the syscall instruction, not after it" \
-    'linux_user_copy_out(op, pd->cr3, rip - 2, 2) == 0' \
-    'op[0] == 0x0F && op[1] == 0x05' \
-    'linux_park_return_frame(pd, num, rip - 2);'
-
-acq_line="$(grep -n 'linux_group_fwd_acquire(lg, cur->tid)' "$DISP" 2>/dev/null | head -n 1 | cut -d: -f1)"
-stage_line="$(grep -n 'cur->reply_stage_num   = num;' "$DISP" 2>/dev/null | head -n 1 | cut -d: -f1)"
-post_line="$(grep -n 'k_linux_forward(cur->pid' "$DISP" 2>/dev/null | head -n 1 | cut -d: -f1)"
-if [ -n "$acq_line" ] && [ -n "$stage_line" ] && [ -n "$post_line" ] &&
-   [ "$acq_line" -lt "$stage_line" ] && [ "$stage_line" -lt "$post_line" ]; then
-    ok "F7. the dispatcher acquires the lease after every refusal, before staging and posting"
+# ─── F. P1-A: one forward pair per thread; the group lease is retired ─────
+# The requirement is absence, so the first clause pins ABSENCE: a fence that
+# is merely never taken is not retired, and a boot cannot tell the difference
+# until a sibling's forward hangs behind a dead lease. Then each half of the
+# replacement gets its own owner: mint (cap.c), store+announce (process.c),
+# resolve (cap.c), carry across a checkpoint (env_payload), register and poll
+# (the sidecar), and the live marker that only a per-thread pair can print.
+if grep -q 'linux_group_fwd_\|fwd_busy\|fwd_owner_tid\|fwd_wait_mask\|linux_forward_lease' \
+      "$LTH" "$LTC" "$PDC" "$DISP" 2>/dev/null; then
+    bad "F1. the group-wide forward lease is still present (a fence between threads is what P1-A retires)"
 else
-    bad "F7. lease acquire is not between the first-trap refusals and the post/arm (acquire=${acq_line:-none} stage=${stage_line:-none} post=${post_line:-none})"
+    ok "F1. the group-wide forward lease is gone: no state, no transitions, no acquire, no park, no restart"
 fi
 
-release_sites="$(grep -c 'linux_forward_lease_release(cur);' "$DISP" 2>/dev/null || true)"
-if [ "${release_sites:-0}" -ge 3 ]; then
-    ok "F8. the reply, the missing-channel reply and a refused post each release the lease"
-else
-    bad "F8. only ${release_sites:-0} dispatcher release site(s), expected the reply, the no-channel path and the refused post"
-fi
+all_fixed "$PDH" "F2" "a thread carries its OWN pair's two handles, flagged rather than sentinel-matched (slot 0 is valid, so a sentinel would read a zeroed leader as slot 0)" \
+    'uint8_t    linux_pair_owned;' \
+    'uint16_t   linux_ch_w;' \
+    'uint16_t   linux_ch_r;'
 
-all_fixed "$PDC" "F9" "descriptor teardown cancels a waiter and releases an owner's lease" \
-    'linux_group_fwd_cancel_wait(g, (uint32_t)(pd - proc_table));' \
-    'if (g->fwd_busy && g->fwd_owner_tid == pd->tid)'
+all_fixed "$CAPC" "F3" "the pair is minted between the group pair's far end and the new tid, into the group's shared table" \
+    'int cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer) {' \
+    'int cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid,' \
+    'cap_chan_create(peer, tid, out_far_r, out_far_w, out_r, out_w)'
+
+all_fixed "$CAPC" "F4" "resolution prefers the thread's own slots, and the leader is found by ENDPOINT (after a clone the count-based shape rule would see N+1 pairs)" \
+    'proc_table[pi].linux_pair_owned' \
+    'cap_linux_group_pair(pid, out_ch_w, out_ch_r)'
+
+all_fixed "$CHC" "F5" "the announcement rides the GROUP pair and carries the SIDECAR's two ends" \
+    'req.num = LINUX_THREAD_PAIR_TAG;' \
+    'req.args[1] = (uint64_t)far_r;' \
+    'req.args[2] = (uint64_t)far_w;'
+
+all_fixed "$PDC" "F6" "clone mints, stores and announces before the slot is schedulable, and refuses rather than degrading to the group pair" \
+    'cap_linux_thread_pair(g->leader_pid, child->tid,' \
+    'child->linux_pair_owned = 1;' \
+    'k_linux_thread_pair_announce(g->leader_pid, child->tid,' \
+    'return -LINUX_EAGAIN;'
+
+need "$EPH" 'uint8_t  fwd_pair;' "F7" \
+    "the checkpoint payload carries the per-thread pair FACT (handles are re-minted, so a carried number would be a stale index)"
+need "$EPC" 'tk.fwd_pair = (pd && pd->linux_pair_owned) ? 1u : 0u;' "F7b" \
+    "capture reads the fact off the descriptor being captured, not off a group"
+
+all_fixed "$LRS" "F8" "the sidecar keys a forward table by pair, with the parked exchange on the PAIR so one thread's read cannot starve a sibling's forward" \
+    'struct Forward {' \
+    'fwd: [Forward; MAX_LINUX_FORWARDS],' \
+    'num == LINUX_THREAD_PAIR_TAG' \
+    'for f in 0..MAX_LINUX_FORWARDS {'
+
+need "$LRS" 'for e in tasks()[i].fwd.iter_mut() {' "F8b" \
+    "a registration fills a free forward slot"
+need "$LRS" 'tasks()[i].fwd[f].used = false;' "F8c" \
+    "a thread's close drops only that thread's forward, not the environment's row"
+
+all_fixed "$TFIX" "F9" "the probe's child forwards on its own pair while the leader is parked in its join futex" \
+    'E7TG-CHILD-FWD-OK' \
+    'jle     .Lfail'
 
 # ─── G. The live probes and the host tests are still wired ────────────────
 all_fixed "$TFIX" "G1" "the two-thread probe still carries its live markers" \
@@ -321,9 +326,8 @@ all_fixed "$LRL" "G2b" "the sidecar declares all three probe modules" \
     'pub mod e7_thread_probe;' \
     'pub mod e7_futex_probe;' \
     'pub mod e7_openat_probe;'
-all_fixed "$GHT" "G3" "the group host test still drives the lease state machine and coordinated restore release" \
-    'linux_group_fwd_acquire' 'linux_group_fwd_next_waiter' 'linux_group_fwd_release' \
-    'linux_group_release_restored' 'a futex waiter stays BLOCKED for its wake'
+need "$GHT" 'linux_group_release_restored' "G3" \
+    "the group host test still drives coordinated restore release"
 [ -s "$CHT" ] && ok "G3b. the clone host test exists" || bad "G3b. tests/linux_clone_host_test.c is missing"
 [ -s "$FHT" ] && ok "G3c. the futex host test exists" || bad "G3c. tests/linux_futex_host_test.c is missing"
 [ -s "$SHT" ] && ok "G3d. the ABI table host test exists" || bad "G3d. tests/linux_syscall_table_host_test.c is missing"

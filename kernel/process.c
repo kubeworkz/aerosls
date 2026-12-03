@@ -16,6 +16,10 @@
 #include "syscall_dispatch.h"   /* Seed Kernel Phase 1.5: do_syscall() from cap_recv_resume() */
 #include "linux_abi.h"   /* E7 increment 2: PROC_PERSONALITY_* for proc_clear_resume_state() */
 
+/* In-file prototype: the definition lives far below, and P1-A's lease
+ * retirement removed the declaration block it used to sit beside. */
+struct ProcessDescriptor* process_find_current(void);
+
 /* E7_SELFKILL: the gate's deferred-kill arm (`make x86-iso-e3 E7_SELFKILL=1`,
  * never a shipped build). The Makefile puts the define in AB_DEFS, so it is
  * part of the build-config stamp. */
@@ -134,6 +138,14 @@ static void proc_clear_resume_state(struct ProcessDescriptor* pd) {
      * create call (cap_create_sidecar_in_personality), so no window exists
      * where a schedulable task carries the wrong personality. */
     pd->personality = PROC_PERSONALITY_SLS;
+    /* P1-A: the forward-pair identity is per-thread and never inherited. A
+     * reused slot that kept `linux_pair_owned` would forward a new thread's
+     * syscalls on its predecessor's channel — the predecessor's pid is gone,
+     * so the pair would answer nothing and the thread would hang instead of
+     * failing. */
+    pd->linux_pair_owned = 0;
+    pd->linux_ch_w = CAP_NONE;
+    pd->linux_ch_r = CAP_NONE;
     /* E7 increment 21: the restore's hold is per-boot spawn state, like the
      * personality — a reused slot must never stay shielded from the
      * scheduler because its predecessor was held for a pour. The gate
@@ -968,6 +980,58 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
                 (unsigned long)plan->child_tid);
     }
 
+    /* ─── P1-A: this thread's own forward pair ────────────────────────────
+     * Minted HERE, after the group join (so cap_table_index resolves the new
+     * tid to the group's table and both ends land where the forward path
+     * looks) and before the slot is schedulable (so the thread can never run
+     * a forwarding syscall that has no pair). A mint refusal is fatal to the
+     * clone: a thread that joins the group without a pair would forward on
+     * the group's pair and be serialized exactly as before, which is a
+     * half-created thread rather than a slower one — so it is rolled back and
+     * reported, never silently degraded. The announcement is best-effort for
+     * the same reason a settid write is: the pair exists and works whether or
+     * not the sidecar hears about it, and the thread's first forward would
+     * otherwise be lost to a log line. */
+    {
+        uint16_t self_w = CAP_NONE, self_r = CAP_NONE;
+        uint16_t far_r = CAP_NONE, far_w = CAP_NONE;
+        uint32_t new_tid = child->tid;
+        uint32_t pair_peer = 0;
+        int pair_rc = cap_linux_thread_pair(g->leader_pid, child->tid,
+                                            &self_w, &self_r, &far_r, &far_w);
+        if (pair_rc != 0) {
+            (void)cap_linux_peer(g->leader_pid, &pair_peer);
+            /* DEGRADE, loudly, rather than refuse. The pair is the P1-A
+             * improvement, not a precondition of being a thread: refusing
+             * here turns every clone in an environment whose group pair's
+             * far end does not resolve (status CAP_ETABLEFULL, observed live
+             * on the gate tenant) into -EAGAIN, which is a worse tree than
+             * the one P1-A started from. So the thread joins with no pair of
+             * its own and forwards on the group's, exactly as it did before
+             * P1-A — serialized again, and named in the log so the cost is
+             * never a silent one. */
+            child->linux_pair_owned = 0;
+            child->linux_ch_w = CAP_NONE;
+            child->linux_ch_r = CAP_NONE;
+            kernel_serial_printf(
+                "[E7] clone: thread %u DEGRADED to the group pair (leader %u "
+                "peer %u status %d) — its forwards serialize again\n",
+                new_tid, g->leader_pid, pair_peer, pair_rc);
+        }
+        else {
+            child->linux_ch_w = self_w;
+            child->linux_ch_r = self_r;
+            child->linux_pair_owned = 1;
+        }
+        if (child->linux_pair_owned &&
+            k_linux_thread_pair_announce(g->leader_pid, child->tid,
+                                         far_r, far_w) != 0)
+            kernel_serial_printf(
+                "[E7] clone: thread %u pair minted but the sidecar was not "
+                "told (ch_w %u/ch_r %u)\n",
+                child->tid, (unsigned)self_w, (unsigned)self_r);
+    }
+
     /* Only now is the slot visible: active + a schedulable resume shape. */
     child->has_ring3_ctx = 1;
     child->state         = PROC_SUSPENDED;
@@ -1082,6 +1146,27 @@ int linux_restore_group_siblings(struct ProcessDescriptor* leader,
                 ((uint8_t*)child)[b] = 0;
             goto rollback;
         }
+        /* P1-A: one pair per restored sibling too, or a restored group is
+         * one working thread and N mute ones — the degradation this payload
+         * extension exists to prevent. Refuse-partial: a sibling without a
+         * pair rolls the whole restore back (nothing is schedulable yet). */
+        {
+            uint16_t self_w = CAP_NONE, self_r = CAP_NONE;
+            uint16_t far_r = CAP_NONE, far_w = CAP_NONE;
+            if (cap_linux_thread_pair(leader->pid, child->tid,
+                                      &self_w, &self_r, &far_r, &far_w) != 0) {
+                proc_free_syscall_stack(child);
+                linux_group_clear_identity(child);
+                for (uint32_t b = 0; b < (uint32_t)sizeof(*child); b++)
+                    ((uint8_t*)child)[b] = 0;
+                goto rollback;
+            }
+            child->linux_ch_w = self_w;
+            child->linux_ch_r = self_r;
+            child->linux_pair_owned = 1;
+            (void)k_linux_thread_pair_announce(leader->pid, child->tid,
+                                               far_r, far_w);
+        }
         made[n_made++] = child;
         proc_count++;
         kernel_serial_printf(
@@ -1171,9 +1256,6 @@ static int linux_descriptor_release(struct ProcessDescriptor* pd) {
      * release runs the normal grant path, so a sibling parked behind it is
      * restarted here rather than at some later release that never comes. */
     if (g) {
-        linux_group_fwd_cancel_wait(g, (uint32_t)(pd - proc_table));
-        if (g->fwd_busy && g->fwd_owner_tid == pd->tid)
-            linux_forward_lease_release(pd);
     }
     proc_free_syscall_stack(pd);
     pd->state  = PROC_ZOMBIE;
@@ -2786,96 +2868,13 @@ int linux_futex_block(struct ProcessDescriptor* cur, uint32_t group_id,
     return -LINUX_EAGAIN;       /* unreachable */
 }
 
-/* ─── E7 TG-1 I4: the per-thread forward lease, the descriptor half ───────
- * A group has one channel pair, so only one forward may be in flight. A
- * sibling that finds the lease held records its slot and parks WITHOUT
- * posting: no request was described for it yet, nothing is owed, and no
- * sidecar state names it. When the owner's reply is applied (or its forward
- * is refused, or it exits), the release hands the lease to the lowest valid
- * waiter and resumes it with a RESTART frame: rax = its Linux syscall number
- * and rip = the `syscall` instruction (rip -= 2). Ring 3 reissues the trap,
- * the first trap runs again with the same registers, and this time it owns
- * the lease. That is Linux's own syscall-restart shape, not a kernel
- * continuation, so no abandoned C frame is ever resumed. */
-int linux_forward_lease_wait(struct ProcessDescriptor* cur, uint32_t num) {
-    struct LinuxThreadGroup* g = linux_group_of(cur);
-    struct ProcessDescriptor* next;
-    uint32_t slot;
-
-    if (!cur || !g) return -LINUX_EINVAL;
-    slot = (uint32_t)(cur - proc_table);
-    if (linux_group_fwd_wait(g, slot) != 0) return -LINUX_EAGAIN;
-
-    proc_capture_entry_regs(&cur->park_ctx);
-    cur->park_req     = num;
-    cur->park_syscall = SYS_LINUX_LEASE_RESUME;
-    cur->state        = PROC_BLOCKED;
-
-    next = pick_next_runnable();
-    if (!next) {
-        linux_group_fwd_cancel_wait(g, slot);
-        cur->park_syscall = 0;
-        cur->state        = PROC_RUNNING;
-        return -LINUX_EAGAIN;
-    }
-    kernel_serial_printf(
-        "[E7] forward lease: TID %u group %u waits (owner %u, syscall %u)\n",
-        cur->tid, g->group_id, g->fwd_owner_tid, num);
-    kernel_switch_next(next);   /* noreturn */
-    return -LINUX_EAGAIN;       /* unreachable */
-}
-
-/* Resume a granted waiter at its `syscall` instruction, or answer EAGAIN when
- * the two bytes below the return RIP are not a syscall (a caller shape this
- * kernel will not rewind). */
-static void linux_forward_lease_restart(struct ProcessDescriptor* pd) {
-    uint64_t num = pd->park_req;
-    uint64_t rip = pd->park_ctx.rcx;
-    uint8_t  op[2];
-
-    pd->park_syscall = 0;
-    pd->park_req     = 0;
-    if (rip >= 2 &&
-        linux_user_copy_out(op, pd->cr3, rip - 2, 2) == 0 &&
-        op[0] == 0x0F && op[1] == 0x05) {
-        linux_park_return_frame(pd, num, rip - 2);
-    } else {
-        kernel_serial_printf(
-            "[E7] forward lease: TID %u grant cannot restart at 0x%llx (not "
-            "a syscall) — EAGAIN\n",
-            pd->tid, (unsigned long long)rip);
-        linux_park_return_frame(pd,
-                                (uint64_t)(int64_t)(-LINUX_EAGAIN), rip);
-    }
-    pd->state = PROC_SUSPENDED;
-}
-
-/* The owner is done: clear the lease, then walk the wait list until a slot
- * names a live lease-parked descriptor. A waiter killed before its turn was
- * already cancelled; this skip covers the slot reused between cancellation
- * and the walk, so the lease can never be parked on a descriptor that has no
- * restart state. */
-void linux_forward_lease_release(struct ProcessDescriptor* cur) {
-    struct LinuxThreadGroup* g = linux_group_of(cur);
-
-    if (!cur || !g) return;
-    if (linux_group_fwd_release(g, cur->tid) != 0) return;
-    for (;;) {
-        uint32_t slot = linux_group_fwd_next_waiter(g);
-        struct ProcessDescriptor* pd;
-        if (slot >= PROC_MAX) return;
-        pd = &proc_table[slot];
-        if (!pd->active || pd->state != PROC_BLOCKED ||
-            pd->park_syscall != SYS_LINUX_LEASE_RESUME)
-            continue;
-        if (linux_group_fwd_grant(g, pd->tid) != 0) return;
-        kernel_serial_printf(
-            "[E7] forward lease: group %u granted to TID %u\n",
-            g->group_id, pd->tid);
-        linux_forward_lease_restart(pd);
-        return;
-    }
-}
+/* E7 P1-A: the group-wide forward lease is GONE. It existed because the
+ * environment had one channel pair, so two forwards in flight raced
+ * for one reply; a fence, a waiter mask and a syscall restart were
+ * how that serialization was made fair. Each thread now owns a pair
+ * (process.h's linux_ch_w/linux_ch_r), minted at clone, so the
+ * hazard is gone rather than arbitrated: nothing parks here and no
+ * waiter is restarted. */
 
 /* The timer ISR's deadline hook (called beside cap_park_deadline_tick, on the
  * same BSP, before schedule_ring3). Expired waiters are resumed ETIMEDOUT;

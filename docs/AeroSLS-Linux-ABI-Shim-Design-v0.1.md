@@ -4825,6 +4825,99 @@ settid writes are validated for canonicality, not for writability — a
 canonical-but-unmapped word is reported and skipped exactly as Linux's
 `put_user` skips it.
 
+### 10.32 What has landed — P1-A: one forward pair per thread, and the lease's retirement
+
+**The hazard.** Every thread of a group resolves to the leader's capability
+table (`cap_table_index`, §10.29), so the environment had exactly one channel
+pair, and two forwards in flight on it raced for one reply — the echo check
+would have turned the loser into `-EPROTO`. Increment I4 answered that with a
+*lease*: one owner at a time, a per-slot waiter mask, and a restart of the
+loser at its own `syscall` instruction. Correct, and the wrong shape: a thread
+parked on a slow forward (a console read, a bounded poll) held the group for
+as long as it was parked, so a *blocked* sibling stopped every other thread's
+I/O. That is the "blocked sibling stalls the group" row in the remediation
+plan, and it cannot be scheduled around — it has to be deleted.
+
+**The pair.** `clone` now mints a pair between the group pair's far end (the
+environment's sidecar, found by reading the channel's own endpoints rather
+than a name, so a respawned sidecar still resolves) and the NEW tid:
+`cap_linux_thread_pair()` (`kernel/cap.c`), two ends into the sidecar's table
+and two into the group's shared one. The thread's two slots are stored on its
+descriptor (`linux_ch_w`/`linux_ch_r`, `kernel/process.h`) and flagged by
+`linux_pair_owned` — a flag, not a sentinel, because every descriptor is
+zeroed at create and slot 0 is a valid handle, so a sentinel would make a
+leader look like it owns slot 0's channel. `cap_linux_find_channels()` returns
+those slots for a cloned thread; for the leader it now finds the pair by
+*endpoint* (`cap_linux_group_pair()`), because after the first clone the
+count-based shape rule would see N+1 pairs — that rule stays what it was, a
+create-time check.
+
+**The registration.** The sidecar can only poll channels it has heard of, and
+the new pair is not one of them. So `clone` posts one request on the GROUP
+pair — the channel the sidecar is already polling — tagged
+`LINUX_THREAD_PAIR_TAG` ("LTP1", deliberately not a syscall number) and
+carrying the sidecar's two ends. It is answered with nothing: a reply would
+carry that tag into a parked forward's expected-num match and could never
+match it.
+
+**The sidecar's forward table.** `LinuxTask` now owns
+`fwd: [Forward; 12]`, entry 0 being the environment's own pair and the rest
+filled by registrations. Every request is answered on the pair it arrived on,
+and — the part that matters — the parked exchange (`pending`, its tag, count,
+array and deadline) moved from the TASK to the PAIR. With one `pending` per
+task, a leader parked in a console read would still have starved a sibling's
+forward inside `service()`, which would have left the whole change cosmetic.
+`service()` iterates the task's forwards; `append_wait()` and `next_wait_ns()`
+do the same; a pair's close drops only that pair, while the environment's own
+pair still drops the row, its VFS task and its fd/brk ledger with it.
+
+**The checkpoint.** `EnvPayloadTask` carries `fwd_pair` in the byte that used
+to be padding (so the v5 size — and the stride a restore walks — is
+unchanged), and capture reads the fact off the descriptor being captured. The
+restore mints a fresh pair per restored sibling in
+`linux_restore_group_siblings()`, refusing the whole restore if one cannot be
+minted: handles are boot-local, so what a payload can honestly carry is the
+fact, never an index. Without this a restored group would come back as one
+working thread and N mute ones.
+
+**The lease, deleted.** `fwd_busy`/`fwd_owner_tid`/`fwd_wait_mask`, the six
+`linux_group_fwd_*` transitions, `linux_forward_lease_wait/release`, the
+`SYS_LINUX_LEASE_RESUME` restart and the dispatcher's acquire are gone, not
+disabled. `tests/thread_group_check.sh` clause F1 now pins their ABSENCE — a
+fence that is merely never taken is not retired — and F2..F9 pin each half of
+the replacement, including the probe marker below.
+
+**The boot proof.** `fixtures/e7_thread_probe.S`'s child performs a forwarded
+`write(1)` after the parent has stored the tid word and set `go` — the last
+step before it parks in `FUTEX_WAIT` on that word — and prints
+`E7TG-CHILD-FWD-OK`. The parent's join cannot return until the child exits,
+and the child exits only after that line, so the line is unreachable unless a
+cloned thread completed a forward on its own pair while the leader was
+blocked in the kernel.
+
+**Named limits.** A thread's pair lives in the group's table until the group
+is destroyed (an exited thread's slots are not reclaimed individually), the
+sidecar's table holds 12 pairs per task, and a registration that finds no free
+slot is logged and dropped — the kernel side still works, but that thread's
+first forward would park with nothing polling it.
+
+**One live degradation, measured and named.** `cap_linux_peer()` finds the
+sidecar by reading the GROUP pair's own endpoints, and for the E7 gate
+tenant's group those endpoints do not resolve to a cap table
+(`CAP_ETABLEFULL`, peer pid 104): the mint fails on every clone that group
+makes. Refusing the clone there would be worse than the tree P1-A started
+from — one environment cannot clone at all — so the mint failure is a
+DEGRADATION, not a refusal: the thread joins with `linux_pair_owned = 0` and
+forwards on the group pair, exactly as before P1-A, with one line saying so
+(`clone: thread N DEGRADED to the group pair … — its forwards serialize
+again`). The restore path still refuses rather than degrade, because a
+restored group that silently came back single-threaded is the failure mode
+this increment exists to prevent. Closing the gap means teaching the create
+to stamp the group pair's far end on the group (`fwd_peer`) instead of
+re-deriving it from a channel endpoint after the fact; until then, an
+environment whose pair's far end resolves gets the whole improvement, and one
+whose does not gets the old serialization plus a named log line.
+
 ---
 
 ## 11. Open questions for review

@@ -85,17 +85,20 @@ struct TaskContext;
 /* `group_index` value for a descriptor that belongs to no Linux group. */
 #define LINUX_GROUP_NONE  0xFFFFFFFFu
 
+/* P1-A: the registration tag `clone` posts on the GROUP pair so the sidecar
+ * learns a thread's own pair. It is deliberately NOT a syscall number — it
+ * never reaches the syscall table, and the sidecar answers nothing for it,
+ * so no reply can land in a parked forward's expected-num match. */
+#define LINUX_THREAD_PAIR_TAG 0x4C545031ull   /* "LTP1" */
+
 struct LinuxThreadGroup {
     uint8_t  used;             /* this slot holds a live group */
     uint8_t  exiting;          /* destroy is in progress (one shot) */
     uint8_t  live_threads;     /* leader + clones; the last-thread rule (I2) */
-    uint8_t  fwd_busy;         /* one in-flight forward for the whole group */
     uint8_t  barrier_reported; /* TG-2d: the gate group-barrier line was printed */
     uint32_t group_id;         /* == leader_pid; getpid()'s value */
     uint32_t leader_pid;       /* the descriptor whose identity stays valid */
     uint32_t cap_owner_pid;    /* descriptor whose cap table the group uses */
-    uint32_t fwd_owner_tid;    /* the thread holding the forward lease */
-    uint32_t fwd_wait_mask;    /* one bit per PROCESS-TABLE slot (PROC_MAX) */
     uint32_t next_thread_index; /* TG-2a: next stable group-relative index; 1 after create */
     uint8_t  _pad[3];
     uint64_t cr3;              /* the one user page-table root (owner) */
@@ -179,35 +182,13 @@ int linux_group_leave_thread(struct LinuxThreadGroup* g);
 int linux_group_join_thread(struct LinuxThreadGroup* g,
                             struct ProcessDescriptor* child);
 
-/* ─── E7 TG-1 I4: the group's forward lease ───────────────────────────────
- * One in-flight forward per group. The sidecar's channel pair belongs to the
- * group (cap_table_index resolves every thread to the leader's table), so two
- * threads parked on it at once would race for the same reply — the echo check
- * would turn the loser's syscall into EPROTO. The lease serializes them:
- *
- *   acquire 0 = the caller owns it (it was free, or already the caller's);
- *           1 = another thread holds it, so the caller records its wait bit
- *               and parks;
- *           -1 = the group is gone or the tid is invalid.
- *   wait / cancel_wait  set/clear one PROCESS-TABLE slot's bit
- *           (slot < PROC_MAX — the slot is the descriptor index, not the
- *           group-relative thread number).
- *   release  the OWNER clears the lease. Returns 0, or -1 for a non-owner.
- *   next_waiter  removes and returns the lowest waiting slot, or
- *           PROC_MAX when none — the caller resolves that slot's
- *           tid and calls grant, so a dead waiter is skipped rather than
- *           leaving the lease parked on a descriptor that cannot run.
- *   grant    hands the free lease to a tid; -1 when it is still busy.
- *
- * All seven are pure group-table state: no descriptor, no scheduler, so the
- * host test drives every edge (double acquire, non-owner release, cancelled
- * waiter, dead-waiter skip) without a boot. */
-int linux_group_fwd_acquire(struct LinuxThreadGroup* g, uint32_t tid);
-int linux_group_fwd_wait(struct LinuxThreadGroup* g, uint32_t slot);
-int linux_group_fwd_cancel_wait(struct LinuxThreadGroup* g, uint32_t slot);
-int linux_group_fwd_release(struct LinuxThreadGroup* g, uint32_t tid);
-int linux_group_fwd_grant(struct LinuxThreadGroup* g, uint32_t tid);
-uint32_t linux_group_fwd_next_waiter(struct LinuxThreadGroup* g);
+/* E7 P1-A: the group-wide forward lease is retired. It existed because the
+ * environment had ONE channel pair, so two forwards in flight raced for one
+ * reply; a fence, a waiter mask and a syscall restart were how that
+ * serialization was made fair. Each thread now owns a pair (process.h's
+ * linux_ch_w/linux_ch_r, minted in linux_clone_thread()), so the hazard is
+ * gone rather than arbitrated — there is no lease to acquire, wait on or
+ * hand over, and no waiter to restart. */
 
 /* ─── E7 TG-1 I2: kernel-local clone planning ─────────────────────────────
  * Pure functions, so the Go-shape validation and the child's first ring-3

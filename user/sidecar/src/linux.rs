@@ -355,6 +355,11 @@ const LINUX_POLL_MAX_FDS: usize = 16;
 const LINUX_POLLFD_BYTES: usize = 8;
 const LINUX_POLL_PAYLOAD_BYTES: usize = LINUX_POLL_MAX_FDS * LINUX_POLLFD_BYTES;
 
+/// P1-A: the registration tag `clone` posts on the environment's own pair so
+/// this sidecar learns a thread's own forward pair. Not a syscall number —
+/// the kernel's table never carries it, and nothing is answered for it.
+const LINUX_THREAD_PAIR_TAG: u64 = 0x4C54_5031;   /* "LTP1" */
+
 /// What a parked task's pending exchange is (E7 increment 24): the
 /// request has been read and its reply is deliberately NOT sent yet —
 /// the child is parked awaiting it, so no second request can arrive.
@@ -2626,12 +2631,40 @@ struct LinuxTask {
      * further request can arrive"; `service` checks readiness and the
      * deadline before it polls the channel. Nothing here is inherited by
      * a reused slot (track() resets all of it). */
+    /* P1-A: one pair per THREAD, so one entry per pair, and the parked
+     * exchange (read/poll) lives on the PAIR rather than on the task. With
+     * one `pending` for the whole task a leader parked in a console read
+     * would starve a sibling's forward — the one-thread-at-a-time behaviour
+     * the per-thread pairs exist to delete. `fwd[0]` is the environment's own
+     * pair (the one track() is handed); the rest are registered by the
+     * kernel's LINUX_THREAD_PAIR_TAG message when a clone mints a pair. */
+    fwd: [Forward; MAX_LINUX_FORWARDS],
+}
+
+const MAX_LINUX_FORWARDS: usize = 12;
+
+/// One forward pair: the sidecar's end of one channel pair, plus the parked
+/// exchange that pair owes. Every request is answered on the pair it arrived
+/// on, which is what makes a per-thread answer unambiguous.
+#[derive(Clone, Copy)]
+struct Forward {
+    used: bool,
+    ch_r: u32,   /* this thread's forwards arrive here (our recv handle) */
+    ch_w: u32,   /* replies leave here (our send handle)                 */
     pending: u8,      /* PENDING_NONE / PENDING_READ / PENDING_POLL       */
-    pending_tag: u32, /* the tag the reply must echo                            */
-    pending_arg: u64, /* read: the clamped count; poll: nfds                    */
-    pending_len: usize, /* poll: array bytes (nfds * 8; 0 for a pure sleep)     */
-    pending_deadline: u64, /* poll: absolute ns, 0 = wait forever              */
-    pending_bytes: [u8; LINUX_POLL_PAYLOAD_BYTES], /* poll: the snapshot     */
+    pending_tag: u32, /* the tag the reply must echo                      */
+    pending_arg: u64, /* read: the clamped count; poll: nfds              */
+    pending_len: usize, /* poll: array bytes (nfds * 8; 0 for a pure sleep) */
+    pending_deadline: u64, /* poll: absolute ns, 0 = wait forever          */
+    pending_bytes: [u8; LINUX_POLL_PAYLOAD_BYTES], /* poll: the snapshot */
+}
+
+impl Forward {
+    const EMPTY: Forward = Forward {
+        used: false, ch_r: 0, ch_w: 0, pending: PENDING_NONE,
+        pending_tag: 0, pending_arg: 0, pending_len: 0, pending_deadline: 0,
+        pending_bytes: [0; LINUX_POLL_PAYLOAD_BYTES],
+    };
 }
 
 const MAX_LINUX_TASKS: usize = 8;
@@ -2642,6 +2675,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         used: false,
         ch_r: 0,
         ch_w: 0,
+        fwd: [Forward::EMPTY; MAX_LINUX_FORWARDS],
         name: [0; 48],
         name_len: 0,
         partition: 0,
@@ -2655,12 +2689,6 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         brk_mtop: 0,
         sig: SigState::new(),
         gate: false,
-        pending: PENDING_NONE,
-        pending_tag: 0,
-        pending_arg: 0,
-        pending_len: 0,
-        pending_deadline: 0,
-        pending_bytes: [0; LINUX_POLL_PAYLOAD_BYTES],
     }; MAX_LINUX_TASKS];
     unsafe { &mut TABLE }
 }
@@ -2723,12 +2751,8 @@ pub fn track(
         /* A reused slot must not inherit a parked exchange either: the
          * tag belongs to a child that is gone, and answering it would put
          * a reply on the next child's channel. Same discipline as sig. */
-        t.pending = PENDING_NONE;
-        t.pending_tag = 0;
-        t.pending_arg = 0;
-        t.pending_len = 0;
-        t.pending_deadline = 0;
-        t.pending_bytes = [0; LINUX_POLL_PAYLOAD_BYTES];
+        t.fwd = [Forward::EMPTY; MAX_LINUX_FORWARDS];
+        t.fwd[0] = Forward { used: true, ch_r, ch_w, ..Forward::EMPTY };
         /* The fd table is born with the task: fds 0, 1, 2 — its console,
          * registered at spawn like every process's stdio. All three
          * accept writes (a tty is bidirectional; write(0) is not EBADF
@@ -2753,9 +2777,14 @@ pub fn track(
 /// correctness.
 pub fn append_wait(chans: &mut [u32], n: &mut usize) {
     for t in tasks().iter() {
-        if t.used && *n < chans.len() {
-            chans[*n] = t.ch_r;
-            *n += 1;
+        if !t.used {
+            continue;
+        }
+        for f in t.fwd.iter() {
+            if f.used && *n < chans.len() {
+                chans[*n] = f.ch_r;
+                *n += 1;
+            }
         }
     }
 }
@@ -2772,10 +2801,15 @@ pub fn next_wait_ns<K: Kernel>(k: &K) -> u64 {
     let now = k.now_ns();
     let mut best = aerosls_proto::kabi::TIMEOUT_NONE;
     for t in tasks().iter() {
-        if t.used && t.pending == PENDING_POLL && t.pending_deadline != 0 {
-            let rem = t.pending_deadline.saturating_sub(now);
-            if rem < best {
-                best = rem;
+        if !t.used {
+            continue;
+        }
+        for f in t.fwd.iter() {
+            if f.used && f.pending == PENDING_POLL && f.pending_deadline != 0 {
+                let rem = f.pending_deadline.saturating_sub(now);
+                if rem < best {
+                    best = rem;
+                }
             }
         }
     }
@@ -3026,9 +3060,10 @@ fn enosys_log(tag_num: u32, child: &[u8], extra: &[u8]) {
 fn reap_pending_if_closed<K: Kernel, A: BufferAlloc>(
     k: &K,
     i: usize,
+    f: usize,
     vfs: &mut Vfs<K, A>,
 ) {
-    if let Ok(kind) = k.poll(tasks()[i].ch_r) {
+    if let Ok(kind) = k.poll(tasks()[i].fwd[f].ch_r) {
         if kind == aerosls_proto::CH_KIND_CLOSE {
             let vt = tasks()[i].vfs_task;
             let _ = vfs.exit_task(vt);
@@ -3061,11 +3096,12 @@ pub fn service<K: Kernel, A: BufferAlloc>(
      * Linux task's network arm reaches the one manifest-owned client. */
     let mut net = net;
     for i in 0..MAX_LINUX_TASKS {
-        if !tasks()[i].used {
+      for f in 0..MAX_LINUX_FORWARDS {
+        if !tasks()[i].used || !tasks()[i].fwd[f].used {
             continue;
         }
-        let ch_r = tasks()[i].ch_r;
-        let ch_w = tasks()[i].ch_w;
+        let ch_r = tasks()[i].fwd[f].ch_r;
+        let ch_w = tasks()[i].fwd[f].ch_w;
         let partition = tasks()[i].partition;
         let mut name_buf = [0u8; 48];
         let nlen = tasks()[i].name_len;
@@ -3083,16 +3119,16 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * the signal for as long as the caller keeps reading. The pending bit
          * is cleared because the wake consumes it: Linux delivers the signal,
          * it does not leave it queued for the next park as well. */
-        if tasks()[i].pending != PENDING_NONE {
+        if tasks()[i].fwd[f].pending != PENDING_NONE {
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
-                let tag = tasks()[i].pending_tag;
-                let num = if tasks()[i].pending == PENDING_READ {
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let num = if tasks()[i].fwd[f].pending == PENDING_READ {
                     LINUX_READ
                 } else {
                     LINUX_POLL
                 };
                 tasks()[i].sig.pending &= !(1u64 << (no - 1));
-                tasks()[i].pending = PENDING_NONE;
+                tasks()[i].fwd[f].pending = PENDING_NONE;
                 let mut ex = [0u8; 64];
                 let n = fmt_sig_line(&mut ex, b" sig=", no,
                                      b" -> -EINTR on a parked forward\n");
@@ -3102,43 +3138,43 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             }
         }
 
-        match tasks()[i].pending {
+        match tasks()[i].fwd[f].pending {
             PENDING_READ => {
-                let tag = tasks()[i].pending_tag;
-                let want = tasks()[i].pending_arg as usize;
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let want = tasks()[i].fwd[f].pending_arg as usize;
                 match console_read_answer(console, want) {
                     Answer::ReadWait(_) => {} /* still empty: stay parked */
                     Answer::ReplyBytes(ret, len, bytes) => {
-                        tasks()[i].pending = PENDING_NONE;
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
                         enosys_log(LINUX_READ as u32, &name_buf[..nlen],
                                    b" ok + payload (waited)\n");
                         reply_bytes(k, ch_w, tag, LINUX_READ, ret,
                                     &bytes[..len]);
                     }
                     Answer::Reply(ret, status) => {
-                        tasks()[i].pending = PENDING_NONE;
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
                         enosys_log(LINUX_READ as u32, &name_buf[..nlen],
                                    b" read wait failed\n");
                         reply(k, ch_w, tag, LINUX_READ, ret, status);
                     }
                     _ => {
-                        tasks()[i].pending = PENDING_NONE;
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
                         reply(k, ch_w, tag, LINUX_READ, 0, E_NOSYS);
                     }
                 }
-                if tasks()[i].pending != PENDING_NONE {
-                    reap_pending_if_closed(k, i, vfs);
+                if tasks()[i].fwd[f].pending != PENDING_NONE {
+                    reap_pending_if_closed(k, i, f, vfs);
                     continue;
                 }
             }
             PENDING_POLL => {
-                let tag = tasks()[i].pending_tag;
-                let nfds = tasks()[i].pending_arg as usize;
-                let len = tasks()[i].pending_len;
-                let deadline = tasks()[i].pending_deadline;
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let nfds = tasks()[i].fwd[f].pending_arg as usize;
+                let len = tasks()[i].fwd[f].pending_len;
+                let deadline = tasks()[i].fwd[f].pending_deadline;
                 let vt = tasks()[i].vfs_task;
                 let fds_copy = tasks()[i].fds;
-                let mut arr = tasks()[i].pending_bytes;
+                let mut arr = tasks()[i].fwd[f].pending_bytes;
                 let ready = poll_scan(&fds_copy, &mut net, &mut arr, nfds, console,
                     &mut |vfs_fd, events| {
                         let mut pf = [PollFd { fd: vfs_fd, events,
@@ -3149,7 +3185,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                         }
                     });
                 if ready > 0 || poll_expired(deadline, now_ns) {
-                    tasks()[i].pending = PENDING_NONE;
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
                     if len == 0 {
                         enosys_log(LINUX_POLL as u32, &name_buf[..nlen],
                                    b" poll timeout (no fds)\n");
@@ -3161,7 +3197,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                                     ready as u64, &arr[..len]);
                     }
                 } else {
-                    reap_pending_if_closed(k, i, vfs);
+                    reap_pending_if_closed(k, i, f, vfs);
                     continue;
                 }
             }
@@ -3188,10 +3224,17 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 /* The child's end is gone: its VFS task goes with the
                  * slot (step 4) — a respawned child re-registers and
                  * re-allocates fresh, like every other piece of state. */
-                if let Some(vt) = tasks().get(i).filter(|t| t.used).map(|t| t.vfs_task) {
-                    let _ = vfs.exit_task(vt);
+                if f == 0 {
+                    if let Some(vt) = tasks().get(i).filter(|t| t.used).map(|t| t.vfs_task) {
+                        let _ = vfs.exit_task(vt);
+                    }
+                    tasks()[i].used = false;
+                } else {
+                    /* P1-A: one THREAD's pair, not the environment's. The
+                     * thread is gone, so its entry goes; the environment's
+                     * fds, brk ledger and registry row stay on `fwd[0]`. */
+                    tasks()[i].fwd[f].used = false;
                 }
-                tasks()[i].used = false;
                 continue;
             }
             aerosls_proto::CH_KIND_MSG => {}
@@ -3213,6 +3256,41 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         let mut args = [0u64; 6];
         for (ai, a) in args.iter_mut().enumerate() {
             *a = read_u64(&buf, 8 + 8 * ai);
+        }
+
+        /* ── P1-A: a thread's own pair, announced by clone ────────────
+         * args[0] = tid, args[1] = our CHAN_R, args[2] = our CHAN_W. This is
+         * REGISTRATION ONLY — it is not answered, because a reply would carry
+         * this tag into the parked leader's expected-num match and could
+         * never match it. A refused registration (table full) is logged and
+         * the message dropped: the kernel side's pair still exists, but the
+         * sidecar cannot poll a channel it has no entry for, so the thread's
+         * first forward parks. Loud here, a silent hang there — one is a
+         * budget problem, the other a mystery. */
+        if num == LINUX_THREAD_PAIR_TAG {
+            let tid = args[0];
+            let far_r = args[1] as u32;
+            let far_w = args[2] as u32;
+            let mut registered = false;
+            if far_r != far_w && far_r != 0 && far_w != 0 {
+                for e in tasks()[i].fwd.iter_mut() {
+                    if e.used {
+                        continue;
+                    }
+                    *e = Forward { used: true, ch_r: far_r, ch_w: far_w,
+                                   ..Forward::EMPTY };
+                    registered = true;
+                    break;
+                }
+            }
+            let mut ex = [0u8; 48];
+            let n = fmt_sig_line(&mut ex, b" tid=", tid, if registered {
+                b" pair registered\n"
+            } else {
+                b" pair REFUSED (no slot)\n"
+            });
+            enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+            continue;
         }
 
         /* E7 increment 5 (the fd class), extended by increment 10 (the
@@ -3475,10 +3553,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                  * console channel is already in the entry loop's wait set,
                  * so the next typed byte wakes the sidecar and the pending
                  * block above answers from it. */
-                tasks()[i].pending = PENDING_READ;
-                tasks()[i].pending_tag = rr.tag;
-                tasks()[i].pending_arg = want as u64;
-                tasks()[i].pending_deadline = 0;
+                tasks()[i].fwd[f].pending = PENDING_READ;
+                tasks()[i].fwd[f].pending_tag = rr.tag;
+                tasks()[i].fwd[f].pending_arg = want as u64;
+                tasks()[i].fwd[f].pending_deadline = 0;
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (console read)\n");
             }
@@ -3490,12 +3568,12 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                  * like the read above. On wake the reply is the array with
                  * the revents this side actually observed (a timeout's
                  * array carries zeros — never invented readiness). */
-                tasks()[i].pending = PENDING_POLL;
-                tasks()[i].pending_tag = rr.tag;
-                tasks()[i].pending_arg = args[1];
-                tasks()[i].pending_len = len;
-                tasks()[i].pending_bytes = arr;
-                tasks()[i].pending_deadline = deadline;
+                tasks()[i].fwd[f].pending = PENDING_POLL;
+                tasks()[i].fwd[f].pending_tag = rr.tag;
+                tasks()[i].fwd[f].pending_arg = args[1];
+                tasks()[i].fwd[f].pending_len = len;
+                tasks()[i].fwd[f].pending_bytes = arr;
+                tasks()[i].fwd[f].pending_deadline = deadline;
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (poll)\n");
             }
@@ -3583,6 +3661,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 }
             }
         }
+      }
     }
 }
 /* ─── E7 increment 10 (the signal seam): the pure half, driven ────────────

@@ -797,6 +797,32 @@ uint64_t sys_sls_dev_mmap(struct SLSDevMmapRequest* req) {
  * BOTH families through linux_errno_from_cap, which total-functions both
  * by construction). Never reads a reply: on success the task is gone into
  * the park and the rax belongs to the resume arm. */
+/* P1-A: the registration message. Posted on the GROUP pair because that is
+ * the only channel the sidecar polls; its own ends are the ones the sidecar
+ * must add. `far_r`/`far_w` are the SIDE CAR's slots, minted into its table
+ * by cap_linux_thread_pair — passing the thread's slots here would make the
+ * sidecar poll two channels that belong to someone else and never see the
+ * thread's requests. No reply is expected or tolerated: a reply would carry
+ * this tag into the parked leader's expected-num match and never match. */
+int k_linux_thread_pair_announce(uint32_t leader_pid, uint32_t tid,
+                                 uint16_t far_r, uint16_t far_w) {
+    struct SLSLinuxSyscallRequest req;
+    uint16_t ch_w = CAP_NONE, ch_r = CAP_NONE;
+    int r;
+
+    if (far_r == CAP_NONE || far_w == CAP_NONE) return CAP_ERR_PROTO;
+    if (cap_linux_find_channels(leader_pid, &ch_w, &ch_r) != 0)
+        return CAP_ERR_PROTO;
+    for (uint32_t b = 0; b < (uint32_t)sizeof(req); b++)
+        ((uint8_t*)&req)[b] = 0;
+    req.num = LINUX_THREAD_PAIR_TAG;
+    req.args[0] = (uint64_t)tid;
+    req.args[1] = (uint64_t)far_r;
+    req.args[2] = (uint64_t)far_w;
+    r = cap_send_msg(leader_pid, ch_w, &req, sizeof(req), NULL, 0, 0, 0);
+    return (r != 0) ? r : 0;
+}
+
 int k_linux_forward(uint32_t pid, uint16_t ch_w, uint16_t ch_r,
                     const void* msg, uint32_t msg_len) {
     uint32_t chan_id;

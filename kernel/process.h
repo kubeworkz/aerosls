@@ -376,6 +376,21 @@ struct ProcessDescriptor {
      * so a reused slot never writes its predecessor's word or walks its list. */
     uint64_t   linux_clear_tid;
     uint64_t   linux_robust_list;
+    /* P1-A: this thread's OWN forward pair. The group owns one pair and the
+     * sidecar answers every forward on it, which used to mean one thread at
+     * a time. `clone` now mints a pair between the sidecar and the new tid,
+     * stores this thread's two ends here, and posts the sidecar's two ends
+     * on the GROUP pair so it can poll them (a channel nobody polls never
+     * gets serviced).
+     *
+     * `linux_pair_owned` is the discriminant rather than a sentinel value:
+     * every descriptor is zeroed at create and slot 0 IS a valid slot, so a
+     * sentinel would make a leader look like it owns slot 0's channel. Only
+     * the mint arms set this flag; everything else leaves it 0 and keeps
+     * using the group's one pair, exactly as before. */
+    uint8_t    linux_pair_owned;      /* 1 = linux_ch_* are this thread's */
+    uint16_t   linux_ch_w;            /* CHAN_W slot in the group's table */
+    uint16_t   linux_ch_r;            /* CHAN_R slot in the group's table */
     uint64_t   park_req;              // the request pointer the resume re-runs
                                        // (SLSCapRecvRequest for a recv park,
                                        // SLSChanWaitRequest for a chan-wait park).
@@ -774,11 +789,6 @@ void linux_futex_deadline_tick(void);
  * A sibling that finds the group's one forward in flight parks here with its
  * syscall number; it never posts, so nothing is owed. Returns -EAGAIN only
  * when no park was possible (no runnable descriptor). The owner calls
- * linux_forward_lease_release after its reply is applied (or its post is
- * refused, or it exits); the release grants the lease to the lowest valid
- * waiter and restarts that waiter's syscall at its `syscall` instruction. */
-int  linux_forward_lease_wait(struct ProcessDescriptor* cur, uint32_t num);
-void linux_forward_lease_release(struct ProcessDescriptor* cur);
 
 // Phase 7: find the Ring-3 process currently executing, for callers that
 // need to know "who is asking" (e.g. simi_runtime.c's authority-checked

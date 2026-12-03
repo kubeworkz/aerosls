@@ -930,15 +930,15 @@ if grep -qF 'const PENDING_READ: u8 = 1;' "$LRS" && \
    grep -qF 'Answer::PollWait(arr, len, poll_deadline(now_ns, timeout_ms))' "$LRS" && \
    grep -qF 'poll_expired(deadline, now_ns)' "$LRS" && \
    grep -qF 'deadline != 0 && now_ns >= deadline' "$LRS" && \
-   grep -qF 'tasks()[i].pending = PENDING_POLL;' "$LRS" && \
-   grep -qF 'tasks()[i].pending = PENDING_READ;' "$LRS"; then
+   grep -qF 'tasks()[i].fwd[f].pending = PENDING_POLL;' "$LRS" && \
+   grep -qF 'tasks()[i].fwd[f].pending = PENDING_READ;' "$LRS"; then
     ok "S2. the sidecar's waiting half is wired — a console read with no input returns ReadWait, a timed poll returns PollWait with its deadline, service PARKS both, re-scans on every pass, and answers on readiness or expiry"
 else
     bad "S2. the sidecar's park/wake half is gone or degraded — a blocking read would answer EAGAIN, a timed poll would answer 0 immediately, or a parked request would sit with nothing to resolve it"
 fi
 if grep -qF 'let timeout = crate::linux::next_wait_ns(&RealKernel);' user/sidecar/src/entry.rs && \
    grep -qF 'pub fn next_wait_ns<K: Kernel>(k: &K) -> u64' "$LRS" && \
-   grep -qF 't.pending == PENDING_POLL && t.pending_deadline != 0' "$LRS"; then
+   grep -qF 'f.pending == PENDING_POLL && f.pending_deadline != 0' "$LRS"; then
     ok "S3. the entry loop waits with the nearest finite poll deadline — a timed poll wakes the parked sidecar at its own timeout instead of waiting for an unrelated channel, and a read/forever-poll keeps the old block-forever shape"
 else
     bad "S3. the quiesce wait no longer carries poll's deadline — a 5 s poll would sleep until some other channel happened to wake the loop, and its timeout would be decided by unrelated traffic"
@@ -1234,7 +1234,7 @@ IEM=user/init/src/env_manager.rs
 ENVP=user/proto/src/env_proto.rs
 EPHUT=tests/env_payload_host_test.c
 ECKHUT=tests/env_ckpt_host_test.c
-if grep -qE '#define ENV_PAYLOAD_REC_VERSION[[:space:]]+5u' "$EPH" && \
+if grep -qE '#define ENV_PAYLOAD_REC_VERSION[[:space:]]+6u' "$EPH" && \
    grep -qF '#define EP_PAGE_ENTRY_BYTES 16u' "$EPH" && \
    grep -qE '#define EP_PAGE_PERM_SOFT[[:space:]]+0x8u' "$EPH" && \
    grep -qF 'uint64_t linux_regs[20];' "$EPH" && \

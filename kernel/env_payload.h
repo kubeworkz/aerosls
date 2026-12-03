@@ -121,8 +121,8 @@ struct EnvCkptRecord;
  * timeout at the end (416 -> 432 bytes). FORM_FUTEX is a wait, not a
  * runnable context, so an older blob cannot be given its semantics by
  * accident; v4 is refused by the same task-stride rule. */
-#define ENV_PAYLOAD_REC_VERSION      5u
-#define ENV_PAYLOAD_REC_VERSION_PREV 4u   /* the last non-futex layout: refused by name */
+#define ENV_PAYLOAD_REC_VERSION      6u   /* P1-A: EnvPayloadTask.fwd_pair */
+#define ENV_PAYLOAD_REC_VERSION_PREV 5u   /* the last pre-fwd-pair layout: refused by name */
 #define ENV_PAYLOAD_DIR_MAGIC   0x534C53504C4F4131ULL  /* "SLSPLOA1" */
 #define ENV_PAYLOAD_BLOB_MAGIC  0x534C5350424C4F31ULL  /* "SLSPBLO1" */
 
@@ -310,7 +310,13 @@ struct EnvPayloadTask {
     uint32_t group_id;
     uint16_t thread_index;
     uint8_t  leader;
-    uint8_t  _group_pad;
+    /* P1-A: the byte that used to be pure alignment. The restore MINTs one
+     * pair per thread (handles are boot-local), so the payload carries the
+     * FACT that a thread had its own pair, never a handle: N flagged sibling
+     * records are what stop a restored group from degrading to one working
+     * thread. Reusing the pad byte keeps EnvPayloadTask's v5 size, so a
+     * record written by a pre-P1-A build still parses (with the flag 0). */
+    uint8_t  fwd_pair;
     /* ── TG-2c: FORM_FUTEX only. Zero for every other form. `futex_ticks`
      * is the remaining timeout at capture (0 = forever), never the
      * boot-local absolute deadline the waiter table holds. `futex_val` is

@@ -129,3 +129,16 @@ __attribute__((weak)) uint32_t linux_group_release_restored(uint32_t group_id) {
     e7_group_stub_calls.group_release_restored++;
     return 0;
 }
+
+/* P1-A: clone announces a thread's own forward pair on the group pair. The
+ * host tests that link kernel/process.c have no channel transport, so the
+ * announcement is a no-op here — the pair's mint is cap.c's real code, and
+ * the tests that care about the announcement (thread_group_check F5) read the
+ * source instead of a live send. */
+__attribute__((weak)) int k_linux_thread_pair_announce(uint32_t leader_pid,
+                                                       uint32_t tid,
+                                                       uint16_t far_r,
+                                                       uint16_t far_w) {
+    (void)leader_pid; (void)tid; (void)far_r; (void)far_w;
+    return 0;
+}

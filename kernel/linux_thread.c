@@ -227,13 +227,10 @@ void linux_groups_init(void) {
         g->used = 0;
         g->exiting = 0;
         g->live_threads = 0;
-        g->fwd_busy = 0;
         g->barrier_reported = 0;
         g->group_id = 0;
         g->leader_pid = 0;
         g->cap_owner_pid = 0;
-        g->fwd_owner_tid = 0;
-        g->fwd_wait_mask = 0;
         g->next_thread_index = 0;
         g->cr3 = 0;
         g->heap_base = 0;
@@ -420,63 +417,12 @@ int linux_group_join_thread(struct LinuxThreadGroup* g,
     return 0;
 }
 
-/* ─── E7 TG-1 I4: the forward lease ───────────────────────────────────────
- * The state is the group's three fields (`fwd_busy`, `fwd_owner_tid`,
- * `fwd_wait_mask`); this is the whole transition table. The mask is one bit
- * per descriptor slot in the PROCESS TABLE: a group's members need not start
- * at slot 0 (sidecars occupy the low slots), so an 8-bit/LINUX_THREADS_MAX
- * mask lost every waiter above slot 7 — the Go gate's third thread sat at
- * slot 8 and its sigaltstack got a bare EAGAIN. PROC_MAX bits cover every
- * descriptor; LINUX_THREADS_MAX still bounds group admission. The BSP runs every transition with interrupts off
- * inside a syscall, so acquire/release are atomic against each other. */
-int linux_group_fwd_acquire(struct LinuxThreadGroup* g, uint32_t tid) {
-    if (!g || !g->used || g->exiting || tid == 0) return -1;
-    if (!g->fwd_busy) {
-        g->fwd_busy = 1;
-        g->fwd_owner_tid = tid;
-        return 0;
-    }
-    return (g->fwd_owner_tid == tid) ? 0 : 1;
-}
-
-int linux_group_fwd_wait(struct LinuxThreadGroup* g, uint32_t slot) {
-    if (!g || !g->used || slot >= PROC_MAX) return -1;
-    g->fwd_wait_mask |= (1u << slot);
-    return 0;
-}
-
-int linux_group_fwd_cancel_wait(struct LinuxThreadGroup* g, uint32_t slot) {
-    if (!g || !g->used || slot >= PROC_MAX) return -1;
-    g->fwd_wait_mask &= ~(1u << slot);
-    return 0;
-}
-
-int linux_group_fwd_release(struct LinuxThreadGroup* g, uint32_t tid) {
-    if (!g || !g->used || tid == 0) return -1;
-    if (!g->fwd_busy || g->fwd_owner_tid != tid) return -1;
-    g->fwd_busy = 0;
-    g->barrier_reported = 0;
-    g->fwd_owner_tid = 0;
-    return 0;
-}
-
-uint32_t linux_group_fwd_next_waiter(struct LinuxThreadGroup* g) {
-    if (!g || !g->used) return PROC_MAX;
-    for (uint32_t i = 0; i < PROC_MAX; i++) {
-        if (!(g->fwd_wait_mask & (1u << i))) continue;
-        g->fwd_wait_mask &= ~(1u << i);
-        return i;
-    }
-    return PROC_MAX;
-}
-
-int linux_group_fwd_grant(struct LinuxThreadGroup* g, uint32_t tid) {
-    if (!g || !g->used || g->exiting || tid == 0) return -1;
-    if (g->fwd_busy) return -1;
-    g->fwd_busy = 1;
-    g->fwd_owner_tid = tid;
-    return 0;
-}
+/* E7 P1-A: the group's forward lease lived here. It is retired, not
+ * disabled: the environment no longer has one channel pair, so there is no
+ * single reply to serialize on and no waiter to restart. The replacement is
+ * per-thread: process.h's linux_ch_w/linux_ch_r, minted in process.c's
+ * linux_clone_thread() and announced to the sidecar by
+ * k_linux_thread_pair_announce(). */
 
 void linux_group_destroy(struct LinuxThreadGroup* g) {
     if (!g || !g->used) return;
@@ -492,12 +438,9 @@ void linux_group_destroy(struct LinuxThreadGroup* g) {
     g->used = 0;
     g->exiting = 0;
     g->live_threads = 0;
-    g->fwd_busy = 0;
     g->group_id = 0;
     g->leader_pid = 0;
     g->cap_owner_pid = 0;
-    g->fwd_owner_tid = 0;
-    g->fwd_wait_mask = 0;
     g->next_thread_index = 0;
     g->cr3 = 0;
     g->heap_base = 0;

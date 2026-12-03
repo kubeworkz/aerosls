@@ -1246,9 +1246,21 @@ struct SLSLinuxSyscallRequest;   /* kernel/linux_abi.h — named here so this
                                   * validates against. */
 int      k_linux_forward(uint32_t pid, uint16_t ch_w, uint16_t ch_r,
                          const void* msg, uint32_t msg_len);
+/* P1-A: teach the environment's sidecar a thread's own pair, on the group
+ * pair it already polls, carrying the SIDE CAR's two ends. Never answered. */
+int      k_linux_thread_pair_announce(uint32_t leader_pid, uint32_t tid,
+                                      uint16_t far_r, uint16_t far_w);
 uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num);
 int      cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
                                  uint16_t* out_ch_r);
+/* P1-A: the group's own pair (the one whose channel has this pid as an end)
+ * and one thread's own pair, minted between that pair's far end and `tid`. */
+int      cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer);
+int      cap_linux_group_pair(uint32_t leader_pid, uint16_t* out_w,
+                              uint16_t* out_r);
+int      cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid,
+                               uint16_t* out_w, uint16_t* out_r,
+                               uint16_t* out_far_r, uint16_t* out_far_w);
 
 /* POSIX-Environments E1: the boot-context flags written into every BIB this
  * kernel fills (SIDECAR_BIB_FLAG_*). Set once at boot — kernel_main sets

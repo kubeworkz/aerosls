@@ -4984,6 +4984,23 @@ int cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
     int n_w = 0, n_r = 0;
     uint16_t found_w = CAP_NONE, found_r = CAP_NONE;
     if (cti < 0 || !out_ch_w || !out_ch_r) return -1;
+    /* P1-A: a CLONED thread carries its own pair's slots, and that is the one
+     * answer for it — the table now holds every sibling's pair too, and the
+     * shape rule below cannot tell them apart. */
+    for (int pi = 0; pi < PROC_MAX; pi++) {
+        if (!proc_table[pi].active || proc_table[pi].pid != pid) continue;
+        if (proc_table[pi].linux_pair_owned &&
+            proc_table[pi].linux_ch_w != CAP_NONE &&
+            proc_table[pi].linux_ch_r != CAP_NONE) {
+            *out_ch_w = proc_table[pi].linux_ch_w;
+            *out_ch_r = proc_table[pi].linux_ch_r;
+            return 0;
+        }
+        break;
+    }
+    /* The leader: its pair is the one minted at create, identified by an
+     * endpoint — after a clone the count-based rule below would see N+1. */
+    if (cap_linux_group_pair(pid, out_ch_w, out_ch_r) == 0) return 0;
     for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
         uint64_t w = cap_tables[cti].slots[si].word;
         if (!cap_word_valid(w)) continue;
@@ -5006,6 +5023,132 @@ int cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
     *out_ch_w = found_w;
     *out_ch_r = found_r;
     return 0;
+}
+
+/* ─── P1-A: the per-thread forward pair ───────────────────────────────────
+ * The group's pair connects the environment's sidecar (end0) to the Linux
+ * task's cap table (end1), minted by cap_chan_create at create time. A
+ * thread's own pair is the same two principals, minted afresh for that tid:
+ * one interpreter per channel, which is what retires the group-wide lease.
+ *
+ * `cap_linux_peer` reads the peer off the CHANNEL's own endpoints instead of
+ * looking for a name: the sidecar may be re-created (a different pid), but
+ * the endpoint the group pair was minted with is the peer the new pair
+ * belongs to. Only the group pair has the leader's pid as an end, so
+ * matching on it cannot pick up a sibling's pair (whose ends are the sidecar
+ * and that sibling's tid). */
+int cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer) {
+    int cti = cap_table_index(leader_pid);
+
+    if (!out_peer) return -1;
+    *out_peer = 0;
+    if (cti < 0) return -1;
+    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
+        uint64_t w = cap_tables[cti].slots[si].word;
+        uint32_t oid, chan_id;
+        struct CapObject* o;
+        struct CapChannel* ch;
+
+        if (!cap_word_valid(w)) continue;
+        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_R) continue;
+        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_RECV)) continue;
+        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
+        o = cap_object_get(oid);
+        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
+        chan_id = o->chan_id;
+        if (chan_id >= CAP_CHAN_MAX) continue;
+        ch = &cap_channels[chan_id];
+        if (!ch->active) continue;
+        if ((uint32_t)ch->end1_pid == leader_pid) {
+            *out_peer = (uint32_t)ch->end0_pid;
+            return 0;
+        }
+        if ((uint32_t)ch->end0_pid == leader_pid) {
+            *out_peer = (uint32_t)ch->end1_pid;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* The group's own pair, by identity rather than by count: the channel whose
+ * endpoint is this pid was minted at create, so it is the pair the sidecar
+ * already answers. A group's table also holds every thread's pair after the
+ * first clone, and this is what keeps "the group's pair" meaningful when
+ * there are N+1 of them (the pure shape rule in find_channels is a
+ * CREATE-time check and stays a create-time check). */
+int cap_linux_group_pair(uint32_t leader_pid, uint16_t* out_w,
+                         uint16_t* out_r) {
+    int cti = cap_table_index(leader_pid);
+    uint16_t found_w = CAP_NONE, found_r = CAP_NONE;
+    uint32_t want_chan = 0xFFFFFFFFu;
+    int have = 0;
+
+    if (out_w) *out_w = CAP_NONE;
+    if (out_r) *out_r = CAP_NONE;
+    if (cti < 0 || !out_w || !out_r) return -1;
+    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
+        uint64_t w = cap_tables[cti].slots[si].word;
+        uint32_t oid;
+        struct CapObject* o;
+        struct CapChannel* ch;
+
+        if (!cap_word_valid(w)) continue;
+        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_R) continue;
+        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_RECV)) continue;
+        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
+        o = cap_object_get(oid);
+        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
+        if (o->chan_id >= CAP_CHAN_MAX) continue;
+        ch = &cap_channels[o->chan_id];
+        if (!ch->active) continue;
+        if ((uint32_t)ch->end0_pid != leader_pid &&
+            (uint32_t)ch->end1_pid != leader_pid) continue;
+        found_r = (uint16_t)si;
+        want_chan = o->chan_id;
+        have = 1;
+        break;
+    }
+    if (!have) return -1;
+    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
+        uint64_t w = cap_tables[cti].slots[si].word;
+        uint32_t oid;
+        struct CapObject* o;
+
+        if (!cap_word_valid(w)) continue;
+        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_W) continue;
+        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_SEND)) continue;
+        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
+        o = cap_object_get(oid);
+        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
+        if (o->chan_id != want_chan) continue;
+        found_w = (uint16_t)si;
+        break;
+    }
+    if (found_w == CAP_NONE) return -1;
+    *out_w = found_w;
+    *out_r = found_r;
+    return 0;
+}
+
+/* Mint one thread's pair. The near end is `tid`, whose cap table IS the
+ * group's (cap_table_index resolves a member to the leader), so both ends
+ * land where the forward path already looks. Returns 0 or a CAP_* status;
+ * on a refusal nothing is left behind (cap_chan_create rolls its own
+ * partial mint back) and every out-parameter stays CAP_NONE. */
+int cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid,
+                          uint16_t* out_w, uint16_t* out_r,
+                          uint16_t* out_far_r, uint16_t* out_far_w) {
+    uint32_t peer = 0;
+
+    if (out_w) *out_w = CAP_NONE;
+    if (out_r) *out_r = CAP_NONE;
+    if (out_far_r) *out_far_r = CAP_NONE;
+    if (out_far_w) *out_far_w = CAP_NONE;
+    if (!out_w || !out_r || !out_far_r || !out_far_w) return CAP_EINVAL;
+    if (cap_linux_peer(leader_pid, &peer) != 0 || peer == 0)
+        return CAP_ERR_PROTO;   /* no group pair: nothing to hang a pair off */
+    return cap_chan_create(peer, tid, out_far_r, out_far_w, out_r, out_w);
 }
 
 /* ─── sys_sls_create_sidecar ──────────────────────────────────────────────── */

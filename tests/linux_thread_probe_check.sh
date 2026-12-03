@@ -58,6 +58,9 @@ grep -qF 'mov     $273, %eax' "$TFIX" \
 grep -qF 'E7TG-CTID-OK' "$TFIX" && grep -qF 'E7TG-ROBUST-OK' "$TFIX" \
     && sok "the fixture carries both I5 markers" \
     || sbad "the fixture lost E7TG-CTID-OK or E7TG-ROBUST-OK"
+grep -qF 'E7TG-CHILD-FWD-OK' "$TFIX" && grep -qF '.Lchild_fwd' "$TFIX" \
+    && sok "P1-A: the child forwards on its own pair while the parent is parked" \
+    || sbad "P1-A: the fixture lost the child's own-pair forward marker"
 
 [ "$src_fails" -eq 0 ] || { echo "linux_thread_probe_check: $src_fails source failure(s)"; exit 1; }
 
@@ -162,6 +165,19 @@ grep -aqF 'E7TG-CTID-OK' "$LOG" \
 grep -aqF 'E7TG-ROBUST-OK' "$LOG" \
     && ok "E7TG-ROBUST-OK: the exit left FUTEX_OWNER_DIED|tid on the mutex word the dead thread owned" \
     || bad "no E7TG-ROBUST-OK: set_robust_list's entry was not walked or not marked"
+
+# ─── P1-A: a cloned thread forwards while its sibling is parked ──────────
+# The child prints this through write(1) — a LSC_LOCAL forward — after the
+# parent has stored the tid word and set `go`, which is the last step before
+# it parks in FUTEX_WAIT. The parent's join cannot return until the child
+# exits, and the child exits AFTER this line, so the line is only reachable
+# with the child forwarding on its own pair while the leader is blocked in
+# the kernel. Before P1-A the pair was the group's and the lease serialized
+# that forward behind the leader; the marker's mere presence is the proof
+# that the pair (and the sidecar's entry for it) is per-thread.
+grep -aqF 'E7TG-CHILD-FWD-OK' "$LOG" \
+    && ok "E7TG-CHILD-FWD-OK: the cloned thread forwarded on its own pair while the leader was parked" \
+    || bad "no E7TG-CHILD-FWD-OK: the child's forward did not complete on its own pair"
 
 if [ -n "$ctid" ]; then
     grep -aqF "[E7] clear-TID: TID $ctid word " "$LOG" \

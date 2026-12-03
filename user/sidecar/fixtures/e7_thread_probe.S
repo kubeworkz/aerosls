@@ -240,6 +240,22 @@ _start:
     cmpl    $1, 0x20(%r12)
     jne     .Lchild_wait
 
+    /* ── P1-A: a FORWARDED syscall on this thread's OWN pair ───────────
+     * The parent has already stored the tid word and set `go` as the last
+     * step before it parks in FUTEX_WAIT on that word, so from here until
+     * this thread exits the only thing that can wake the parent is the exit
+     * below. write(1) is LSC_LOCAL: it leaves the kernel on THIS thread's
+     * channel pair (minted at clone, announced to the sidecar) — the exact
+     * call the retired group lease used to serialize against the leader. A
+     * non-positive return is a failed forward, not a slow one. */
+    lea     .Lchild_fwd(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lchild_fwd_end-.Lchild_fwd, %edx
+    mov     $1, %eax
+    syscall
+    test    %rax, %rax
+    jle     .Lfail
+
     xor     %edi, %edi
     mov     $60, %eax                 /* exit: thread-local, group survives */
     syscall
@@ -260,6 +276,13 @@ _start:
 .Lchild_ok:
     .ascii  "E7TG-CHILD-OK\n"
 .Lchild_ok_end:
+/* P1-A: printed by the CHILD, through its own forward pair, while the
+ * parent is parked in its join futex. Its presence in the log is the
+ * per-thread pair's boot proof; its position relative to the parent's
+ * E7TG-CTID-OK is the ordering evidence. */
+.Lchild_fwd:
+    .ascii  "E7TG-CHILD-FWD-OK\n"
+.Lchild_fwd_end:
 .Lshared_ok:
     .ascii  "E7TG-SHARED-OK\n"
 .Lshared_ok_end:
