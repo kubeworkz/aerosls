@@ -72,20 +72,20 @@ int main(void) {
     /* ── 1. The exact Go shape ───────────────────────────────────────────── */
     {
         struct LinuxClonePlan p;
-        CHECK(linux_clone_plan(GO, STACK, 0, 0, PARENT_FS, &p) == 0 &&
+        CHECK(linux_clone_plan(GO, STACK, 0, 0, 0, PARENT_FS, &p) == 0 &&
               p.flags == GO && p.child_stack == STACK &&
               p.fs_base == PARENT_FS && p.ctid == 0,
               "the six shared flags without SETTLS are accepted and the child inherits the parent fs_base");
-        CHECK(linux_clone_plan(GO | LINUX_CLONE_SETTLS, STACK, TLS, 0, PARENT_FS,
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_SETTLS, STACK, TLS, 0, 0, PARENT_FS,
                                &p) == 0 &&
               p.fs_base == TLS,
               "SETTLS makes the child's fs_base the TLS argument");
-        CHECK(linux_clone_plan(GO | LINUX_CLONE_SETTLS, STACK, 0, 0, PARENT_FS,
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_SETTLS, STACK, 0, 0, 0, PARENT_FS,
                                &p) == 0 && p.fs_base == 0,
               "SETTLS with a zero TLS base is legal (Linux's degenerate base)");
     }
 
-    /* ── 2. Every outside/vfork/parent/namespace/ptrace/clear-TID bit ────── */
+    /* ── 2. Every outside/vfork/parent/namespace/ptrace bit ─────────────── */
     {
         const uint64_t bad[] = {
             0x00000001ull,   /* an unknown low bit                       */
@@ -93,18 +93,16 @@ int main(void) {
             0x00008000ull,   /* CLONE_PARENT                             */
             0x00002000ull,   /* CLONE_PTRACE                             */
             0x00020000ull,   /* CLONE_NEWNS (a namespace flag)           */
-            0x00100000ull,   /* CLONE_PARENT_SETTID (a parent's write)    */
-            0x01000000ull,   /* CLONE_CHILD_SETTID                      */
         };
         int all_refused = 1;
         for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
             struct LinuxClonePlan p;
-            if (linux_clone_plan(GO | bad[i], STACK, TLS, 0, PARENT_FS, &p) !=
+            if (linux_clone_plan(GO | bad[i], STACK, TLS, 0, 0, PARENT_FS, &p) !=
                 -LINUX_EINVAL)
                 all_refused = 0;
         }
         CHECK(all_refused,
-              "every flag outside the allowlist — vfork, parent, ptrace, namespace, PARENT_SETTID, CHILD_SETTID and unknown — is refused EINVAL");
+              "every flag outside the allowlist — vfork, parent, ptrace, namespace and unknown — is refused EINVAL");
     }
 
     /* ── 3. Each mandatory shared flag is enforced ───────────────────────── */
@@ -116,7 +114,7 @@ int main(void) {
         int all_refused = 1;
         for (unsigned i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
             struct LinuxClonePlan p;
-            if (linux_clone_plan(GO & ~required[i], STACK, TLS, 0, PARENT_FS,
+            if (linux_clone_plan(GO & ~required[i], STACK, TLS, 0, 0, PARENT_FS,
                                  &p) != -LINUX_EINVAL)
                 all_refused = 0;
         }
@@ -127,18 +125,18 @@ int main(void) {
     /* ── 4. Stack and TLS canonicality ───────────────────────────────────── */
     {
         struct LinuxClonePlan p;
-        CHECK(linux_clone_plan(GO, 0, TLS, 0, PARENT_FS, &p) == -LINUX_EINVAL,
+        CHECK(linux_clone_plan(GO, 0, TLS, 0, 0, PARENT_FS, &p) == -LINUX_EINVAL,
               "a zero child stack is refused (the kernel allocates nothing)");
-        CHECK(linux_clone_plan(GO, 0x0000800000000000ull, TLS, 0, PARENT_FS, &p) ==
+        CHECK(linux_clone_plan(GO, 0x0000800000000000ull, TLS, 0, 0, PARENT_FS, &p) ==
               -LINUX_EINVAL,
               "a non-canonical child stack is refused");
-        CHECK(linux_clone_plan(GO, LINUX_USER_ADDR_MAX, TLS, 0, PARENT_FS, &p) == 0,
+        CHECK(linux_clone_plan(GO, LINUX_USER_ADDR_MAX, TLS, 0, 0, PARENT_FS, &p) == 0,
               "the top canonical user address is accepted as a stack");
         CHECK(linux_clone_plan(GO | LINUX_CLONE_SETTLS, STACK,
-                               0x0000800000000000ull, 0, PARENT_FS, &p) ==
+                               0x0000800000000000ull, 0, 0, PARENT_FS, &p) ==
               -LINUX_EINVAL,
               "a non-canonical TLS base is refused when SETTLS asks to install it");
-        CHECK(linux_clone_plan(GO, STACK, TLS, 0, PARENT_FS, 0) == -LINUX_EINVAL,
+        CHECK(linux_clone_plan(GO, STACK, TLS, 0, 0, PARENT_FS, 0) == -LINUX_EINVAL,
               "a NULL plan output is refused");
     }
 
@@ -165,17 +163,17 @@ int main(void) {
         struct LinuxClonePlan p;
 
         CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_CLEARTID, STACK, 0, CTID,
-                               PARENT_FS, &p) == 0 &&
+                               0, PARENT_FS, &p) == 0 &&
               p.ctid == CTID && p.flags == (GO | LINUX_CLONE_CHILD_CLEARTID),
               "CLEARTID is accepted on the Go shape and the plan carries the word the exit will clear");
         CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_CLEARTID, STACK, 0, 0,
-                               PARENT_FS, &p) == 0 && p.ctid == 0,
+                               0, PARENT_FS, &p) == 0 && p.ctid == 0,
               "CLEARTID with a zero word is legal (Linux's \"no clear\")");
         CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_CLEARTID, STACK, 0,
-                               0x0000800000000000ull, PARENT_FS, &p) ==
+                               0x0000800000000000ull, 0, PARENT_FS, &p) ==
               -LINUX_EINVAL,
               "a non-canonical CLEARTID word is refused BEFORE the child exists (the dying thread must never be handed a bad address)");
-        CHECK(linux_clone_plan(GO, STACK, 0, CTID, PARENT_FS, &p) == 0 &&
+        CHECK(linux_clone_plan(GO, STACK, 0, CTID, 0, PARENT_FS, &p) == 0 &&
               p.ctid == 0,
               "without the flag args[3] is not a promise: the plan's ctid stays 0 even when the register holds an address");
 
@@ -315,8 +313,84 @@ int main(void) {
         }
     }
 
+    /* ── 5d. P1-B: the settid promises, and clone3 on the same plan ───────── */
+    {
+        const uint64_t PT = 0x0000700000005000ull;
+        const uint64_t CT = 0x0000700000005100ull;
+        struct LinuxClonePlan p;
+        struct LinuxCloneArgs a;
+
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_PARENT_SETTID, STACK, 0, 0, PT,
+                               PARENT_FS, &p) == 0 &&
+              p.parent_tid == PT && p.child_tid == 0,
+              "PARENT_SETTID is accepted and the plan carries the parent's word");
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_SETTID, STACK, 0, CT, 0,
+                               PARENT_FS, &p) == 0 &&
+              p.child_tid == CT && p.ctid == 0,
+              "CHILD_SETTID is accepted, and its word is a WRITE, not a clear");
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_SETTID |
+                               LINUX_CLONE_CHILD_CLEARTID, STACK, 0, CT, 0,
+                               PARENT_FS, &p) == 0 &&
+              p.child_tid == CT && p.ctid == CT,
+              "CHILD_SETTID and CHILD_CLEARTID are ONE word: stored at the clone and cleared at the exit (pthread_join's exact shape)");
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_PARENT_SETTID, STACK, 0, 0, 0,
+                               PARENT_FS, &p) == -LINUX_EINVAL,
+              "PARENT_SETTID with a null word is refused — a set-flag names a write");
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_CHILD_SETTID, STACK, 0, 0, 0,
+                               PARENT_FS, &p) == -LINUX_EINVAL,
+              "CHILD_SETTID with a null word is refused");
+        CHECK(linux_clone_plan(GO | LINUX_CLONE_PARENT_SETTID, STACK, 0, 0,
+                               0x0000800000000000ull, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "a non-canonical PARENT_SETTID word is refused before the child exists");
+
+        memset(&a, 0, sizeof a);
+        a.flags = GO | LINUX_CLONE_CHILD_CLEARTID | LINUX_CLONE_CHILD_SETTID;
+        a.stack = STACK;
+        a.child_tid = CT;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) == 0 &&
+              p.child_stack == STACK && p.ctid == CT && p.child_tid == CT,
+              "clone3's VER0 struct reaches the SAME plan: stack as the top, one child word for set and clear");
+        a.stack = STACK - 0x2000;
+        a.stack_size = 0x2000;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) == 0 &&
+              p.child_stack == STACK,
+              "stack + stack_size is Linux's two-field spelling of the same child top");
+        a.stack_size = 0;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_VER0 - 1, PARENT_FS, &p) ==
+              -LINUX_EINVAL &&
+              linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE + 8, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "a size below VER0, or beyond the struct this kernel reads, is refused rather than partially read");
+        a.pidfd = 1;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "clone3's pidfd is refused by name (this kernel has no such object)");
+        a.pidfd = 0;
+        a.exit_signal = 17;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "an exit_signal under CLONE_THREAD is refused (Linux requires 0)");
+        a.exit_signal = 0;
+        a.set_tid_size = 1;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "a set_tid list is refused: PID namespaces are out of scope by name");
+        a.set_tid_size = 0;
+        a.cgroup = 0x1000;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "a cgroup path is refused");
+        a.cgroup = 0;
+        CHECK(linux_clone_plan(GO | 0x00008000ull, STACK, 0, 0, 0, PARENT_FS,
+                               &p) == -LINUX_EINVAL,
+              "clone3's planner does not widen the allowlist: CLONE_PARENT still fails");
+    }
+
     CHECK(linux_syscall_class(LINUX_CLONE) == LSC_THREAD,
           "clone (56) has the LSC_THREAD class in the real ABI table");
+    CHECK(linux_syscall_class(LINUX_CLONE3) == LSC_THREAD,
+          "clone3 (435) has the LSC_THREAD class in the real ABI table");
     CHECK(strcmp(linux_syscall_class_name(LSC_THREAD), "thread") == 0,
           "LSC_THREAD's class name is \"thread\"");
     CHECK(linux_syscall_class(LINUX_GETTID) == LSC_TASK &&

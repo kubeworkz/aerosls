@@ -198,12 +198,17 @@ else
     bad "C1b. LINUX_CLONE_GO_FLAGS no longer holds exactly VM|FS|FILES|SIGHAND|SYSVSEM|THREAD without SETTLS"
 fi
 
-# I5 added CLONE_CHILD_CLEARTID, so the allowlist spans two lines now: the
-# first names the two optional promises, the second closes with the new one.
+# I5 added CLONE_CHILD_CLEARTID and P1-B added the two settid promises, so
+# the allowlist spans four lines: SETTLS, the clear word, then the parent's
+# and the child's writes.
 need "$LTH" 'LINUX_CLONE_ALLOWED  (LINUX_CLONE_GO_FLAGS | LINUX_CLONE_SETTLS | \' "C2" \
     "the accepted set is the mandatory six plus optional SETTLS"
-need "$LTH" '                              LINUX_CLONE_CHILD_CLEARTID)' "C2b" \
+need "$LTH" '                              LINUX_CLONE_CHILD_CLEARTID | \' "C2b" \
     "…plus I5's CLONE_CHILD_CLEARTID, whose word the exit glue clears"
+need "$LTH" '                              LINUX_CLONE_PARENT_SETTID | \' "C2b" \
+    "…plus P1-B's PARENT_SETTID, whose word the parent reads back"
+need "$LTH" '                              LINUX_CLONE_CHILD_SETTID)' "C2b" \
+    "…and CHILD_SETTID, whose word is the one the exit clears"
 need "$LTC" 'if (flags & ~LINUX_CLONE_ALLOWED) return -LINUX_EINVAL;' "C2b" \
     "clone refuses an unaccepted flag before touching any table"
 need "$LTC" 'if ((flags & LINUX_CLONE_GO_FLAGS) != LINUX_CLONE_GO_FLAGS)' "C2c" \

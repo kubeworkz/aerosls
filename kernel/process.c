@@ -864,10 +864,12 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
      * bounds are security-relevant, so the create re-checks its own copy. */
     struct LinuxClonePlan check;
     if (linux_clone_plan(plan->flags, plan->child_stack, plan->tls,
-                         plan->ctid, parent->fs_base, &check) != 0)
+                         plan->ctid, plan->parent_tid, parent->fs_base,
+                         &check) != 0)
         return -LINUX_EINVAL;
     if (check.flags != plan->flags || check.fs_base != plan->fs_base ||
-        check.ctid != plan->ctid)
+        check.ctid != plan->ctid || check.parent_tid != plan->parent_tid ||
+        check.child_tid != plan->child_tid)
         return -LINUX_EINVAL;
 
     struct ProcessDescriptor* child = 0;
@@ -935,6 +937,35 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
         for (int i = 0; i < (int)sizeof(*child); i++)
             ((uint8_t*)child)[i] = 0;
         return -LINUX_EAGAIN;
+    }
+
+    /* P1-B: the two settid words. Linux stores the parent's before clone
+     * returns and the child's before the child runs; the child here is born
+     * SUSPENDED and made schedulable only below, so both writes precede any
+     * user instruction by construction — one order, not two races. Both go
+     * through the validated copy (never a ring-0 store), and a failed copy is
+     * REPORTED rather than fatal: Linux's put_user ignores it too, and a
+     * clone that refused here would leave the parent believing no thread was
+     * created when one exists. */
+    if (plan->parent_tid || plan->child_tid) {
+        uint8_t tidb[4] = {
+            (uint8_t)(child->tid & 0xFFu),
+            (uint8_t)((child->tid >> 8) & 0xFFu),
+            (uint8_t)((child->tid >> 16) & 0xFFu),
+            (uint8_t)((child->tid >> 24) & 0xFFu),
+        };
+        if (plan->parent_tid &&
+            linux_user_copy_in(tidb, child->cr3, plan->parent_tid, 4) != 0)
+            kernel_serial_printf(
+                "[E7] clone: PARENT_SETTID word 0x%lx is not writable; "
+                "clone still succeeds, the word is unchanged\n",
+                (unsigned long)plan->parent_tid);
+        if (plan->child_tid &&
+            linux_user_copy_in(tidb, child->cr3, plan->child_tid, 4) != 0)
+            kernel_serial_printf(
+                "[E7] clone: CHILD_SETTID word 0x%lx is not writable; "
+                "clone still succeeds, the word is unchanged\n",
+                (unsigned long)plan->child_tid);
     }
 
     /* Only now is the slot visible: active + a schedulable resume shape. */
@@ -1242,9 +1273,9 @@ void linux_thread_exit_glue(struct ProcessDescriptor* pd) {
     if (head != 0 && g &&
         linux_robust_list_ok(head, LINUX_ROBUST_LIST_HEAD_BYTES)) {
         uint8_t hb[LINUX_ROBUST_LIST_HEAD_BYTES];
-        uint64_t entry;
+        uint64_t entry, pending;
         int64_t  off;
-        uint32_t walked = 0, released = 0;
+        uint32_t walked = 0, released = 0, pending_released = 0;
 
         if (linux_user_copy_out(hb, pd->cr3, head,
                                 LINUX_ROBUST_LIST_HEAD_BYTES) != 0) {
@@ -1255,6 +1286,35 @@ void linux_thread_exit_glue(struct ProcessDescriptor* pd) {
         }
         entry = linux_get_u64(hb);          /* head->list.next            */
         off   = (int64_t)linux_get_u64(hb + 8);  /* head->futex_offset    */
+
+        /* P1-B: `list_op_pending`. A thread can die while INSIDE
+         * pthread_mutex_lock — the fast-path CAS has taken the word but the
+         * entry is not on the list yet — and Linux marks exactly that entry in
+         * do_exit or a waiter blocked on it waits forever. It is handled
+         * FIRST, as Linux does, because it is the entry whose word is
+         * mid-transition. Same validated arithmetic and the same "only my own
+         * word" rule as any list entry; zero (and a pointer back at the head)
+         * is Linux's "nothing pending". */
+        pending = linux_get_u64(hb + 16);   /* head->list_op_pending      */
+        if (pending != 0 && pending != head) {
+            uint64_t waddr;
+            uint8_t wb[4];
+            if (linux_robust_word_addr(pending, off, &waddr) == 0 &&
+                linux_user_copy_out(wb, pd->cr3, waddr, 4) == 0) {
+                uint32_t word = (uint32_t)wb[0] | ((uint32_t)wb[1] << 8) |
+                                ((uint32_t)wb[2] << 16) |
+                                ((uint32_t)wb[3] << 24);
+                uint32_t died = linux_robust_died_word(word, tid);
+                if (died != 0) {
+                    uint8_t out[4];
+                    linux_put_u32(out, died);
+                    if (linux_user_copy_in(out, pd->cr3, waddr, 4) == 0) {
+                        pending_released = 1;
+                        (void)linux_futex_wake_threads(gid, waddr, 1);
+                    }
+                }
+            }
+        }
 
         while (entry != 0 && entry != head && walked < LINUX_ROBUST_LIST_LIMIT) {
             uint8_t nb[8], wb[4];
@@ -1287,8 +1347,8 @@ void linux_thread_exit_glue(struct ProcessDescriptor* pd) {
         }
         kernel_serial_printf(
             "[E7] robust list: TID %u walked %u entries, released %u "
-            "(FUTEX_OWNER_DIED|%u)\n",
-            tid, walked, released, tid);
+            "(FUTEX_OWNER_DIED|%u), pending %u released %u\n",
+            tid, walked, released, tid, (unsigned)pending_released);
     }
 }
 

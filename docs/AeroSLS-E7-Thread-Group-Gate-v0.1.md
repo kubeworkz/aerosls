@@ -1190,7 +1190,9 @@ a general Go runtime claim.
 
 ## 8. Out of scope
 
-- `clone3`, `fork`, `vfork`, namespaces, cgroups, PID namespaces;
+- `clone3` (landed later as P1-B increment 36, shim design §10.31 — outside
+  this gate's TC-2d arm), `fork`, `vfork`, namespaces, cgroups, PID
+  namespaces;
 - process-shared futexes, PI futexes, robust-list owner death, requeue;
 - full signal delivery, signal frames, `rt_sigreturn`, async preemption;
 - per-thread sidecar channels (deferred; the lease is v1);

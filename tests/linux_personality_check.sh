@@ -1523,7 +1523,9 @@ if grep -qE '#define LINUX_CLONE_VM[[:space:]]+0x00000100ull' "$LTHH" && \
    grep -qE '#define LINUX_CLONE_CHILD_CLEARTID[[:space:]]+0x00200000ull' "$LTHH" && \
    grep -qF '#define LINUX_CLONE_GO_FLAGS (LINUX_CLONE_VM | LINUX_CLONE_FS |' "$LTHH" && \
    grep -qF '#define LINUX_CLONE_ALLOWED  (LINUX_CLONE_GO_FLAGS | LINUX_CLONE_SETTLS | \' "$LTHH" && \
-   grep -qF '                              LINUX_CLONE_CHILD_CLEARTID)' "$LTHH" && \
+   grep -qF '                              LINUX_CLONE_CHILD_CLEARTID | \' "$LTHH" && \
+   grep -qF '                              LINUX_CLONE_PARENT_SETTID | \' "$LTHH" && \
+   grep -qF '                              LINUX_CLONE_CHILD_SETTID)' "$LTHH" && \
    grep -qF 'int linux_clone_plan(' "$LTHH" && \
    grep -qF 'int linux_clone_plan(' "$LTHC" && \
    grep -qF 'flags & ~LINUX_CLONE_ALLOWED' "$LTHC" && \
@@ -1531,7 +1533,7 @@ if grep -qE '#define LINUX_CLONE_VM[[:space:]]+0x00000100ull' "$LTHH" && \
    grep -qF 'child_stack == 0 || !linux_fs_addr_is_user_canonical(child_stack)' "$LTHC" && \
    grep -qF 'out->fs_base = tls;' "$LTHC" && \
    grep -qF 'out->fs_base = parent_fs_base;' "$LTHC"; then
-    ok "Z1. the clone planner accepts exactly the Go shape plus its two optional promises — six mandatory shared flags, SETTLS and (since I5) CLONE_CHILD_CLEARTID, each with its own validation — refuses every outside bit with EINVAL, rejects a zero/non-canonical stack, TLS or clear-TID word, and selects the child's fs_base from TLS or the parent's live base"
+    ok "Z1. the clone planner accepts exactly the Go shape plus its optional promises — six mandatory shared flags, SETTLS, CLONE_CHILD_CLEARTID, and (P1-B) PARENT_SETTID/CHILD_SETTID, each with its own validation — refuses every outside bit with EINVAL, rejects a zero/non-canonical stack, TLS, parent-TID, child-TID or clear-TID word, and selects the child's fs_base from TLS or the parent's live base"
 else
     bad "Z1. a clone flag or the pure planner is gone — a subset would be accepted as a thread while the group still shares what the omitted flag made private, or a non-canonical child stack/TLS would reach the ring-3 context"
 fi
@@ -1559,8 +1561,7 @@ if grep -qE '#define LINUX_CLONE[[:space:]]+56u' "$LABH" && \
    grep -qF 'case LSC_THREAD: return "thread";' "$LABC" && \
    [ -n "$clone_line" ] && [ -n "$desc_line" ] && \
    [ "$clone_line" -lt "$desc_line" ] && \
-   grep -qF 'linux_clone_thread(cur, &cplan, parent_rip,' <<< "$clone_branch" && \
-   grep -qF 'return (uint64_t)child_tid;' <<< "$clone_branch"; then
+   grep -qF 'return linux_clone_commit(cur, &cplan, parent_rip);' <<< "$clone_branch"; then
     ok "Z3. clone (56) is a real LSC_THREAD table row, and the first-trap branch runs BEFORE describe/post/park: it plans, calls linux_clone_thread, and returns the child TID directly — no sidecar request for a thread"
 else
     bad "Z3. the clone row/class or its kernel-local first-trap branch is gone or moved behind the forward describe — clone would be posted to a sidecar that has no row for it, or never dispatched at all"
@@ -1602,7 +1603,7 @@ fi
 # back. A mutation of the owner check, either clear, either wake, the 273 row
 # or its census reddens this clause by name (tooth t160).
 if grep -qF '#define LINUX_CLONE_CHILD_CLEARTID 0x00200000ull' kernel/linux_thread.h && \
-   grep -qF 'LINUX_CLONE_CHILD_CLEARTID)' kernel/linux_thread.h && \
+   grep -qF 'LINUX_CLONE_CHILD_CLEARTID | \' kernel/linux_thread.h && \
    grep -qF 'int linux_ctid_ok(uint64_t word);' kernel/linux_thread.h && \
    grep -qF 'uint32_t linux_robust_died_word(uint32_t word, uint32_t tid);' kernel/linux_thread.h && \
    grep -qF 'int linux_robust_word_addr(uint64_t entry, int64_t futex_offset,' kernel/linux_thread.h && \
@@ -1636,6 +1637,44 @@ if grep -qF '#define LINUX_CLONE_CHILD_CLEARTID 0x00200000ull' kernel/linux_thre
     ok "Z6. the thread-exit glue is one promise with one owner per half: clone validates the CLEARTID word before the child exists and set_robust_list takes exactly the 24-byte canonical head (273's row exists because tools/linux_robust_list_census.txt measured glibc's start-up call and a program's own), the exit writes 0 through the validated copy and wakes that futex, the robust walk is bounded, checks OWNER with the mask, leaves OWNER_DIED|tid and wakes each released word, the per-thread words are re-stamped at slot reuse, and the live arm proves it from the joiner's side (E7TG-CTID-OK / E7TG-ROBUST-OK plus the kernel's clear-TID and walked-and-released lines)"
 else
     bad "Z6. the exit glue lost a half: a clear that skips the validated copy is a ring-0 fault from a task's own address, a wake without a clear resumes a joiner into a tid that never went away, a robust walk without the owner check marks a live sibling's mutex dead, an unbounded walk follows a forged list, or a row without its census is a table entry built from belief"
+fi
+
+# ─── Z7. P1-B: the settid promises, clone3, and list_op_pending ────────────
+# Three remainders closed together because each one is a promise the SAME
+# thread-exit/clone machinery already had half of: a parent's tid word, the
+# struct spelling of the same clone, and the robust entry that is not yet on
+# the list. The teeth mutate each refusal (a widened allowlist, a copied
+# struct without the size check, a pending entry skipped) and redden by name.
+if grep -qF '#define LINUX_CLONE_PARENT_SETTID  0x00100000ull' kernel/linux_thread.h && \
+   grep -qF '#define LINUX_CLONE_CHILD_SETTID   0x01000000ull' kernel/linux_thread.h && \
+   grep -qF 'uint64_t parent_tid;   /* P1-B: args[2] when PARENT_SETTID, else 0    */' kernel/linux_thread.h && \
+   grep -qF 'uint64_t child_tid;    /* P1-B: args[3] when CHILD_SETTID, else 0     */' kernel/linux_thread.h && \
+   grep -qF 'out->parent_tid = ptid;' "$LTHC" && \
+   grep -qF 'out->child_tid = ctid;' "$LTHC" && \
+   grep -qF 'int linux_clone3_plan(const struct LinuxCloneArgs* a' "$LTHH" && \
+   grep -qF 'if (a->pidfd != 0) return -LINUX_EINVAL;' "$LTHC" && \
+   grep -qF 'if (a->exit_signal != 0) return -LINUX_EINVAL;' "$LTHC" && \
+   grep -qF 'if (a->set_tid != 0 || a->set_tid_size != 0) return -LINUX_EINVAL;' "$LTHC" && \
+   grep -qF 'if (a->cgroup != 0) return -LINUX_EINVAL;' "$LTHC" && \
+   grep -qF 'stack_top = a->stack + a->stack_size;' "$LTHC" && \
+   grep -qF 'return linux_clone_plan(a->flags, stack_top, a->tls, a->child_tid,' "$LTHC" && \
+   grep -qF 'if (num == LINUX_CLONE3) {' "$DISP" && \
+   grep -qF 'linux_user_copy_out((uint8_t*)&ca, cur->cr3, largs[0],' "$DISP" && \
+   grep -qF 'return linux_clone_commit(cur, &cplan, parent_rip);' "$DISP" && \
+   grep -qF '{ 435, LSC_THREAD, 0 }' "$LABC" && \
+   grep -qF 'linux_user_copy_in(tidb, child->cr3, plan->parent_tid, 4)' "$PDC" && \
+   grep -qF 'linux_user_copy_in(tidb, child->cr3, plan->child_tid, 4)' "$PDC" && \
+   grep -qF 'pending = linux_get_u64(hb + 16);' "$PDC" && \
+   grep -qF 'pending != 0 && pending != head' "$PDC" && \
+   grep -qF 'pending_released = 1;' "$PDC" && \
+   grep -qF 'pending %u released %u' "$PDC" && \
+   grep -qF "clone3's pidfd is refused by name" "$LCHUT" && \
+   grep -qF 'PARENT_SETTID with a null word is refused' "$LCHUT" && \
+   grep -qF 'CHILD_SETTID and CHILD_CLEARTID are ONE word' "$LCHUT" && \
+   grep -qF 'clone3 (435) has the LSC_THREAD class' "$LCHUT"; then
+    ok "Z7. P1-B's three remainders each have one owner: PARENT_SETTID/CHILD_SETTID are admitted only with a canonical non-zero word and written at the clone through the validated copy (before the child is schedulable, so one order not two races), clone3 (435) is a table row whose struct is copied in and whose pidfd/exit_signal/set_tid/cgroup are refused by name into the SAME planner and commit as clone (56), and the robust walk marks list_op_pending FIRST with the same owner rule — a mutex held at the instant of death still tells its next owner"
+else
+    bad "Z7. a P1-B half is gone: a settid flag whose write is not validated or not made leaves a joiner waiting on a word that never appears, a clone3 that skips the size or struct checks reads fields the caller never wrote, a second planner would let the two spellings drift, and a skipped list_op_pending leaves the mutex a dying thread was locking marked live forever"
 fi
 
 # ─── Z7. I5b: the glue runs on EVERY dying Linux thread ────────────────────

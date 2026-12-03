@@ -4772,6 +4772,61 @@ on a boot).
 
 ---
 
+### 10.31 What has landed — increment 36 (P1-B: the settid words, `clone3`, `list_op_pending`)
+
+This is the P1 remediation plan's P1-B remainders, landed as one increment
+because all three are halves of machinery that already existed: the clone
+validator, the exit glue, and the robust walk.
+
+- **`CLONE_PARENT_SETTID` / `CLONE_CHILD_SETTID`** (`kernel/linux_thread.h`,
+  `kernel/linux_thread.c`, `kernel/process.c`): both join the allowlist and
+  each is validated as a canonical **non-zero** user word — zero with the flag
+  set is refused, because a set-flag names a write and the flag's absence is
+  Linux's "no write". `linux_clone_thread()` performs both writes through
+  `linux_user_copy_in` (never a ring-0 store) after the child joins the group
+  and **before** it becomes schedulable, so "the parent's word before clone
+  returns" and "the child's word before it runs" are one order here rather
+  than two races; a failed copy is named on the console and clone still
+  succeeds, which is Linux's own `put_user` posture. `CHILD_SETTID` and
+  `CHILD_CLEARTID` name the same word — written at the clone, cleared at the
+  exit, which is `pthread_join`'s exact contract.
+- **`clone3` (435)** (`kernel/linux_thread.h`, `kernel/linux_thread.c`,
+  `kernel/linux_abi.c`, `kernel/syscall_dispatch.c`): a real `LSC_THREAD` row.
+  The struct is copied in through the validated read with the caller's `size`
+  as the bound (below `CLONE_ARGS_SIZE_VER0` there is no flags word to trust;
+  above this kernel's 88 bytes there are fields it cannot read — both refused
+  by name, and the tail past `size` is zeroed so a short call cannot smuggle a
+  value into a field the planner reads). `pidfd`, `exit_signal`,
+  `set_tid`/`set_tid_size` and `cgroup` are refused by name, `stack` +
+  `stack_size` folds into the one child-stack top, and the accepted shape
+  reaches `linux_clone_plan()` and `linux_clone_commit()` — the same planner,
+  the same commit and the same TG-2a identity stamp as clone (56), so the two
+  spellings cannot drift.
+- **`list_op_pending`** (`kernel/process.c`): the robust walk now marks the
+  entry `robust_list_head.list_op_pending` names **first**, before the list,
+  with the same validated address arithmetic and the same "only a word this
+  thread owns" rule. That is the mutex a thread was inside `lock` on when it
+  died — the CAS has taken the word but the entry is not on the list yet — and
+  without it a waiter blocked on it waits forever. Zero and a pointer back at
+  the head are Linux's "nothing pending"; the line now reports
+  `pending %u released %u` beside the list counts.
+- **Evidence**: `tests/linux_clone_host_test.c` grew to 66 checks (the settid
+  validation both ways, one word for set-and-clear, clone3's size bounds,
+  each refused field, `stack`+`stack_size`, and "clone3 does not widen the
+  allowlist"); `tests/linux_syscall_table_host_test.c` pins row 435 and the
+  new length; `tests/linux_personality_check.sh` clause **Z7** and
+  `tests/thread_group_check.sh` **C2b** pin the shapes at source; the host
+  suite and `tools/syntax_check_all.sh` (133/133) pass.
+
+**Named limits, unchanged by this increment**: the six shared flags are still
+required together (per-bit acceptance is P1-B item 2, still open), `clone3`'s
+`set_tid` list is refused rather than honoured (no PID namespaces), and the
+settid writes are validated for canonicality, not for writability — a
+canonical-but-unmapped word is reported and skipped exactly as Linux's
+`put_user` skips it.
+
+---
+
 ## 11. Open questions for review
 
 1. **The first user: designated, built, and censused.** `AeroSLS-Roadmap-2026H2-v0.1.md` §5 says in bold that there is no named first user, and the tree agreed — no Go source, no `std`-Rust binary, every real operational workload bash or Python (§5.5.1) — so the target was a *decision*. It is now made and carried out: the backup operation, as `backup/aerobackup/` (a static single-threaded Rust rewrite of `backup/backup.sh`'s snapshot-and-retain core, 27 tests, no dependencies), designated in `tools/linux_abi_candidate.conf`, with the census measured and checked in at `tools/linux_syscall_census.txt` (§5.6). **The open question is no longer about the first user; it is whether this candidate is narrow enough to gate on.** Its measured surface is 27 syscalls, and the two that are structurally hardest — `arch_prctl(ARCH_SET_FS)` (§5.3) and the vDSO-backed `clock_gettime` — are both now named rather than discovered. Whether the other three operations follow, and in what order, is a product question this design does not answer.

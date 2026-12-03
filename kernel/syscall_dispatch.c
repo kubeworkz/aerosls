@@ -43,6 +43,41 @@
 #include "../arch/x86/user_paging.h"  // E7 §5.3 (the plan's inc 4) -- user_write_fs_base,
                                       // the MSR write of a granted ARCH_SET_FS
 
+// ─── P1-B: the clone3 branch's shared tail ───────────────────────────────────
+// clone3 and the legacy word end in the SAME planner verdict and the SAME
+// process-table call; only the struct they are read from differs. This is the
+// half after the plan, so the two spellings cannot drift into different
+// verifications of the same clone (and the TG-2a identity stamp is written on
+// both, or a clone3-created thread would be invisible to the record).
+static uint64_t linux_clone_commit(struct ProcessDescriptor* cur,
+                                   const struct LinuxClonePlan* plan,
+                                   uint64_t parent_rip) {
+    uint32_t child_tid = 0;
+    int crc = linux_clone_thread(cur, plan, parent_rip, &child_tid);
+
+    if (crc != 0) {
+        kernel_serial_printf(
+            "[E7] clone refused: %s\n",
+            crc == -LINUX_EAGAIN ? "group cap or resources exhausted"
+                                 : "invalid parent/group identity");
+        return (uint64_t)(int64_t)crc;
+    }
+    /* TG-2a: the child is the one descriptor whose tid is the clone result.
+     * Its group/index were assigned by linux_group_join_thread(); stamp that
+     * identity into the environment's record so a later capture can name the
+     * thread. A record-less (boot census) group is a no-op. */
+    for (int ci = 0; ci < PROC_MAX; ci++) {
+        if (!proc_table[ci].active || proc_table[ci].tid != child_tid) continue;
+        (void)env_ckpt_linux_group_thread_stamp(
+            cur->partition_id, cur->tgid,
+            proc_table[ci].thread_index,
+            proc_table[ci].name,
+            proc_table[ci].user_rip);
+        break;
+    }
+    return (uint64_t)child_tid;
+}
+
 // ─── spawn owner-uid resolution ──────────────────────────────────────────────
 // The owner_uid threaded into program_spawn*()/program_load()/sys_sls_load()
 // decides the child's catalog-authority check AND which partition it lands
@@ -829,7 +864,6 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 if (num == LINUX_CLONE) {
                     struct LinuxClonePlan cplan;
                     uint64_t parent_rip = 0;
-                    uint32_t child_tid = 0;
                     int crc;
                     if (!proc_read_linux_return_rip(&parent_rip)) {
                         kernel_serial_printf(
@@ -838,7 +872,8 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
                     }
                     crc = linux_clone_plan(largs[0], largs[1], largs[4],
-                                           largs[3], cur->fs_base, &cplan);
+                                           largs[3], largs[2], cur->fs_base,
+                                           &cplan);
                     if (crc != 0) {
                         kernel_serial_printf(
                             "[E7] clone flags=0x%lx stack=0x%lx tls=0x%lx "
@@ -852,32 +887,71 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                   "stack/TLS");
                         return (uint64_t)(int64_t)crc;
                     }
-                    crc = linux_clone_thread(cur, &cplan, parent_rip,
-                                             &child_tid);
+                    return linux_clone_commit(cur, &cplan, parent_rip);
+                }
+                /* P1-B: clone3 (435), the struct override. Everything it can
+                 * say that this kernel cannot honour (pidfd, exit_signal
+                 * under CLONE_THREAD, set_tid lists, cgroup) is refused by
+                 * linux_clone3_plan BEFORE any table change, and the accepted
+                 * shape ends in the same planner and the same commit as the
+                 * legacy word — one thread shape, two spellings. The struct
+                 * is copied in through the validated read, never
+                 * dereferenced, and `size` is honoured both ways: below VER0
+                 * there is no flags word to trust, above this kernel's
+                 * version there are fields it cannot read. */
+                if (num == LINUX_CLONE3) {
+                    struct LinuxCloneArgs ca;
+                    struct LinuxClonePlan cplan;
+                    uint64_t parent_rip = 0, csize = largs[1];
+                    int crc;
+
+                    if (csize < LINUX_CLONE_ARGS_VER0 ||
+                        csize > LINUX_CLONE_ARGS_SIZE) {
+                        kernel_serial_printf(
+                            "[E7] clone3 size=%lu refused before any table "
+                            "change: %s\n",
+                            (unsigned long)csize,
+                            csize < LINUX_CLONE_ARGS_VER0
+                                ? "below CLONE_ARGS_SIZE_VER0"
+                                : "beyond the struct this kernel reads");
+                        return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                    }
+                    if (linux_user_copy_out((uint8_t*)&ca, cur->cr3, largs[0],
+                                            (uint32_t)csize) != 0) {
+                        kernel_serial_printf(
+                            "[E7] clone3 args 0x%lx refused before any table "
+                            "change: span not user-readable\n",
+                            (unsigned long)largs[0]);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    /* The bytes past `size` are not the caller's: zero them,
+                     * so a short VER0 call cannot smuggle a value into a
+                     * field the planner reads. */
+                    {
+                        uint8_t* tail = (uint8_t*)&ca + (uint32_t)csize;
+                        uint32_t tn = (uint32_t)(sizeof ca - csize);
+                        for (uint32_t ti = 0; ti < tn; ti++) tail[ti] = 0;
+                    }
+                    if (!proc_read_linux_return_rip(&parent_rip)) {
+                        kernel_serial_printf(
+                            "[E7] clone3 refused: no syscall entry capture "
+                            "(kernel context)\n");
+                        return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                    }
+                    crc = linux_clone3_plan(&ca, csize, cur->fs_base, &cplan);
                     if (crc != 0) {
                         kernel_serial_printf(
-                            "[E7] clone refused: %s\n",
-                            crc == -LINUX_EAGAIN
-                                ? "group cap or resources exhausted"
-                                : "invalid parent/group identity");
+                            "[E7] clone3 flags=0x%lx stack=0x%lx "
+                            "stack_size=0x%lx tls=0x%lx refused before any "
+                            "table change: pidfd/exit_signal/set_tid/cgroup "
+                            "or a shape the legacy planner refuses\n",
+                            (unsigned long)ca.flags,
+                            (unsigned long)ca.stack,
+                            (unsigned long)ca.stack_size,
+                            (unsigned long)ca.tls);
                         return (uint64_t)(int64_t)crc;
                     }
-                    /* TG-2a: the child is the one descriptor whose tid is the
-                     * clone result. Its group/index were assigned by
-                     * linux_group_join_thread(); stamp that identity into the
-                     * environment's record so a later capture can name the
-                     * thread. A record-less (boot census) group is a no-op. */
-                    for (int ci = 0; ci < PROC_MAX; ci++) {
-                        if (!proc_table[ci].active ||
-                            proc_table[ci].tid != child_tid) continue;
-                        (void)env_ckpt_linux_group_thread_stamp(
-                            cur->partition_id, cur->tgid,
-                            proc_table[ci].thread_index,
-                            proc_table[ci].name,
-                            proc_table[ci].user_rip);
-                        break;
-                    }
-                    return (uint64_t)child_tid;
+                    return linux_clone_commit(cur, &cplan, parent_rip);
                 }
 #if E7G_TOOTH
                 /* E7 increment 22 (tests/e7_gate_check.sh --teeth): the two

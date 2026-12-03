@@ -44,6 +44,7 @@ struct E7GroupStubCalls {
     uint32_t futex_waiter_info;
     uint32_t futex_deadline_tick;
     uint32_t group_release_restored;
+    uint32_t user_copy_in;
 };
 struct E7GroupStubCalls e7_group_stub_calls;
 
@@ -110,6 +111,17 @@ __attribute__((weak)) int linux_futex_waiter_info(uint32_t tid,
 
 __attribute__((weak)) void linux_futex_deadline_tick(void) {
     e7_group_stub_calls.futex_deadline_tick++;
+}
+
+/* P1-B added two validated user writes to linux_clone_thread() (the settid
+ * words). A unit test has no page table, so the stub accepts every copy and
+ * counts it: the WRITE'S placement (before the child is schedulable) is what
+ * the source guard pins, and its effect is what a boot proves. */
+__attribute__((weak)) int linux_user_copy_in(const uint8_t* src, uint64_t root,
+                                             uint64_t va, uint32_t n) {
+    (void)src; (void)root; (void)va; (void)n;
+    e7_group_stub_calls.user_copy_in++;
+    return 0;
 }
 
 __attribute__((weak)) uint32_t linux_group_release_restored(uint32_t group_id) {

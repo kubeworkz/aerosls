@@ -144,7 +144,7 @@ int main(void) {
 
         struct LinuxClonePlan plan;
         CHECK(linux_clone_plan(LINUX_CLONE_GO_FLAGS, 0x00007FFFF0000000ULL,
-                               0, 0, parent->fs_base, &plan) == 0,
+                               0, 0, 0, parent->fs_base, &plan) == 0,
               "the clone plan accepts Go's shared-flag shape");
 
         uint32_t tid = 0;

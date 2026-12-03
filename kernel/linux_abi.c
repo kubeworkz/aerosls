@@ -219,6 +219,9 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 435, LSC_THREAD, 0 },   /* clone3 — P1-B: the struct override; the same
+                               * planner as 56, refused by name for pidfd,
+                               * exit_signal, set_tid and cgroup */
 };
 const size_t linux_syscall_table_len =
     sizeof(linux_syscall_table) / sizeof(linux_syscall_table[0]);

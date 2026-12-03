@@ -60,6 +60,8 @@ struct TaskContext;
 #define LINUX_CLONE_SETTLS   0x00080000ull
 
 #define LINUX_CLONE_CHILD_CLEARTID 0x00200000ull
+#define LINUX_CLONE_PARENT_SETTID  0x00100000ull
+#define LINUX_CLONE_CHILD_SETTID   0x01000000ull
 
 #define LINUX_CLONE_GO_FLAGS (LINUX_CLONE_VM | LINUX_CLONE_FS | \
                               LINUX_CLONE_FILES | LINUX_CLONE_SIGHAND | \
@@ -69,10 +71,16 @@ struct TaskContext;
  * thing and the kernel already owns every half of it — the word is in the
  * group's page table and the waiter is a descriptor this scheduler parks, so
  * no sidecar state is involved and nothing about the group's sharing changes.
- * The OTHER pthread flags (PARENT_SETTID, CHILD_SETTID) stay refused: they are
- * a parent's write, not a clearing promise, and this increment makes none. */
+ * P1-B closed the two "a parent's write" flags: PARENT_SETTID and
+ * CHILD_SETTID are admitted because the write they promise is one this kernel
+ * can make where Linux makes it — the parent's word is stored before the
+ * parent returns, the child's before the child runs (the child is born
+ * SUSPENDED, so the two are the same instant here), and both go through the
+ * validated user copy, never a ring-0 fault. */
 #define LINUX_CLONE_ALLOWED  (LINUX_CLONE_GO_FLAGS | LINUX_CLONE_SETTLS | \
-                              LINUX_CLONE_CHILD_CLEARTID)
+                              LINUX_CLONE_CHILD_CLEARTID | \
+                              LINUX_CLONE_PARENT_SETTID | \
+                              LINUX_CLONE_CHILD_SETTID)
 
 /* `group_index` value for a descriptor that belongs to no Linux group. */
 #define LINUX_GROUP_NONE  0xFFFFFFFFu
@@ -213,11 +221,47 @@ struct LinuxClonePlan {
     uint64_t tls;          /* args[4], meaningful only with SETTLS        */
     uint64_t fs_base;      /* what the child's per-thread fs_base becomes */
     uint64_t ctid;         /* I5: args[3] when CLEARTID is set, else 0    */
+    uint64_t parent_tid;   /* P1-B: args[2] when PARENT_SETTID, else 0    */
+    uint64_t child_tid;    /* P1-B: args[3] when CHILD_SETTID, else 0     */
 };
 
 int linux_clone_plan(uint64_t flags, uint64_t child_stack, uint64_t tls,
-                     uint64_t ctid, uint64_t parent_fs_base,
+                     uint64_t ctid, uint64_t ptid, uint64_t parent_fs_base,
                      struct LinuxClonePlan* out);
+
+/* ─── P1-B: clone3 (435) ──────────────────────────────────────────────────
+ * The struct override: Linux's `struct clone_args`, eleven u64s, whose `size`
+ * argument says how many of them the caller's kernel understands. The plan
+ * this produces is the SAME `LinuxClonePlan` the legacy word produces (one
+ * validator, one trap path), so a shape clone3 can express and clone cannot
+ * is refused here rather than half-honoured later: pidfd, exit_signal
+ * (CLONE_THREAD requires 0), set_tid/set_tid_size (no PID namespaces) and
+ * cgroup must all be zero. `stack`+`stack_size` is Linux's own two-field
+ * spelling of the child's stack TOP, so a non-zero size is folded into the
+ * one address the legacy call names. */
+#define LINUX_CLONE3           435u
+#define LINUX_CLONE_ARGS_VER0  64u   /* the prefix every caller must fill */
+#define LINUX_CLONE_ARGS_SIZE  88u   /* through `cgroup`                   */
+
+struct LinuxCloneArgs {
+    uint64_t flags;
+    uint64_t pidfd;
+    uint64_t child_tid;
+    uint64_t parent_tid;
+    uint64_t exit_signal;
+    uint64_t stack;
+    uint64_t stack_size;
+    uint64_t tls;
+    uint64_t set_tid;
+    uint64_t set_tid_size;
+    uint64_t cgroup;
+};
+
+/* Pure: `size` is the caller's word, the struct is what was copied in.
+ * Returns 0 and fills `out` (through linux_clone_plan, the one validator), or
+ * -LINUX_EINVAL naming nothing it cannot honour. */
+int linux_clone3_plan(const struct LinuxCloneArgs* a, uint64_t size,
+                      uint64_t parent_fs_base, struct LinuxClonePlan* out);
 
 /* Synthesize the child's 20-word TaskContext: every GPR zero except rsi (the
  * clone wrapper's post-syscall SP source), rax = 0 (the child's clone return),

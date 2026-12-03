@@ -43,7 +43,7 @@ struct LinuxThreadGroup linux_group_table[PROC_MAX];
  * handler table to hand a child that omitted one, so accepting the subset
  * would return success for a semantic the next syscall would violate. */
 int linux_clone_plan(uint64_t flags, uint64_t child_stack, uint64_t tls,
-                     uint64_t ctid, uint64_t parent_fs_base,
+                     uint64_t ctid, uint64_t ptid, uint64_t parent_fs_base,
                      struct LinuxClonePlan* out) {
     if (!out) return -LINUX_EINVAL;
     out->flags = 0;
@@ -51,6 +51,8 @@ int linux_clone_plan(uint64_t flags, uint64_t child_stack, uint64_t tls,
     out->tls = 0;
     out->fs_base = 0;
     out->ctid = 0;
+    out->parent_tid = 0;
+    out->child_tid = 0;
 
     /* Unknown/vfork/parent/namespace/ptrace bits all fail this one mask
      * check. CLONE_CHILD_CLEARTID is IN the mask since I5 — its word is the
@@ -81,6 +83,22 @@ int linux_clone_plan(uint64_t flags, uint64_t child_stack, uint64_t tls,
         out->ctid = ctid;
     }
 
+    /* P1-B: the two settid writes. Each names a word this kernel writes a
+     * u32 tid into, so the same canonical rule the clear-word gets applies —
+     * with zero REFUSED when the flag is set, because a set-flag with a null
+     * address is Linux's EFAULT/EINVAL shape, not "no write" (that is the
+     * flag being absent). */
+    if (flags & LINUX_CLONE_PARENT_SETTID) {
+        if (ptid == 0 || !linux_fs_addr_is_user_canonical(ptid))
+            return -LINUX_EINVAL;
+        out->parent_tid = ptid;
+    }
+    if (flags & LINUX_CLONE_CHILD_SETTID) {
+        if (ctid == 0 || !linux_fs_addr_is_user_canonical(ctid))
+            return -LINUX_EINVAL;
+        out->child_tid = ctid;
+    }
+
     out->flags = flags;
     out->child_stack = child_stack;
     out->tls = tls;
@@ -91,6 +109,43 @@ int linux_clone_plan(uint64_t flags, uint64_t child_stack, uint64_t tls,
         out->fs_base = parent_fs_base;
     }
     return 0;
+}
+
+/* ─── P1-B: clone3, the struct override ────────────────────────────────────
+ * Everything clone3 can say that this kernel cannot honour is refused by
+ * name here, before linux_clone_plan sees a word: a pidfd the kernel has no
+ * object for, an exit_signal under CLONE_THREAD (Linux requires 0), a
+ * set_tid list (PID namespaces are out of scope by name in the shim's §9)
+ * and a cgroup path. `size` is the caller's promise about the struct: the
+ * VER0 prefix is mandatory, and a size beyond the version this planner knows
+ * is refused rather than silently truncating a field it cannot read. */
+int linux_clone3_plan(const struct LinuxCloneArgs* a, uint64_t size,
+                      uint64_t parent_fs_base, struct LinuxClonePlan* out) {
+    uint64_t stack_top;
+
+    if (!a || !out) return -LINUX_EINVAL;
+    if (size < LINUX_CLONE_ARGS_VER0 || size > LINUX_CLONE_ARGS_SIZE)
+        return -LINUX_EINVAL;
+    if (a->pidfd != 0) return -LINUX_EINVAL;
+    if (a->exit_signal != 0) return -LINUX_EINVAL;
+    if (a->set_tid != 0 || a->set_tid_size != 0) return -LINUX_EINVAL;
+    if (a->cgroup != 0) return -LINUX_EINVAL;
+
+    /* Linux's two-field stack: `stack` is the base and `stack_size` the
+     * length, the child starting at their sum. A zero size is the legacy
+     * reading (the address IS the top), and a sum that leaves the user range
+     * is refused here so the plan's own canonical check sees the truth. */
+    if (a->stack_size != 0) {
+        if (a->stack_size > LINUX_USER_ADDR_MAX ||
+            a->stack > LINUX_USER_ADDR_MAX - a->stack_size)
+            return -LINUX_EINVAL;
+        stack_top = a->stack + a->stack_size;
+    } else {
+        stack_top = a->stack;
+    }
+
+    return linux_clone_plan(a->flags, stack_top, a->tls, a->child_tid,
+                            a->parent_tid, parent_fs_base, out);
 }
 
 /* ─── I5: the exit glue's pure decisions ─────────────────────────────────── */

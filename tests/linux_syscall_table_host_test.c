@@ -163,6 +163,8 @@ int main(void)
         { 281, LSC_FD,    "epoll_pwait" },
         { 290, LSC_FD,    "eventfd2" },
         { 291, LSC_FD,    "epoll_create1" },
+        /* P1-B: clone3's row — the struct spelling of 56, same class. */
+        { 435, LSC_THREAD,"clone3" },
     };
     size_t i;
     for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
@@ -211,7 +213,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + P1-B's clone3 row");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

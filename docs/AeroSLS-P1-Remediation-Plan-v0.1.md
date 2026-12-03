@@ -29,7 +29,7 @@ P0 list has an item this branch never touched, it is invisible here.
 | P1 | Where it lives today |
 | --- | --- |
 | No async preemption, siginfo queueing, fpstate, or signals past `tkill` | **Partly closed** — increments 26–29c landed real delivery: `linux_sig_frame_build`/`linux_sig_frame_restore` and the park bridge (`kernel/linux_abi.c`), `linux_sig_reply_apply`/`linux_sig_return_apply` (`kernel/process.c`), and the sidecar's `Answer::SignalFrame` arm with `sig.handler_active`/`sig.saved_mask` (`linux.rs`), so `tkill` enters a ring-3 handler that returns through `rt_sigreturn`, proven on a boot by `tests/linux_signal_probe_check.sh`. **Increment 31 (shim doc §10.26) added the fault path's own delivery**: a ring-3 #PF with a handler builds a frame with `si_addr` from CR2 and enters it, so the trap path is no longer kill-only. **Increment 32 (§10.27) gave that handler a return**: `rt_sigreturn` from a fault-delivered frame restores the interrupted context through the kernel's own gate (`linux_sig_fault_return_ok`, which takes over exactly the sidecar's truthful `-EINVAL` for a delivery it never made), so a handler that fixes its fault — rewriting the faulted register in its ucontext — resumes the faulting instruction. **Increment 33 (§10.28) ended the mask split that 32 named**: for the duration of a trap-delivered handler the kernel answers `rt_sigprocmask` itself out of `linux_sig_mask` — a delivery that had no round trip can never be reported to the sidecar — so a query reads the handler's set and BLOCK/UNBLOCK use it as their base, with the tkill path untouched. **Increment 34 (§10.29) gave that window the reveal an unmask owes**: a call that frees a blocked bit forwards a tagged control probe, so the sidecar's pending set and dispositions decide — inside the handler — whether the signal is discarded, terminates the task, or is refused, while the kernel keeps the mask and commits it only on the sidecar's consent; every 14 also stages its new mask, so the kernel's copy follows the thread's own blocks and a signal blocked before a fault is in the frame's mask at all. **Increment 35 (§10.30) closed the window's other exit**: a handler that leaves by `longjmp` never sends the 15 that closed it, so a 14 made with `rsp` above the recorded frame closes it instead — the mask goes back to the frame's own `uc_sigmask` (the number the sidecar still holds, since it never moved during the window) and the frame is dropped; a tkill-delivered frame is out of that branch because `linux_sig_reply_apply` clears `fault_active` for it (its address *is* recorded — both paths store `frame_rsp`), and the predicate's one false positive is named in §10.30: a handler running on a stack above its frame (`makecontext`/`swapcontext`) reads as an abandonment and would close the window early. Its live arm (`e7.fault.abandon.0`, `tests/linux_fault_abandon_check.sh`) blocks SIGTERM before the fault (the frame records 0x4000), blocks SIGUSR1 inside the window and leaves by popping rsp above the frame: the first 14 afterwards must log `fault handler abandoned the frame … mask window closed at 4000` and answer 0x4000, and the following 15 must be refused. Still open: **no async preemption** (a signal is delivered only on the reply to a syscall the task itself made — `tkill` — or on the 14-unblock reveal; a task spinning in ring 3 is never signalled); **no siginfo queueing** (`SigState.pending` is a `u64` bitmask, so real-time signals collapse to one bit and `sigqueueinfo` is absent — **self-signals only via `tkill`**, with no `kill`/`tgkill` row); **no fpstate restore** (the frame's fpstate pointer is NULL, so a handler that clobbers xmm leaves it clobbered); and no restart window inside the restorer |
-| General thread semantics | **Mostly closed by increments 30/30b** — `CLONE_CHILD_CLEARTID` is in `LINUX_CLONE_ALLOWED` (`kernel/linux_thread.h:75`) and honoured at clone (`kernel/linux_thread.c:79`); `set_tid_address` (218) is not inert: the sidecar answers the tid echo and the kernel captures the word at the first trap and clears it at exit (`kernel/linux_abi.c:167`); the glue is consumed once per death (`linux_thread_take_exit_words`), so exit(60), `exit_group`, a sibling's fault and the deferred-kill sweep all clear. Still open: the parent/child `*SETTID` flags, `list_op_pending`, and `clone3` (435) |
+| General thread semantics | **Mostly closed by increments 30/30b** — `CLONE_CHILD_CLEARTID` is in `LINUX_CLONE_ALLOWED` (`kernel/linux_thread.h:75`) and honoured at clone (`kernel/linux_thread.c:79`); `set_tid_address` (218) is not inert: the sidecar answers the tid echo and the kernel captures the word at the first trap and clears it at exit (`kernel/linux_abi.c:167`); the glue is consumed once per death (`linux_thread_take_exit_words`), so exit(60), `exit_group`, a sibling's fault and the deferred-kill sweep all clear. **Increment 36 (§10.31 of the shim design) closed the three remainders this row named**: the parent/child `*SETTID` flags are admitted with their writes made through the validated copy at the clone, `list_op_pending` is marked FIRST in the robust walk, and `clone3` (435) is a real row that reaches the same planner. Still open inside this item: per-bit flag acceptance (item 2) — the six shared flags remain all-or-nothing — and the per-thread channel half, which is P1-A |
 | Per-thread blocking I/O | `kernel/chan.c` `k_linux_forward`: post-then-park on **the group's** channel pair; the single-writer invariant in its comment *is* the lease ("this channel's ONLY writer is the one task forwarding on it, and that task is parked between post and reply"). `LinuxTask` carries one `ch_r`/`ch_w`, `MAX_LINUX_TASKS = 8` |
 | Static binaries only | `kernel/elf64_load.c` refuses `ET_DYN` (PIE) and every non-`ET_EXEC` by name, maps only `PT_LOAD`, and never reads `PT_INTERP` — an interpreter request is simply not honoured, the image loads and jumps to its own entry. The refusal is structural in the guest loader; `tests/no_hosted_link_check.sh` pins the separate property that the *kernel* image carries no `.dynamic`/`.interp`/`PT_INTERP` |
 | No general process lifecycle | `execve` (59) is classed `LSC_SPAWN` but only the kernel/init spawn path uses it; no clone-without-VM, no fork, no `wait4` row in the census table |
@@ -197,20 +197,28 @@ increments. **After P1-A** (same files, same desktop).
    `set_tid_address` (218) is captured at the first trap
    (`kernel/linux_abi.c:167`), and the exit glue writes 0 and
    `futex(FUTEX_WAKE, 1)` on it from every death funnel — proven on a boot by
-   `tests/linux_thread_death_check.sh`. What is still open inside this item: the
-   parent/child `*SETTID` flags and `list_op_pending`.
-2. **Accept flags individually.** Replace the all-or-nothing
-   `LINUX_CLONE_GO_FLAGS` check with a per-bit table: `VM|FS|FILES|SIGHAND|
-   THREAD|SYSVSEM|SETTLS|CHILD_CLEARTID|CHILD_SETTID|PARENT_SETTID` accepted
-   with real semantics, and the namespace/cgroup bits
+   `tests/linux_thread_death_check.sh`. The parent/child `*SETTID` flags and
+   `list_op_pending` that were open here are **landed in increment 36** (shim
+   design §10.31): each set-flag is validated as a canonical non-zero user
+   word, written through the validated copy before the child is schedulable,
+   and the robust walk marks the pending entry before the list.
+2. **Accept flags individually — still open.** The allowlist now carries
+   `VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|CHILD_CLEARTID|CHILD_SETTID|
+   PARENT_SETTID` (increment 36 added the last two), but the six shared flags
+   are still required together: replacing the all-or-nothing
+   `LINUX_CLONE_GO_FLAGS` check with a per-bit table is the remaining half.
+   The namespace/cgroup bits
    (`NEWUSER|NEWNS|NEWPID|NEWNET|NEWIPC|NEWUTS|NEWCGROUP`) still refused **by
    name** — they stay out until a namespaces phase exists, and the audit line
    says so rather than pretending coverage.
-3. **`clone3` (435).** Bound-copy the 88-byte `clone_args`, validate
-   `stack`/`stack_size`/`tls`/`ctid`/`set_tid`, and dispatch into the same
-   validator. Note for sequencing: returning `ENOSYS` for `clone3` is a
-   *compatible* answer — glibc ≥ 2.34 falls back to `clone` on `ENOSYS` — so
-   this increment can land without breaking anything that already works.
+3. ~~**`clone3` (435).**~~ **Landed in increment 36** (shim design §10.31):
+   the `clone_args` struct is copied in through the validated read bounded by
+   the caller's `size`, `pidfd`/`exit_signal`/`set_tid`/`set_tid_size`/`cgroup`
+   are refused by name, `stack`+`stack_size` folds into the one child-stack
+   top, and the accepted shape reaches the SAME planner and commit as clone
+   (56) — no second thread validator. The fallback note still holds for
+   callers that predate the row: `ENOSYS` was compatible, a real row is
+   better.
 4. **`vfork`/`fork`** belong to P1-E, not here; they need address-space copy
    semantics.
 
