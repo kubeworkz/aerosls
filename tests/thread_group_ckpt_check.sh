@@ -92,10 +92,13 @@ if has tools/e7_group_ckpt.c "G2-WORKER-TIMEOUT" && \
    has tools/e7_group_ckpt.c "G2-SHARED=1" && \
    has tools/e7_group_ckpt.c "G2-SUM=" && \
    has tests/e7_gate_check.sh "0xa97a7a6074da2325" && \
-   has tests/e7_gate_check.sh "assert_group()"; then
-    ok "T6. the live arm asserts the post-restore wake pair, the shared pre-barrier write, the resumed checksum and exactly one teardown"
+   has tests/e7_gate_check.sh "assert_group()" && \
+   has tests/e7_gate_check.sh "G2.2b" && \
+   has tests/e7_gate_check.sh "num=4C545031" && \
+   has tests/e7_gate_check.sh 'tid=${spid} pair registered'; then
+    ok "T6. the live arm asserts the post-restore wake pair, the shared pre-barrier write, the resumed checksum, exactly one teardown and the per-sibling pair registration (G2.2b)"
 else
-    bad "T6. the live arm's facts are not wired (fixture markers, expected checksum or assert_group)"
+    bad "T6. the live arm's facts are not wired (fixture markers, expected checksum, assert_group, or G2.2b's tag-4C545031 registration per held sibling)"
 fi
 
 if has .github/workflows/ci.yml "tests/thread_group_ckpt_check.sh --live"; then
