@@ -4967,7 +4967,10 @@ the limits below). Boot 1 carries one clone and one `pair registered`; boot 2
 carries **zero** clones and the restore's fresh `pair registered`, and G2.2b
 now reads that registration instead of trusting the log: one
 `num=4C545031 … tid=106 pair registered` line per held sibling, matched on the
-sibling's own tid, with the count equal to the number of `HELD sibling` lines
+tid the `HELD sibling … thread=1 tid=106` line itself names — the pair is keyed
+on tid, and the kernel does not promise that a sibling's tid equals its
+descriptor PID, so the clause reads the tid rather than inferring it from the
+PID — with the count equal to the number of `HELD sibling` lines
 — a restore that fell back to the group pair leaves the transcript otherwise
 identical, so without the clause the only trace was the missing line.
 
