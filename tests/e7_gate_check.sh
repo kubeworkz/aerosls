@@ -554,6 +554,62 @@ else
     ok "G10. kernel-guards runs the self-kill arm in its own step (--selfkill, E7_SELFKILL=1 build, one boot) with its artifacts under the runner's temp dir and a ${sk_to}-minute ceiling — the deferred teardown is observed by CI, not by hand"
 fi
 
+# G11. The console mirror is TENANT-ONLY. A plain environment's drain is
+#     where its unread console output is mirrored to serial, and the gate
+#     says nothing about whether a console already reaches the kernel
+#     transcript: a system POSIX (caps.identity == None) does, so mirroring
+#     that drain would print every byte twice. The clause reads the two drain
+#     branches themselves, never this file, so it cannot satisfy itself. It
+#     pins the identity guard, that the one mirror sits inside it before the
+#     channel send (serial order = attach order), and that the gate branch
+#     carries no mirror at all (the gate tenant's is in linux.rs).
+drain_plain() {   # drain_plain -> the `if !gate` console-drain branch, or empty
+    awk '/^            if !gate \{$/ { inside = 1 }
+         inside { print }
+         inside && /^            \} else if !gate_identity_sent \{$/ { exit }' \
+        "$ROOT/user/sidecar/src/entry.rs" 2>/dev/null
+}
+drain_gate() {    # drain_gate -> the `else if !gate_identity_sent` branch, or empty
+    awk '/^            \} else if !gate_identity_sent \{$/ { inside = 1 }
+         inside { print }
+         inside && $0 == "            }" { exit }' \
+        "$ROOT/user/sidecar/src/entry.rs" 2>/dev/null
+}
+mirror_missing=""
+plain_drain=$(drain_plain)
+gate_drain=$(drain_gate)
+[ -n "$plain_drain" ] || mirror_missing="$mirror_missing plain-drain-not-found"
+[ -n "$gate_drain" ] || mirror_missing="$mirror_missing gate-branch-not-found"
+printf '%s\n' "$plain_drain" | grep -qF 'let mirror_tenant = caps.identity.is_some();' || \
+    mirror_missing="$mirror_missing guard-not-identity"
+printf '%s\n' "$plain_drain" | grep -qF 'if mirror_tenant {' || \
+    mirror_missing="$mirror_missing mirror-not-guarded"
+mirror_writes=$(printf '%s\n' "$plain_drain" | grep -cF 'serial_write_raw(chunk);')
+[ "$mirror_writes" -eq 1 ] || \
+    mirror_missing="$mirror_missing plain-branch-writes-$mirror_writes"
+# Order inside the plain branch: the identity guard, then the one mirror,
+# then the send that feeds the attach reader.
+if [ -n "$plain_drain" ]; then
+    guard_at=$(printf '%s\n' "$plain_drain" | grep -nF 'if mirror_tenant {' | head -1 | cut -d: -f1)
+    mirror_at=$(printf '%s\n' "$plain_drain" | grep -nF 'serial_write_raw(chunk);' | head -1 | cut -d: -f1)
+    send_at=$(printf '%s\n' "$plain_drain" | grep -nF 'RealKernel.send(cw, 0, 0, chunk, &[], TIMEOUT_NONE);' | head -1 | cut -d: -f1)
+    if [ -z "${guard_at:-}" ] || [ -z "${mirror_at:-}" ] || [ -z "${send_at:-}" ] || \
+       [ "$guard_at" -ge "$mirror_at" ] || [ "$mirror_at" -ge "$send_at" ]; then
+        mirror_missing="$mirror_missing mirror-not-guarded-before-send"
+    fi
+fi
+# The gate branch still sends exactly its captured identity line and mirrors
+# nothing — its tenant's bytes are mirrored once, in linux.rs's write arm.
+printf '%s\n' "$gate_drain" | grep -qF 'serial_write_raw' && \
+    mirror_missing="$mirror_missing gate-branch-mirrors"
+printf '%s\n' "$gate_drain" | grep -qF 'gate_identity_len > 0' || \
+    mirror_missing="$mirror_missing gate-send-not-identity-only"
+if [ -n "$mirror_missing" ]; then
+    bad "G11. the console mirror is not tenant-only:$mirror_missing — a mirror keyed on !gate alone double-prints a system POSIX sidecar whose console is already the kernel transcript, and one moved outside the identity guard or after the send breaks either the tenant-only rule or serial/attach order"
+else
+    ok "G11. the plain drain mirrors only when caps.identity is Some (a system POSIX's console already reaches the transcript, so it is not mirrored twice), the mirror is inside that guard and before the channel send, and the gate branch is untouched — it sends its captured identity line and no mirrored bytes"
+fi
+
 # ─── The recorded-run validator (--replay, and the live arm's own last step) ─
 # One set of assertions over artifacts, so a live run, a replayed run and a
 # tooth run cannot drift: each arm writes the files, then calls this exact
