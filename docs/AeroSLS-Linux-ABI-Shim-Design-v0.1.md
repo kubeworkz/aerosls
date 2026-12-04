@@ -4992,7 +4992,16 @@ the same image finished (`read off=0x80000`, then `[backup] Done:` and
 `frame(s) freed`) and all seven B clauses passed. Rerun on the current commit
 — after the HELD line gained the `tid=` field the group clause matches and with
 this wait progress-bounded — the drill arm passed all 19 clauses at the default
-window (exit 0).
+window (exit 0). That rerun finished the copy inside the 900 s stall, though, so
+it showed the shape of the wait rather than the extension firing. Rerun again
+with the stall deliberately small — `E7G_WORKLOAD_S=60` under an 1800 s ceiling
+— on a host at load average ~11: the resumed copy ran ~330 s across 321
+`read off=` lines from `0x30000` to `0x80000`, so the loop had to restart more
+than five times; no bound note appeared (neither the stall nor the ceiling ended
+the wait, and the copy concluded on its own with `[backup] Done:`), and the arm
+passed all 19 clauses (exit 0). The extension is therefore measured, not only
+asserted: at a 60 s stall a wait that did not extend would have cut the copy
+mid-stream and reddened B4/B6/B7.
 
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
