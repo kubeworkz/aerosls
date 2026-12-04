@@ -1017,19 +1017,26 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
              * this sidecar-console drain entirely. The default path keeps
              * its env console untouched. */
             if !gate {
-                /* The plain e3_envs profile's console is also an ENVIRONMENT
+                /* A TENANT environment's console is its own environment
                  * console, and in a boot nobody attaches to it the tenant's
                  * output (its identity line, the shell's prompt, every
                  * applet or Linux-task write) is delivered here and then
                  * sits unread. Mirror the same bytes to the kernel serial
-                 * log — the gate profile's own mirror lives in the Linux
-                 * write arm (linux.rs) and this branch is never reached for
-                 * it, so the gate transcript is unchanged. Mirroring happens
-                 * before the send, so the byte order the attach reader sees
-                 * and the order serial shows are the same. */
+                 * log. Only identity-carrying sidecars qualify: a system
+                 * POSIX (`caps.identity == None`, e.g. aerosls.posix.0) has
+                 * the kernel transcript as its console already, so mirroring
+                 * it here would print every byte twice. The gate profile's
+                 * own mirror lives in the Linux write arm (linux.rs) and
+                 * this branch is never reached for it, so the gate transcript
+                 * is unchanged. Mirroring happens before the send, so the
+                 * byte order the attach reader sees and the order serial
+                 * shows are the same. */
+                let mirror_tenant = caps.identity.is_some();
                 for chunk in out.chunks(1024) {
                     #[cfg(feature = "target")]
-                    serial_write_raw(chunk);
+                    if mirror_tenant {
+                        serial_write_raw(chunk);
+                    }
                     let _ = RealKernel.send(cw, 0, 0, chunk, &[], TIMEOUT_NONE);
                 }
             } else if !gate_identity_sent {
