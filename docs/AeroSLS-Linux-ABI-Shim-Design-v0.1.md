@@ -5003,6 +5003,26 @@ passed all 19 clauses (exit 0). The extension is therefore measured, not only
 asserted: at a 60 s stall a wait that did not extend would have cut the copy
 mid-stream and reddened B4/B6/B7.
 
+The other direction was measured too, so the note and the reddening are not
+taken on trust. At `E7G_WORKLOAD_S=1` under deliberate host contention —
+twelve busy loops on six cores, load average ~15 — the harness printed its
+bound line verbatim (`note: 1s with no serial growth (60020 log bytes) —
+powering off mid-workload; B4/B6/B7 judge that recording`), powered off with
+the copy at `read off=0x39400` after 38 reads, and reddened exactly those three
+clauses: B4 `the workload did not resume cleanly (Copying=0, Done=0)`, B6 `no
+address-space teardown after the tenant's exit`, B7 `the resumed tenant's
+teardown has no exit scan` — 16 ok / 3 FAIL, exit 1. The replay itself was
+sound in that run (B1 `payloads=1, payload_skips=0`, B2 `form=3 stop=spent`,
+B3 `first read off=0x30000`, B5 `no [FAULT]`), so the failures are the bound's
+and not a broken restore. **The limit that makes the contention necessary:**
+the wait polls every 0.5 s but dates its samples with `date +%s`, so a 1 s
+window only expires when a whole second passes with no new serial byte. On an
+idle host the same 1 s stall passed 19/19 with no note at all, because the
+guest prints a `read off=` line faster than once a second and every poll saw
+growth. A stall at or below the guest's print cadence therefore cannot trip;
+the negative control needs a stall below 1 s or a starved copy, and only the
+latter is available through the knobs.
+
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
 sidecar's table holds 12 pairs per task, and a registration that finds no free
