@@ -116,6 +116,10 @@
 #                      where the tenant's exit BEGINS, so the wait keeps
 #                      polling for its teardown ("frame(s) freed", the exit
 #                      scan) and this bounds it when that teardown never comes
+#   E7G_TEARDOWN_CEIL_S  boot 2's group wait after G2-DONE (default 20); the
+#                      group arm's last line is the teardown print, which can
+#                      land after the copy's marker, so the wait follows it
+#                      rather than powering off on a fixed delay
 #   QEMU_ACCEL         overrides the accelerator detection entirely (e.g.
 #                      QEMU_ACCEL="-accel kvm"); default is -accel kvm when
 #                      /dev/kvm is readable, else -accel tcg,thread=multi
@@ -967,6 +971,7 @@ SPAWN_CEIL_S="${E7G_SPAWN_CEIL_S:-900}"
 STOP_STALL_S="${E7G_STOP_STALL_S:-120}"
 STOP_CEIL_S="${E7G_STOP_CEIL_S:-1800}"
 FAULT_CEIL_S="${E7G_FAULT_CEIL_S:-60}"
+TEARDOWN_CEIL_S="${E7G_TEARDOWN_CEIL_S:-20}"
 ART="${E7G_ARTIFACTS:-/tmp/e7-gate-$$}"
 TOKEN=deadbeef01234567cafebabe76543210
 IMG="$ART/nvme.img"
@@ -1002,6 +1007,9 @@ esac
     fail "E7G_SPAWN_CEIL_S ($SPAWN_CEIL_S) must be at least E7G_SPAWN_STALL_S ($SPAWN_STALL_S)"
 case "$FAULT_CEIL_S" in
     ''|*[!0-9]*|0) fail "E7G_FAULT_CEIL_S must be a positive integer (got '$FAULT_CEIL_S')" ;;
+esac
+case "$TEARDOWN_CEIL_S" in
+    ''|*[!0-9]*|0) fail "E7G_TEARDOWN_CEIL_S must be a positive integer (got '$TEARDOWN_CEIL_S')" ;;
 esac
 # The Makefile's knob is EMPTY-or-1: 0 is refused by name (it cannot be told
 # apart from an unset value in the config stamp). The control build therefore
@@ -1264,10 +1272,21 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         return 0
     fi
 
-    local i fault_iter=-1 fault_cut=0
+    local i fault_iter=-1 fault_cut=0 done_iter=-1
+    # The group boot's last line is not G2-DONE: the leader's exit_group still
+    # has to reach the group teardown, which prints "[E7] group exit:" a yield
+    # or two later. Breaking on G2-DONE alone and powering off after a fixed
+    # 2 s cut one recording mid-word ("...headroom=122304 deep") with the
+    # teardown line never flushed, so G2.7 reddened on a finished boot. Wait
+    # for the teardown itself, bounded (TEARDOWN_CEIL_S) so a boot that never
+    # tears down still ends and still reddens.
     for i in $(seq 1 $((WINDOW_S * 2))); do
         if [ "$GROUP" -eq 1 ]; then
-            grep -aqF "G2-DONE" "$log" && break
+            if grep -aqF "G2-DONE" "$log"; then
+                [ "$done_iter" -lt 0 ] && done_iter=$i
+                grep -aqF "[E7] group exit:" "$log" && break
+                [ $((i - done_iter)) -ge $((TEARDOWN_CEIL_S * 2)) ] && break
+            fi
         else
             grep -aq "frame(s) freed" "$log" && break
         fi
@@ -1299,6 +1318,10 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     # ran, and B6/B7 blame the boot instead of this bound.
     if [ "$fault_cut" -eq 1 ]; then
         echo "note: ${FAULT_CEIL_S}s after the [FAULT] line and still inside its teardown (no \"frame(s) freed\") — powering off"
+    fi
+    if [ "$GROUP" -eq 1 ] && [ "$done_iter" -ge 0 ] && \
+       ! grep -aqF "[E7] group exit:" "$log"; then
+        echo "note: ${TEARDOWN_CEIL_S}s after G2-DONE and no \"[E7] group exit:\" line — powering off; G2.7 judges that recording"
     fi
     sleep 2
     power_off
@@ -1388,6 +1411,7 @@ live_replays() {   # live_replays <captured image> <artifact dir> -> 0 when a po
 assert_group() {   # TG-2d: the two-thread barrier replay
     local d="$1" b1="$1/boot1.log" b2="$1/boot2.log"
     local gl gid threads cap0 cap1 ad0 ad1 rsp0 rsp1 rel tmo sum n
+    local nsib reglines regs nheld unpaired hl spid
     if [ ! -f "$b1" ] || [ ! -f "$b2" ]; then
         bad "G2.0. the group recording needs boot1.log and boot2.log in $d"
         return
@@ -1417,6 +1441,31 @@ assert_group() {   # TG-2d: the two-thread barrier replay
         ok "G2.2. the replay create built the recorded sibling under the leader's group and one root before the pour"
     else
         bad "G2.2. the replay create did not build the held sibling at thread 1 under group $gid — the payload would have no second descriptor to adopt"
+    fi
+
+    # P1-A: the restore mints a pair per ADOPTED sibling, not one for the
+    # group. G2.8's no-re-clone check cannot see the difference — a restored
+    # group that kept only the group pair has the same transcript minus this
+    # announcement — so pin the registration itself: one pair per recorded
+    # sibling, announced on the child's own tid.
+    nsib=$(sed -n "s/.*restore group ${gid}: created \([0-9][0-9]*\) held sibling(s).*/\1/p" "$b2" | tail -1)
+    reglines=$(grep -aF '[E7] linux: num=4C545031' "$b2")
+    regs=$(grep -acF '[E7] linux: num=4C545031' "$b2")
+    nheld=0
+    unpaired=""
+    while IFS= read -r hl; do
+        [ -n "$hl" ] || continue
+        nheld=$((nheld + 1))
+        spid=$(printf '%s\n' "$hl" | sed -n 's/.*PID \([0-9][0-9]*\) .*/\1/p')
+        case "$reglines" in
+            *"tid=${spid} pair registered"*) ;;
+            *) unpaired="${unpaired}${unpaired:+ }tid=${spid:-?}" ;;
+        esac
+    done < <(grep -aF "HELD sibling for restore group=$gid thread=" "$b2")
+    if [ -n "$nsib" ] && [ "$nheld" = "$nsib" ] && [ "$regs" = "$nsib" ] && [ -z "$unpaired" ]; then
+        ok "G2.2b. the restore minted its own pair for each adopted sibling ($nsib registration(s) on tag 4C545031), not the group pair"
+    else
+        bad "G2.2b. the restored siblings did not each get a per-thread pair (siblings=${nsib:-?}, HELD lines=$nheld, registrations=$regs${unpaired:+, unpaired: $unpaired}) — they came back on the group pair and would be mute on their first forward"
     fi
 
     ad0=$(grep -aF "linux task 'e7.gate.user.0' adopted at" "$b2" | \
