@@ -4980,16 +4980,19 @@ The drill arm (`--live`, `E7_SLOW_BOOT=1`) passes all 19 clauses too: B1 (pour
 (`[backup] Done:` with no second `Copying`), B5 (no `[FAULT]`), B6
 (`frame(s) freed`), B7 (deepest 3488 bytes at exit, 2648 at the stop), D1
 (`outlived the fixed bound` with `running=1/2`) and D2 (no `wait ended`). The
-pour landed on the first attempt, so the retry arm was not exercised. Named
-limit, measured: the resumed-workload wait is a fixed window
-(`E7G_WORKLOAD_S`, default 900 s) and — unlike the stop's wait — is not
-extended by progress, so on a host at load average ~21 the resumed copy was
-still at `read off=0x6EC00` when it expired, reddening B4/B6/B7 for the bound
-rather than for the copy; at `E7G_WORKLOAD_S=2400` the same image finished
-(`read off=0x80000`, then `[backup] Done:` and `frame(s) freed`) and all seven
-B clauses passed. Rerun on the current commit after the HELD line gained the
-`tid=` field the group clause matches, the drill arm passed all 19 clauses at
-the same default 900 s window (exit 0).
+pour landed on the first attempt, so the retry arm was not exercised. The
+resumed workload's wait now has the stop's shape: `E7G_WORKLOAD_S` (default
+900 s) is a no-progress stall restarted by any serial growth,
+`E7G_WORKLOAD_CEIL_S` (default 1800 s) is the absolute ceiling, and a bound
+that ends the wait names itself in the log — so a slower host extends the wait
+instead of having B4/B6/B7 reddened for the bound. Measured 2026-12-04, before
+that change: on a host at load average ~21 the resumed copy was still at
+`read off=0x6EC00` when the fixed window expired, and at `E7G_WORKLOAD_S=2400`
+the same image finished (`read off=0x80000`, then `[backup] Done:` and
+`frame(s) freed`) and all seven B clauses passed. Rerun on the current commit
+— after the HELD line gained the `tid=` field the group clause matches and with
+this wait progress-bounded — the drill arm passed all 19 clauses at the default
+window (exit 0).
 
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
