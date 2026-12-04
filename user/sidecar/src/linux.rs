@@ -2623,8 +2623,8 @@ struct LinuxTask {
                     /* matches (recorded from this task's OWN 218 echo)  */
     gate: bool,     /* increment 19: the tenant gate profile's child —   */
                     /* its console bytes are mirrored to the serial log  */
-                    /* so the work-half measurement is not trapped in an */
-                    /* environment console nobody attached to           */
+                    /* (the non-gate profiles mirror at the entry loop's */
+                    /* drain instead) and its per-read line is enabled   */
     /* E7 increment 24 (the waiting half): a console read or a timed poll
      * whose reply is deliberately NOT sent yet. The child is parked in
      * the kernel awaiting this exchange, so `pending` also means "no
@@ -2712,7 +2712,7 @@ pub fn track(
                       * (it owns the ProcManager) before the track   */
     gate: bool,      /* increment 19: this is the gate profile's first
                       * user — mirror its console output to the serial
-                      * log (the tenant console is otherwise unobserved) */
+                      * log (non-gate profiles mirror at the loop drain) */
 ) -> bool {
     let nlen = name.len().min(48);
     for t in tasks().iter_mut() {
@@ -3501,7 +3501,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                          * reading in this run. Mirror the child's bytes to
                          * the kernel serial log so the work-half measurement
                          * (Copying / Done / pruned) is observed, not inferred
-                         * from a buffered stream nobody drained. */
+                         * from a buffered stream nobody drained. Other
+                         * profiles' console bytes are mirrored once, at the
+                         * entry loop's drain (entry.rs), so a non-gate child
+                         * is not written to serial twice. */
                         #[cfg(feature = "target")]
                         if tasks()[i].gate {
                             crate::entry::serial_write_raw(&payload[..len]);
