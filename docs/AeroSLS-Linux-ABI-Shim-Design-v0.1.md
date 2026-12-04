@@ -4987,7 +4987,9 @@ extended by progress, so on a host at load average ~21 the resumed copy was
 still at `read off=0x6EC00` when it expired, reddening B4/B6/B7 for the bound
 rather than for the copy; at `E7G_WORKLOAD_S=2400` the same image finished
 (`read off=0x80000`, then `[backup] Done:` and `frame(s) freed`) and all seven
-B clauses passed.
+B clauses passed. Rerun on the current commit after the HELD line gained the
+`tid=` field the group clause matches, the drill arm passed all 19 clauses at
+the same default 900 s window (exit 0).
 
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
