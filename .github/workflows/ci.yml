@@ -1078,8 +1078,9 @@ jobs:
       # cold tree.
       #
       # `timeout-minutes` bounds a wedged boot the way TG-2d's does. Each arm
-      # already bounds its own waits (E7G_WORKLOAD_S at 900 s, the drill's
-      # progress-bounded spawn window, three attempts per tooth), but a QEMU
+      # already bounds its own waits (the resumed workload's 900 s no-progress
+      # window under an 1800 s ceiling, the drill's progress-bounded spawn
+      # window, three attempts per tooth), but a QEMU
       # that never reaches its markers under TCG must not hold the single
       # runner. The ceilings are the measured runs with headroom: --live takes
       # ~15 min on this host and --teeth ~40 (one capture, five replays, of
