@@ -4953,7 +4953,7 @@ all: its gate tenant is the single-threaded backup binary
 `DEGRADED` count there would be vacuous rather than a passing measurement.
 
 **The two gate arms, run end to end.** The group arm (`--group` on the
-`E7_GROUP_CKPT=1` image, `-accel kvm`) passes all 19 clauses: the kernel sees
+`E7_GROUP_CKPT=1` image, `-accel kvm`) passes all 20 clauses: the kernel sees
 `group barrier: group=105 threads=2`, both members are captured `kind=2
 form=4` (threads 0 and 1), the replay builds `created 1 held sibling(s) on one
 root` under the leader's group and adopts both contexts on distinct stacks
@@ -4961,9 +4961,15 @@ root` under the leader's group and adopts both contexts on distinct stacks
 precedes the worker's re-armed timeout, the pre-barrier write survives
 (`G2-SHARED=1`, `G2-WORKER-WAKE w=1`), the resumed copy finishes with its
 expected FNV-1a (`G2-COPY=65536`, `G2-SUM=0xa97a7a6074da2325`) and the group
-tears down exactly once. Boot 1 carries one clone and one `pair registered`;
-boot 2 carries **zero** clones and the restore's fresh `pair registered` —
-the restored group came back on its own pairs without cloning again.
+tears down exactly once, and the wait for that teardown follows the
+`[E7] group exit:` line itself rather than a fixed delay after `G2-DONE` (see
+the limits below). Boot 1 carries one clone and one `pair registered`; boot 2
+carries **zero** clones and the restore's fresh `pair registered`, and G2.2b
+now reads that registration instead of trusting the log: one
+`num=4C545031 … tid=106 pair registered` line per held sibling, matched on the
+sibling's own tid, with the count equal to the number of `HELD sibling` lines
+— a restore that fell back to the group pair leaves the transcript otherwise
+identical, so without the clause the only trace was the missing line.
 
 The drill arm (`--live`, `E7_SLOW_BOOT=1`) passes all 19 clauses too: B1 (pour
 `payloads=1`, `payload_skips=0`), B2 (adopted `form=3 stop=spent` at
@@ -4991,6 +4997,16 @@ refusing there would turn any future table exhaustion into an environment
 that cannot clone at all, which is the worse tree. The restore path still
 refuses, because a restored group that silently came back single-threaded is
 the failure mode this increment exists to prevent.
+
+The group arm's end is a bounded wait too, but a different one from the
+stop's: after `G2-DONE` the harness keeps polling for the
+`[E7] group exit:` line for up to `E7G_TEARDOWN_CEIL_S` (default 20 s) and
+names the ceiling in the log when that — not the teardown — ended the wait.
+The bound only ends the wait; it cannot make G2.7 pass, since a boot that
+reaches it without the line still reddens. Measured 2026-12-04: the earlier
+fixed 2 s power-off after `G2-DONE` cut one recording mid-word
+(`…headroom=122304 deep`) with the teardown line never flushed, so G2.7
+reported `found 0` on a boot that had in fact torn down once.
 
 ---
 
