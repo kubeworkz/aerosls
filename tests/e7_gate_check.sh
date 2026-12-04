@@ -1447,7 +1447,9 @@ assert_group() {   # TG-2d: the two-thread barrier replay
     # group. G2.8's no-re-clone check cannot see the difference — a restored
     # group that kept only the group pair has the same transcript minus this
     # announcement — so pin the registration itself: one pair per recorded
-    # sibling, announced on the child's own tid.
+    # sibling, announced on the child's own tid. Match on the tid the HELD
+    # line names: the pair is keyed on tid, and the kernel does not promise
+    # that a sibling's tid equals its descriptor PID.
     nsib=$(sed -n "s/.*restore group ${gid}: created \([0-9][0-9]*\) held sibling(s).*/\1/p" "$b2" | tail -1)
     reglines=$(grep -aF '[E7] linux: num=4C545031' "$b2")
     regs=$(grep -acF '[E7] linux: num=4C545031' "$b2")
@@ -1456,10 +1458,14 @@ assert_group() {   # TG-2d: the two-thread barrier replay
     while IFS= read -r hl; do
         [ -n "$hl" ] || continue
         nheld=$((nheld + 1))
-        spid=$(printf '%s\n' "$hl" | sed -n 's/.*PID \([0-9][0-9]*\) .*/\1/p')
+        stid=$(printf '%s\n' "$hl" | sed -n 's/.* tid=\([0-9][0-9]*\) .*/\1/p')
+        if [ -z "$stid" ]; then
+            unpaired="${unpaired}${unpaired:+ }(no tid on HELD line)"
+            continue
+        fi
         case "$reglines" in
-            *"tid=${spid} pair registered"*) ;;
-            *) unpaired="${unpaired}${unpaired:+ }tid=${spid:-?}" ;;
+            *"tid=${stid} pair registered"*) ;;
+            *) unpaired="${unpaired}${unpaired:+ }tid=${stid}" ;;
         esac
     done < <(grep -aF "HELD sibling for restore group=$gid thread=" "$b2")
     if [ -n "$nsib" ] && [ "$nheld" = "$nsib" ] && [ "$regs" = "$nsib" ] && [ -z "$unpaired" ]; then

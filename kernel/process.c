@@ -1180,11 +1180,14 @@ int linux_restore_group_siblings(struct ProcessDescriptor* leader,
         }
         made[n_made++] = child;
         proc_count++;
+        /* tid is the identity the pair is keyed on and need not equal the
+         * descriptor PID; print both so a reader can match the pair
+         * registration without that assumption. */
         kernel_serial_printf(
             "[SIDECAR] PID %u '%s' HELD sibling for restore group=%u "
-            "thread=%u (leader %u)\n",
+            "thread=%u tid=%u (leader %u)\n",
             child->pid, child->name, g->group_id,
-            (unsigned)child->thread_index, g->leader_pid);
+            (unsigned)child->thread_index, child->tid, g->leader_pid);
     }
     kernel_serial_printf(
         "[SIDECAR] restore group %u: created %u held sibling(s) on one root\n",
