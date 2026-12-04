@@ -4952,6 +4952,34 @@ all: its gate tenant is the single-threaded backup binary
 (`e7.gate.user.0`), the whole boot has **zero** `clone:` lines, and a zero
 `DEGRADED` count there would be vacuous rather than a passing measurement.
 
+**The two gate arms, run end to end.** The group arm (`--group` on the
+`E7_GROUP_CKPT=1` image, `-accel kvm`) passes all 19 clauses: the kernel sees
+`group barrier: group=105 threads=2`, both members are captured `kind=2
+form=4` (threads 0 and 1), the replay builds `created 1 held sibling(s) on one
+root` under the leader's group and adopts both contexts on distinct stacks
+(`rsp=0x400000021e10` and `0x413140`), `released 2 held threads together`
+precedes the worker's re-armed timeout, the pre-barrier write survives
+(`G2-SHARED=1`, `G2-WORKER-WAKE w=1`), the resumed copy finishes with its
+expected FNV-1a (`G2-COPY=65536`, `G2-SUM=0xa97a7a6074da2325`) and the group
+tears down exactly once. Boot 1 carries one clone and one `pair registered`;
+boot 2 carries **zero** clones and the restore's fresh `pair registered` —
+the restored group came back on its own pairs without cloning again.
+
+The drill arm (`--live`, `E7_SLOW_BOOT=1`) passes all 19 clauses too: B1 (pour
+`payloads=1`, `payload_skips=0`), B2 (adopted `form=3 stop=spent` at
+`fs_base=0x807c208`), B3 (first resumed read at `off=0x30000`), B4
+(`[backup] Done:` with no second `Copying`), B5 (no `[FAULT]`), B6
+(`frame(s) freed`), B7 (deepest 3488 bytes at exit, 2648 at the stop), D1
+(`outlived the fixed bound` with `running=1/2`) and D2 (no `wait ended`). The
+pour landed on the first attempt, so the retry arm was not exercised. Named
+limit, measured: the resumed-workload wait is a fixed window
+(`E7G_WORKLOAD_S`, default 900 s) and — unlike the stop's wait — is not
+extended by progress, so on a host at load average ~21 the resumed copy was
+still at `read off=0x6EC00` when it expired, reddening B4/B6/B7 for the bound
+rather than for the copy; at `E7G_WORKLOAD_S=2400` the same image finished
+(`read off=0x80000`, then `[backup] Done:` and `frame(s) freed`) and all seven
+B clauses passed.
+
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
 sidecar's table holds 12 pairs per task, and a registration that finds no free
