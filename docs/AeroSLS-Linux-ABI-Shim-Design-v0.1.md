@@ -4933,6 +4933,25 @@ group …` lines over 10 groups, **14** `pair registered` lines, **zero**
 forwarded write still prints (`write ok len=18 |E7TG-CHILD-FWD-OK.|`) while
 its leader is parked in the join futex.
 
+**The gate tenant, re-measured.** That default boot has no gate tenant in it,
+and the environment that degraded was the E7 gate tenant, so the gate tenant
+was booted too — the TG-2d group gate build
+(`E3_INIT_FEATURES=e3_envs,e7_gate E7_GROUP_CKPT=1`), whose gate tenant is the
+two-thread fixture, `-accel kvm`, created through the harness's
+`POST /api/partition/{id}/env`. Its sidecar is **PID 104 — the
+`peer 104` the failure named** — and its clone now lands in the group's table
+with its own pair: `clone: TID 106 joins group 105 (leader 105)`, then
+`num=4C545031 child=e7.gate.user.0 tid=106 pair registered` — **zero**
+`DEGRADED`, **zero** `CAP_ETABLEFULL`, **zero** "pair minted but the sidecar
+was not told". The cloned thread's own forwarded write is answered
+(`G2-WORKER-READY`), the signature it inherits reads back
+(`G2-SHARED-WRITE=0x5a17c0de`), and the kernel parks both members:
+`[E7-GATE] group barrier: group=105 threads=2 uaddr=0x41319c all futex
+waiters`. The plain gate image (no `E7_GROUP_CKPT`) cannot measure this at
+all: its gate tenant is the single-threaded backup binary
+(`e7.gate.user.0`), the whole boot has **zero** `clone:` lines, and a zero
+`DEGRADED` count there would be vacuous rather than a passing measurement.
+
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
 sidecar's table holds 12 pairs per task, and a registration that finds no free
