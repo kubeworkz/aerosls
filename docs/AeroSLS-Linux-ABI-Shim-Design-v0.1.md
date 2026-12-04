@@ -4982,7 +4982,7 @@ The drill arm (`--live`, `E7_SLOW_BOOT=1`) passes all 19 clauses too: B1 (pour
 (`outlived the fixed bound` with `running=1/2`) and D2 (no `wait ended`). The
 pour landed on the first attempt, so the retry arm was not exercised. The
 resumed workload's wait now has the stop's shape: `E7G_WORKLOAD_S` (default
-900 s) is a no-progress stall restarted by any serial growth,
+900 s) is a no-progress stall restarted by the copy's next `read off=` line,
 `E7G_WORKLOAD_CEIL_S` (default 1800 s) is the absolute ceiling, and a bound
 that ends the wait names itself in the log — so a slower host extends the wait
 instead of having B4/B6/B7 reddened for the bound. Measured 2026-12-04, before
@@ -5003,25 +5003,35 @@ passed all 19 clauses (exit 0). The extension is therefore measured, not only
 asserted: at a 60 s stall a wait that did not extend would have cut the copy
 mid-stream and reddened B4/B6/B7.
 
-The other direction was measured too, so the note and the reddening are not
-taken on trust. At `E7G_WORKLOAD_S=1` under deliberate host contention —
-twelve busy loops on six cores, load average ~15 — the harness printed its
-bound line verbatim (`note: 1s with no serial growth (60020 log bytes) —
-powering off mid-workload; B4/B6/B7 judge that recording`), powered off with
+The other direction was measured too, and reaching it changed the wait. At
+`E7G_WORKLOAD_S=1` under deliberate host contention — twelve busy loops on six
+cores, load average ~15 — the harness printed its bound line, powered off with
 the copy at `read off=0x39400` after 38 reads, and reddened exactly those three
 clauses: B4 `the workload did not resume cleanly (Copying=0, Done=0)`, B6 `no
 address-space teardown after the tenant's exit`, B7 `the resumed tenant's
-teardown has no exit scan` — 16 ok / 3 FAIL, exit 1. The replay itself was
-sound in that run (B1 `payloads=1, payload_skips=0`, B2 `form=3 stop=spent`,
-B3 `first read off=0x30000`, B5 `no [FAULT]`), so the failures are the bound's
-and not a broken restore. **The limit that makes the contention necessary:**
-the wait polls every 0.5 s but dates its samples with `date +%s`, so a 1 s
-window only expires when a whole second passes with no new serial byte. On an
-idle host the same 1 s stall passed 19/19 with no note at all, because the
-guest prints a `read off=` line faster than once a second and every poll saw
-growth. A stall at or below the guest's print cadence therefore cannot trip;
-the negative control needs a stall below 1 s or a starved copy, and only the
-latter is available through the knobs.
+teardown has no exit scan` — 16 ok / 3 FAIL, exit 1, while the replay itself
+stayed sound (B1 `payloads=1, payload_skips=0`, B2 `form=3 stop=spent`, B3
+`first read off=0x30000`, B5 `no [FAULT]`). But the same 1 s stall on an idle
+host passed 19/19 with no note at all, and two defects made the bound reachable
+only by starving the copy. The wait dated its samples with `date +%s`, so a
+window below a second could not be expressed (at 1 s it needed a whole second
+with no new byte); and its progress signal was any growth in the serial log,
+while the kernel keeps printing between the copy's reads — measured 2026-12-04
+on boot 2, 2328 of 2494 lines were not reads — so growth restarted the window
+faster than any sub-second stall could expire. Both are fixed: the wait samples
+milliseconds (`date +%s%N`, whole seconds as the fallback), both knobs take a
+fraction of a second, and progress is the resumed copy's own `read off=` line
+rather than total log bytes. The stall is armed on the copy's first read, so it
+cannot cut the boot before B3 has an offset to judge, and the ceiling stays
+absolute, so a guest that never starts still ends. Rerun on an idle host at
+`E7G_WORKLOAD_S=0.2` under a 60 s ceiling, with no load generators: the bound
+fired after the first read — `note: 0.2s with no resumed read (1 read(s), 48756
+log bytes) — powering off mid-workload; B4/B6/B7 judge that recording` — the
+copy stopped at `read off=0x30400`, and B4/B6/B7 reddened (16 ok / 3 FAIL, exit
+1) with B3 still green at `0x30000`. The review lesson is worth keeping: a
+progress signal that is really "the machine is still talking" cannot express
+the copy's own silence, and a whole-second clock cannot express a window that
+is shorter than its guest's print cadence.
 
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
