@@ -102,12 +102,18 @@
 #   E7G_PORT           default tests/free_port.sh
 #   E7G_ARTIFACTS      where boot1.log/boot2.log/facts/JSON land
 #                      (default /tmp/e7-gate-$$, printed at the end)
-#   E7G_WORKLOAD_S     the resumed workload's no-progress window (default
-#                      900); any growth in the serial log restarts it, so a
-#                      slower host is not failed for being slow
-#   E7G_WORKLOAD_CEIL_S  the resumed workload's absolute ceiling (default
-#                      1800); bounds a guest that keeps printing and never
-#                      concludes
+#   E7G_WORKLOAD_S     the resumed workload's no-progress window in seconds
+#                      (default 900); a new `read off=` line from the resumed
+#                      copy restarts it, so a slower host is not failed for
+#                      being slow. Sampled at millisecond resolution, accepted as
+#                      a fraction (e.g. 0.2), and armed only once the copy has
+#                      produced its first read — the progress signal is the copy
+#                      itself, not total serial growth, because the kernel's own
+#                      chatter keeps the log growing between reads (measured
+#                      2026-12-04: 2328 of boot 2's 2494 lines were not reads)
+#   E7G_WORKLOAD_CEIL_S  the resumed workload's absolute ceiling in seconds
+#                      (default 1800); bounds a guest that keeps printing and
+#                      never concludes
 #   E7G_SPAWN_STALL_S  the DRILL's tenant-spawn no-progress window (default
 #                      120); any growth in the serial log restarts it, so a
 #                      slower host is not failed for being slow
@@ -386,15 +392,20 @@ has_exact 'WORKLOAD_STALL_S="${E7G_WORKLOAD_S:-900}"' tests/e7_gate_check.sh || 
 has_exact 'WORKLOAD_CEIL_S="${E7G_WORKLOAD_CEIL_S:-1800}"' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-default"
 has_exact 'case "$WORKLOAD_STALL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-validation"
 has_exact 'case "$WORKLOAD_CEIL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-validation"
-has_live '        w_bytes_now=$(wc -c < "$log" 2>/dev/null || echo 0)' || spawn_missing="$spawn_missing workload-progress-byte"
+has_exact "WORKLOAD_STALL_MS=\$(awk -v v=\"\$WORKLOAD_STALL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-ms"
+has_exact "WORKLOAD_CEIL_MS=\$(awk -v v=\"\$WORKLOAD_CEIL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-ms"
+has_live '        w_now=$(now_ms)' || spawn_missing="$spawn_missing workload-subsecond-clock"
+has_live '        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null || echo 0)' || spawn_missing="$spawn_missing workload-progress-read"
+has_live '        if [ "$w_reads_now" -gt "$w_reads" ]; then' || spawn_missing="$spawn_missing workload-progress-test"
 has_live '            w_last=$w_now' || spawn_missing="$spawn_missing workload-progress-reset"
-has_live '        if [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_S" ]; then' || spawn_missing="$spawn_missing workload-stall-bound"
-has_live '        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_S" ]; then' || spawn_missing="$spawn_missing workload-ceiling-bound"
-has_live '        echo "note: ${WORKLOAD_STALL_S}s with no serial growth (${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"' || spawn_missing="$spawn_missing workload-bound-note"
+has_live '        if [ "$w_reads" -gt 0 ] &&' || spawn_missing="$spawn_missing workload-stall-armed"
+has_live '           [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_MS" ]; then' || spawn_missing="$spawn_missing workload-stall-bound"
+has_live '        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_MS" ]; then' || spawn_missing="$spawn_missing workload-ceiling-bound"
+has_live '        echo "note: ${WORKLOAD_STALL_S}s with no resumed read (${w_reads} read(s), ${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"' || spawn_missing="$spawn_missing workload-bound-note"
 if [ -n "$spawn_missing" ]; then
     bad "G7. a drill wait is not wired:$spawn_missing — the live drill would fall back to a fixed window or lose the plain gate's prompt failure"
 else
-    ok "G7. the drill's waits are progress-bounded — the tenant spawn (serial growth restarts the 120 s stall; 900 s ceiling) and the resumed workload (900 s stall restarted by serial growth under an 1800 s ceiling, with the bound that ended it named) — the knobs are validated, and the plain gate keeps its 240 x 0.5 s fixed loop"
+    ok "G7. the drill's waits are progress-bounded — the tenant spawn (serial growth restarts the 120 s stall; 900 s ceiling) and the resumed workload (a 900 s stall under an 1800 s ceiling, armed on the copy's first read-offset line and restarted by each new one, with the bound that ended it named; both knobs take a fraction of a second and the wait samples milliseconds, so the stall is the copy's own progress and not the kernel's chatter) — the knobs are validated, and the plain gate keeps its 240 x 0.5 s fixed loop"
 fi
 
 # G8. Both live arms are evidence only if CI takes it. `--live` and `--teeth`
@@ -1009,6 +1020,21 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; cleanup; exit 1; }
+# Sub-second clock for the resumed workload's wait. `date +%s` truncated its
+# samples to whole seconds, so a 1 s stall could never expire against a guest
+# that prints a `read off=` line faster than once a second: measured 2026-12-04,
+# the same 1 s stall passed 19/19 at idle and only tripped once host contention
+# stretched the read cadence past a second. The knob kept whole seconds, so the
+# bound's own path needed load generators to reach. Milliseconds fix that; %N
+# is not portable, hence the fallback.
+now_ms() {
+    local ns
+    ns=$(date +%s%N 2>/dev/null)
+    case "$ns" in
+        ''|*[!0-9]*) printf '%s\n' "$(( $(date +%s) * 1000 ))" ;;
+        *) printf '%s\n' "$(( ns / 1000000 ))" ;;
+    esac
+}
 
 if [ "$DRILL" != "0" ] && [ "$DRILL" != "1" ]; then
     fail "E7G_DRILL must be 0 or 1 (got '$DRILL')"
@@ -1017,12 +1043,18 @@ if [ "$TOOTH_BUILD" != "0" ] && [ "$TOOTH_BUILD" != "1" ]; then
     fail "E7G_TOOTH must be 0 or 1 (got '$TOOTH_BUILD')"
 fi
 case "$WORKLOAD_STALL_S" in
-    ''|*[!0-9]*|0) fail "E7G_WORKLOAD_S must be a positive integer (got '$WORKLOAD_STALL_S')" ;;
+    ''|*[!0-9.]*|*.*.*|.*|*.) fail "E7G_WORKLOAD_S must be a positive number of seconds (got '$WORKLOAD_STALL_S')" ;;
 esac
+WORKLOAD_STALL_MS=$(awk -v v="$WORKLOAD_STALL_S" 'BEGIN { printf "%d", v * 1000 }')
+[ "$WORKLOAD_STALL_MS" -gt 0 ] || \
+    fail "E7G_WORKLOAD_S must be greater than zero (got '$WORKLOAD_STALL_S')"
 case "$WORKLOAD_CEIL_S" in
-    ''|*[!0-9]*|0) fail "E7G_WORKLOAD_CEIL_S must be a positive integer (got '$WORKLOAD_CEIL_S')" ;;
+    ''|*[!0-9.]*|*.*.*|.*|*.) fail "E7G_WORKLOAD_CEIL_S must be a positive number of seconds (got '$WORKLOAD_CEIL_S')" ;;
 esac
-[ "$WORKLOAD_CEIL_S" -ge "$WORKLOAD_STALL_S" ] || \
+WORKLOAD_CEIL_MS=$(awk -v v="$WORKLOAD_CEIL_S" 'BEGIN { printf "%d", v * 1000 }')
+[ "$WORKLOAD_CEIL_MS" -gt 0 ] || \
+    fail "E7G_WORKLOAD_CEIL_S must be greater than zero (got '$WORKLOAD_CEIL_S')"
+[ "$WORKLOAD_CEIL_MS" -ge "$WORKLOAD_STALL_MS" ] || \
     fail "E7G_WORKLOAD_CEIL_S ($WORKLOAD_CEIL_S) must be at least E7G_WORKLOAD_S ($WORKLOAD_STALL_S)"
 case "$SPAWN_STALL_S" in
     ''|*[!0-9]*|0) fail "E7G_SPAWN_STALL_S must be a positive integer (got '$SPAWN_STALL_S')" ;;
@@ -1300,14 +1332,16 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     fi
 
     local i=0 fault_iter=-1 fault_cut=0 done_iter=-1
-    local w_start w_last w_bytes w_now w_bytes_now bound_cut=""
+    local w_start w_last w_bytes w_now w_bytes_now w_reads w_reads_now bound_cut=""
     # The resumed workload's wait has the stop's shape: a no-progress stall
     # restarted by any serial growth (the tenant prints every read offset),
     # with an absolute ceiling. A fixed total failed a healthy guest at
     # `read off=0x6EC00` on a loaded host (measured 2026-12-04) while it was
     # still copying, and B4/B6/B7 then reddened on the bound rather than on
     # the copy. The group arm keeps its own teardown ceiling below.
-    w_start=$(date +%s); w_last=$w_start; w_bytes=0
+    # Sampled in milliseconds, not `date +%s`: the knob accepts a fraction of a
+    # second, so the stall has to be resolved below one.
+    w_start=$(now_ms); w_last=$w_start; w_bytes=0; w_reads=0
     # The group boot's last line is not G2-DONE: the leader's exit_group still
     # has to reach the group teardown, which prints "[E7] group exit:" a yield
     # or two later. Breaking on G2-DONE alone and powering off after a fixed
@@ -1347,24 +1381,34 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
             fault_cut=1
             break
         fi
-        # Forward progress is serial growth: the tenant prints each read
-        # offset, so a copy still moving restarts the stall window. The
-        # ceiling is absolute, so a guest that prints forever still ends.
-        w_now=$(date +%s)
+        # Forward progress is the resumed copy's own `read off=` line, not total
+        # serial growth: the kernel keeps printing between reads (measured
+        # 2026-12-04 on boot 2, 2328 of 2494 lines were not reads), so growth
+        # restarted the window faster than any sub-second stall could expire and
+        # the bound needed host contention to be reached at all. The stall is
+        # armed once the copy has produced its first read, so it cannot cut the
+        # boot before B3 has a first offset to judge; the ceiling stays absolute,
+        # so a guest that never starts still ends.
+        w_now=$(now_ms)
         w_bytes_now=$(wc -c < "$log" 2>/dev/null || echo 0)
-        if [ "$w_bytes_now" -gt "$w_bytes" ]; then
+        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null || echo 0)
+        if [ "$w_reads_now" -gt "$w_reads" ]; then
+            w_reads=$w_reads_now
             w_bytes=$w_bytes_now
             w_last=$w_now
         fi
-        if [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_S" ]; then
+        if [ "$w_reads" -gt 0 ] &&
+           [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_MS" ]; then
             bound_cut=stall
             break
         fi
-        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_S" ]; then
+        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_MS" ]; then
             bound_cut=ceiling
             break
         fi
-        sleep 0.5
+        # A fraction-of-a-second stall is only observable if the poll is finer
+        # than the window itself; 0.5 s would have hidden every sub-second one.
+        sleep 0.1
     done
     # Say so when the ceiling, not the teardown, ended the wait: otherwise a
     # recording cut off mid-exit reads exactly like one whose teardown never
@@ -1373,7 +1417,7 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         echo "note: ${FAULT_CEIL_S}s after the [FAULT] line and still inside its teardown (no \"frame(s) freed\") — powering off"
     fi
     if [ "$bound_cut" = "stall" ]; then
-        echo "note: ${WORKLOAD_STALL_S}s with no serial growth (${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"
+        echo "note: ${WORKLOAD_STALL_S}s with no resumed read (${w_reads} read(s), ${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"
     elif [ "$bound_cut" = "ceiling" ]; then
         echo "note: ${WORKLOAD_CEIL_S}s absolute ceiling and the workload had not concluded — powering off; B4/B6/B7 judge that recording"
     fi
