@@ -395,7 +395,7 @@ has_exact 'case "$WORKLOAD_CEIL_S" in' tests/e7_gate_check.sh || spawn_missing="
 has_exact "WORKLOAD_STALL_MS=\$(awk -v v=\"\$WORKLOAD_STALL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-ms"
 has_exact "WORKLOAD_CEIL_MS=\$(awk -v v=\"\$WORKLOAD_CEIL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-ms"
 has_live '        w_now=$(now_ms)' || spawn_missing="$spawn_missing workload-subsecond-clock"
-has_live '        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null || echo 0)' || spawn_missing="$spawn_missing workload-progress-read"
+has_live '        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null); [ -n "$w_reads_now" ] || w_reads_now=0' || spawn_missing="$spawn_missing workload-progress-read"
 has_live '        if [ "$w_reads_now" -gt "$w_reads" ]; then' || spawn_missing="$spawn_missing workload-progress-test"
 has_live '            w_last=$w_now' || spawn_missing="$spawn_missing workload-progress-reset"
 has_live '        if [ "$w_reads" -gt 0 ] &&' || spawn_missing="$spawn_missing workload-stall-armed"
@@ -1391,7 +1391,11 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         # so a guest that never starts still ends.
         w_now=$(now_ms)
         w_bytes_now=$(wc -c < "$log" 2>/dev/null || echo 0)
-        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null || echo 0)
+        # `grep -c` already prints 0 on no match while exiting 1, so `|| echo 0`
+        # appended a SECOND line and the comparison then read "0\n0" (measured
+        # 2026-12-04 in the teeth arm: 156 'integer expression expected'). The
+        # test still evaluated false, but the wait must not depend on that.
+        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null); [ -n "$w_reads_now" ] || w_reads_now=0
         if [ "$w_reads_now" -gt "$w_reads" ]; then
             w_reads=$w_reads_now
             w_bytes=$w_bytes_now
