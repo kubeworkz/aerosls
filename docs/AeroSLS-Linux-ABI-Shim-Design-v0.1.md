@@ -1403,12 +1403,14 @@ this increment landed — the census has since settled it
 reply payload's copy-IN landed at increment 12 (step 3's section
 below), and `read` rides that same machinery as step 4's arm.
 
-### 10.13 What is planned — the plan's increment 8 (the reply payload and the file class), scoped
+### 10.13 What has landed — the plan's increment 8 (the reply payload and the file class) and the increments after it
 
-**Nothing in this section has landed.** It is written to increment 1's own
-discipline — the contracts before any mechanism (§10.5) — against the
-seams as they exist in the tree today, so the increment can be judged as
-a scope before a line of it exists. The two gaps §10.10 named — `read`'s
+**Every increment this section scoped has since landed**, and its run
+record is below. The scope text is kept as written, to increment 1's own
+discipline — the contracts before any mechanism (§10.5) — so each
+increment can still be judged against the contract it was planned under;
+where an increment diverged from that contract, its own record says so.
+The two gaps §10.10 named — `read`'s
 copy-IN and the fd class that stayed ENOSYS beside it — are one
 increment because they are one boundary: increment 5 taught the forward
 to carry bytes OUT of the child, and this increment makes the reply
@@ -2531,20 +2533,23 @@ paragraph that stood here about `poll`'s waiting half is retired:
 increment 24 landed the rewritten array, console readiness and the
 timed park, so a poll that blocks is answered by readiness or its own
 deadline, not refused.)
-`clock_gettime` — the time seam named above. File-backed `mmap`.
+`clock_gettime` — the time seam named above, since landed at increment 19
+(§10.14). File-backed `mmap`.
 Permissions reported but never enforced — mode comes from the VFS's
 own metadata, and the first refusal a real workload meets is where
 enforcement gets scoped, with its trigger. Symlinks — neither
 filesystem has them. `chmod`/`chown`/`utimens`/`flock`/`dup`/`pipe` —
 ENOSYS, and absent from the census, which is the census's own
 discipline for staying out. Sockets — `devfs`'s refusal unchanged.
-brk shrink — still §10.11's refusal. Threads, signal delivery and the
-checkpoint half of the gate keep their named destinations (Appendix
-B). §11's Q2, Q4 and Q5 are untouched here.
+brk shrink — still §10.11's refusal. Threads (TG-1 I1–I5, §10.31/§10.32),
+signal delivery (§10.16–§10.22) and the checkpoint half (§10.14) have since
+landed, each with its own Appendix B row; the remainders Appendix B still
+keeps visible are §10.31's six shared flags and `clone3`'s `set_tid`.
+§11's Q2, Q4 and Q5 are untouched here.
 
 ---
 
-### 10.14 What is planned — the E7 gate run, scoped
+### 10.14 What has landed — the E7 gate run (increments 19–22) and its four arms
 
 **This section began as a contract for increments 19–22 and is now a record of
 them.** All four have their run records below: 19 the work half, 20 the
@@ -2553,8 +2558,9 @@ capture, 21 the replay that resumes the tenant at its captured `rip`/`rsp`, and
 that turn its failure side from an assumption into an observation. The gate's
 two halves have each now been observed on the real machine (19 the work, 21 the
 work continuing through a cycle) and 22 makes that observation re-runnable from
-one command; what it is not is automated is the LIVE run: the boots are still
-manual invocations. The harness's source clauses and the committed recording's
+one command; and the LIVE run is automated as well — `--live`, `--teeth` and
+`--selfkill` are each their own step in `kernel-guards`
+(`.github/workflows/ci.yml`), each building its own image (§8). The harness's source clauses and the committed recording's
 replay now run on every guard sweep (§10.14's check-harness paragraph), while
 the `fs_base` break is armed only by the teeth profile, never by the default
 image. The contract it was scoped against is kept as written. It takes as
