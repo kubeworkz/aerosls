@@ -4366,9 +4366,11 @@ takes nothing**, one-word-only still counts as work, a thread that registered
 neither owes nothing, a NULL descriptor is not a fault, and the call leaves
 the tid/cr3/pid alone so a dying thread stays resolvable.
 
-Clause **Z7** pins the shape by site rather than by hope: exactly two glue
-calls in `process.c`, one per funnel, the descriptor one above
-`proc_clear_resume_state`, and none left in `linux_thread_exit`; tooth
+Clause **Z7** pins the shape by site rather than by hope: three glue calls
+in `process.c` — the descriptor funnel's, the fault path's own in
+`process_exit` (before the clear that would drop the words), and the group
+funnel's member loop — the first two above their `proc_clear_resume_state`
+calls, and none left in `linux_thread_exit`; tooth
 **t161** deletes the group-teardown call, which leaves the fault and
 `exit_group` paths silent again — precisely the defect this increment fixes.
 The `exit(60)` live arm from §10.23, `tests/linux_thread_probe_check.sh`,
