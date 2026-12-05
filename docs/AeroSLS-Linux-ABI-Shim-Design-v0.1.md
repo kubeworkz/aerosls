@@ -4982,6 +4982,18 @@ the mask and the refusal both hold, and the boot check requires the
 abandoned line to sit between `E7AB-LEAP` and `E7AB-OK`
 (`tests/linux_fault_abandon_check.sh`).
 
+**What that arm's account is.** It is a requirement the check grades, not a
+recording, and this section does not claim otherwise:
+`tests/linux_fault_abandon_check.sh` asserts `E7AB-LEAP`, the abandoned-frame
+prefix, `: mask window closed at 4000` (`:190`, `:194`) and the
+LEAP < abandoned < OK order (`:198`), and copies its boot log only on failure
+— `:141` when `E7AB-ARM` never appears, `:225` after a graded failure — to
+`/tmp/linux_fault_abandon_boot.log`. No committed file carries `E7AB-OK`,
+`E7AB-LEAP` or the abandoned-frame line, so the arm's live half has no
+transcript in `evidence/`. Settling it takes one committed boot copy with that
+order and the `0x4000` mask, beside the `E7FR-OK` and `E7FH-OK` lines the same
+check requires of the arms it shares a boot with.
+
 **Evidence.** `tests/linux_sig_mask_host_test.c` (44 checks now — five here):
 `rsp` exactly at the frame is the entry point, `rsp` below it is a live
 handler (the case every ordinary 14 of a handler takes, which must NOT close
