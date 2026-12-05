@@ -1415,13 +1415,18 @@ new sections); the stack-builder host test 40/40 under the
 link `kernel/elf64_load.c`/`kernel/entropy.c`/`kernel/sha256.c`,
 `simi_info` its `linux_abi.c` half — the loader delegation and the
 entropy gate must be linkable everywhere cap.c/loader.c is);
-`tools/syntax_check_all.sh` 129/129; the conventions guard green after
-fixing the index-level debt it surfaced (four scripts committed
-non-executable; the `.flat`, the candidate `.elf` and the raw
-`evidence/*.log` serial captures now carry the `binary` attribute they
-always needed); `env_recycle_boot_check.sh` green standalone; the
-sidecar archives re-packed (`make selfhost-bootimage`) after the
-`user/` changes invalidated their stamps. The e3 batch failures were
+`tools/syntax_check_all.sh` 129/129 — the script's own arithmetic over
+the Makefile's `X86_C_SRC` (`:46`), counted as it checks (`:55`) and
+printed as `$((count - fail))/$count` (`:77`), so the figure tracks the
+source list at run time rather than recording a result, and no
+committed output of that run exists — a committed transcript would
+settle it; the conventions guard green after fixing the index-level
+debt it surfaced (four scripts committed non-executable; the `.flat`,
+the candidate `.elf` and the raw `evidence/*.log` serial captures now
+carry the `binary` attribute they always needed);
+`env_recycle_boot_check.sh` green standalone; the sidecar archives
+re-packed (`make selfhost-bootimage`) after the `user/` changes
+invalidated their stamps. The e3 batch failures were
 NOT absorbed as flake: they reproduced the census's serial overflow
 (the measurement above), and scoping the census to the owning
 environment is what fixes them — the re-run with that scope in place
