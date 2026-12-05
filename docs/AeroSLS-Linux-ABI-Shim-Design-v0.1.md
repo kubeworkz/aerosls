@@ -5050,6 +5050,24 @@ progress signal that is really "the machine is still talking" cannot express
 the copy's own silence, and a whole-second clock cannot express a window that
 is shorter than its guest's print cadence.
 
+**All three arms, rerun on the harness that carries G11 (2026-12-05).** The
+tenant-only console mirror changed the sidecar's plain drain, so each arm was
+rerun rather than inferred from the earlier green runs. `--live` rebuilt the
+drill image (`E7G_BUILD=1`) and passed all 20 clauses — the 11 source clauses,
+including G11, then B1–B7 and D1–D2 — with exit 0 and no `FAIL`; its `facts`
+file and both boot transcripts match the previous run (`payloads=1`,
+`payload_skips=0`, `form=3 stop=spent` at `fs_base=0x807c208`, first resumed
+read `off=0x30000`, one `[backup] Done:`). `--teeth` built with `E7G_DRILL=1`
+and finished at 50 ok / 10 declared red / 0 FAIL, exit 0: the control replay
+green, and the four teeth reddening exactly their declared clauses
+(descriptor B2/B3/B4, no-fd B3/B4, no-heap B4/B5, fs_base B2/B4/B5), each with
+its own `T.` line naming the break. `--group` on the `E7_GROUP_CKPT=1` image
+passed all 21 clauses — the 11 source clauses and G2.1a–G2.8 — with 0 red and
+0 FAIL, exit 0. So the three arms stand at 20 / 50 ok with 10 declared reds /
+21 on one harness, and each count includes G11 rather than predating it. The
+artifacts are the harness's own directories (`/tmp/e7-live15`,
+`/tmp/e7-teeth14`, `/tmp/e7-group14`).
+
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
 sidecar's table holds 12 pairs per task, and a registration that finds no free
