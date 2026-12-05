@@ -5100,6 +5100,62 @@ fixed 2 s power-off after `G2-DONE` cut one recording mid-word
 (`…headroom=122304 deep`) with the teardown line never flushed, so G2.7
 reported `found 0` on a boot that had in fact torn down once.
 
+**A tenant's exit took the control plane with it.** A unified boot whose gate
+tenant exited stopped answering `/api/partitions` — `000` on every retry, at
+every vCPU count, with no `kplane` STRAND line to blame. The teardown's
+membership test was the fault: `linux_group_release_all()` asked
+`pd->group_index == gi` and nothing else, and a zeroed `ProcessDescriptor`
+carries `group_index 0`, which *is* group-table slot 0 — the first tenant's
+group. An instrumented gate-tenant exit (2026-12-05) printed the three active
+slots that second pass decided over: 15/PID 1 (the control plane), 0/PID 99
+(the boot parent) and 6/PID 105 (the tenant's own thread). It deactivated all
+three, so `control_plane_desc()` returned NULL and the unified boot's HTTP
+loop was never resumed: `cptick` printed before the teardown and never after
+it, with zero control-plane yields.
+
+The fix (commit `2882204`, `kernel/process.c` +37/−9, `kernel/boot_image.c`
++2) resolves membership once, through `linux_group_of()`, into a
+`members[PROC_MAX]` snapshot that the clear/robust, cap-release and release
+passes all consume — the same steady set even after `linux_group_destroy()`
+clears `g->used` and a later `linux_group_of()` pass would match nothing — and
+stamps `LINUX_GROUP_NONE` (`0xFFFFFFFF`) on the control plane
+(`proc_control_plane_init()`, `kernel/process.c`) and on the boot parent
+(`boot_plant_parent()`, `kernel/boot_image.c`), so neither can be mistaken for
+a member of whatever group owns slot 0. Measured after the fix, on the same
+`-smp 1` boot: **110 control-plane yields after the teardown**, and
+`/api/partitions`, `/api/partition/{id}/env` and the console route each answer
+**200 in 0.013 s with `dropped=0`** — the figures the fix's commit body
+records.
+
+**All four arms, rerun on the fixed tree (2026-12-04 23:13–23:44 −05:00).**
+Each arm rebuilt what it booted (the `E7G_BUILD` default; every log carries
+its own `xorriso … 593 files added` line), so no count here predates the fix.
+`--group` on the `E7_GROUP_CKPT=1` image passed all 21 clauses, 0 red, 0 FAIL,
+exit 0 (`/tmp/e7-group15`). `--live` passed all 20 clauses — G1–G11, B1–B7,
+D1–D2 — 0 red, 0 FAIL, exit 0 in 9m22s (`/tmp/e7w/arms/live`):
+`payloads=1 payload_skips=0`, `form=3 stop=spent` at `fs_base=0x807c208`, first
+resumed read `off=0x30000`, one `[backup] Done:`, no `[FAULT]`, frames freed,
+and the stack measured at 3,488 bytes deepest below the entry `%rsp` (87.6 %
+untouched). `--selfkill` passed all 16 clauses — G1–G11 and S1–S5 — 0 red,
+0 FAIL, exit 0 in 3m39s (`/tmp/e7w/arms/selfkill`): the kill asked for while
+the tenant was RUNNING was deferred, swept and scanned exactly once after the
+teardown line, at the same 2,648-byte depth the stop reported, and the tenant
+died mid-copy with no `Done:`.
+
+`--teeth` finished at **45 ok / 10 declared red / 0 FAIL, exit 0** in 17m10s
+(`/tmp/e7w/arms/teeth`), the control replay green and the four teeth reddening
+exactly their declared labels: `descriptor` B2/B3/B4, `no-fd` B3/B4, `no-heap`
+B4/B5, `fs_base` B2/B4/B5 — ten reds, each with its own `T.` line naming the
+break. That run's ok count is five below the 50 this section records for the
+earlier teeth arm, and the difference is clause count, not coverage: `--teeth`
+defaults `E7G_DRILL=0` (`tests/e7_gate_check.sh`, the knob's own comment),
+where the drill clauses are inapplicable and only D1 is recorded — visible
+here as `D1. the drill clauses are not applicable: the recording says drill=0`
+in all five blocks — while the earlier 50-ok run was built with `E7G_DRILL=1`
+and evaluated a D2 in each block. The source half is identical in both: all
+three of these logs carry their own 11 `G` clauses (`G1`–`G11`), so the fix
+removed no clause, and the ten declared reds are the same ten.
+
 ---
 
 ## 11. Open questions for review
