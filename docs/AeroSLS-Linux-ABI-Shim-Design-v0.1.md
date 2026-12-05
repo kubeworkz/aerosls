@@ -565,7 +565,15 @@ committed under `evidence/`.
 
 ### 10.4 The gate run — reported in two halves
 
-The gate is only "passed" when both halves are observed **in one run**, at which point the report says so in one line. Until v0.2 lands, the run reports the halves separately — work-only (green or red) and cycle (not attempted, with the reason) — so a partially-capable shim is never described as gated.
+The gate is only "passed" when both halves are observed **in one run**, at
+which point the report says so in one line — and that is the landed shape:
+`tests/e7_gate_check.sh --live` is one invocation over two boots, asserting
+across both transcripts (B1–B7, and D1–D2 when the drill is built in), and it
+prints `e7_gate_check: the gate run passes` only when every clause holds. The
+halves stay distinguishable in that list — the work half's stop line and the
+cycle half's restore are judged on their own lines — so a partial run is never
+described as gated. §10.14 records the run; `evidence/e7_gate_reboot.log` is
+the resumed tenant it judges.
 
 ### 10.5 What has landed — increment 1 (the contracts)
 
