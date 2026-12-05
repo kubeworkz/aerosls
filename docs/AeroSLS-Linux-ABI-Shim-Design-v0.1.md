@@ -5050,7 +5050,7 @@ progress signal that is really "the machine is still talking" cannot express
 the copy's own silence, and a whole-second clock cannot express a window that
 is shorter than its guest's print cadence.
 
-**All three arms, rerun on the harness that carries G11 (2026-12-05).** The
+**All four arms, rerun on the harness that carries G11 (2026-12-05).** The
 tenant-only console mirror changed the sidecar's plain drain, so each arm was
 rerun rather than inferred from the earlier green runs. `--live` rebuilt the
 drill image (`E7G_BUILD=1`) and passed all 20 clauses — the 11 source clauses,
@@ -5063,10 +5063,20 @@ green, and the four teeth reddening exactly their declared clauses
 (descriptor B2/B3/B4, no-fd B3/B4, no-heap B4/B5, fs_base B2/B4/B5), each with
 its own `T.` line naming the break. `--group` on the `E7_GROUP_CKPT=1` image
 passed all 21 clauses — the 11 source clauses and G2.1a–G2.8 — with 0 red and
-0 FAIL, exit 0. So the three arms stand at 20 / 50 ok with 10 declared reds /
-21 on one harness, and each count includes G11 rather than predating it. The
-artifacts are the harness's own directories (`/tmp/e7-live15`,
-`/tmp/e7-teeth14`, `/tmp/e7-group14`).
+0 FAIL, exit 0. `--selfkill` on the `E7_SELFKILL=1` image passed all 16
+clauses — the 11 source clauses and S1–S5 — with 0 red and 0 FAIL, exit 0: the
+kill was requested while the tenant was RUNNING and `process_kill()` deferred
+it (`group 105 kill deferred (member 105 running)`), the scheduler's deferred
+branch tore it down and scanned it exactly once at that teardown (a single
+`stack hwm (exit)` line, line 2403 after the deferred-teardown line at 2401),
+the deferred scan re-measured the same stack (deepest 2648 below the entry
+`%rsp`, the same 2648 the stop reported, 58264 of 65536 untouched), and the
+tenant was taken down mid-copy — no `[backup] Done:`, so the kill landed on the
+running workload rather than after it had finished. So the four arms stand at
+20 / 50 ok with 10 declared reds / 21 / 16 on one harness, and each count
+includes G11 rather than predating it. The artifacts are the harness's own
+directories (`/tmp/e7-live15`, `/tmp/e7-teeth14`, `/tmp/e7-group14`,
+`/tmp/e7-selfkill1`).
 
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
