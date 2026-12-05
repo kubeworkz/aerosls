@@ -4458,6 +4458,21 @@ Building the arms found two more real defects, both fixed here:
   scheduling reason instead of testing its claim. The leader now waits for
   both children's flags, settles for 200 ms and only then releases the fault,
   so the wake always has a parked waiter to find.
+
+Those three observations are the increment's account: each came from an
+intermediate boot of uncommitted work, and `evidence/` holds no log from
+any of them; `tests/linux_thread_death_check.sh` copies its boot log only
+on failure (line 226), to `${E7TD_LOG:-/tmp/linux_thread_death_boot.log}`,
+so a green run leaves nothing behind. What the tree does show is the
+corrected shape each account names: the glue in `process_exit()` above the
+clear (`kernel/process.c:1595`, the clear at 1601), the create loop that
+retries every fourth pass with its `-EAGAIN` rationale in the comment
+(`user/sidecar/src/entry.rs:1090`), and the 200 ms settle in the fixture
+(`user/sidecar/fixtures/e7_thread_fault_probe.S:138`). A committed pre-fix
+boot log — the #PF, the group teardown, no `clear-TID` line — is what
+would settle the first, and a boot-time `-EAGAIN` line plus an `n=0` clear
+the others; nothing in the tree records any of the three.
+
 Clause **Z8** pins the ordering (glue loop < forget < release pass), the wake
 count in the line, both fixtures, the module, both spawn sites and the live
 check; tooth **t162** re-inserts a `forget_group` call *before* the glue loop,
