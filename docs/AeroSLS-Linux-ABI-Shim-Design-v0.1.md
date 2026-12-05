@@ -5250,6 +5250,25 @@ includes G11 rather than predating it. The artifacts are the harness's own
 directories (`/tmp/e7-live15`, `/tmp/e7-teeth14`, `/tmp/e7-group14`,
 `/tmp/e7-selfkill1`).
 
+None of those measurements is committed evidence. The default-image and
+gate-tenant boots, the 2026-12-04 knob reruns and the 2026-12-05 four-arm
+rerun were recorded in the harness's own `/tmp` directories
+(`/tmp/e7-live15` and its siblings), which this tree does not carry, and
+no `[E7] clone:` line or `G11` clause count appears under `evidence/`.
+What `evidence/` does hold is earlier drill and stall boots
+(`e7_gate_drill_adaptive/boot2.log`, `e7_gate_stall_drill.log`) whose
+`outlived the fixed bound … running=1/2` lines are the D1 shape, not
+these runs. The tree still prints every line the counts read:
+`[E7] clone: TID … joins group …` (`kernel/process.c:1054`, the
+`DEGRADED` alternative at :1032) and `pair registered`
+(`user/sidecar/src/linux.rs:3288`). Settling them takes a committed
+serial log and the arm's `facts` file: the default image's 14 clone /
+10 group / 14 registration lines with zero `DEGRADED`; the gate-tenant
+boot's `peer 104`, `TID 106 joins group 105` and registration lines;
+each `E7G_WORKLOAD_S` run's bound note and `read off=` span; and the
+four arms' clause counts with G11. No committed transcript carries any
+of them.
+
 **Named limits.** A thread's pair lives in the group's table until the group
 is destroyed (an exited thread's slots are not reclaimed individually), the
 sidecar's table holds 12 pairs per task, and a registration that finds no free
