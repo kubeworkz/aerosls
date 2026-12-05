@@ -819,7 +819,8 @@ serial logs are committed as evidence (`evidence/e7_phase5_shipped.log`,
 Committed as `e7: increment 4 — the round trip is proven live on a real
 boot`, taking the number the plan had reserved for `fs_base` (§5.3); the
 number lives on the commit, the plan's sequence lives here — this
-addendum records the proof, and `fs_base` remains the next increment.
+addendum records the proof, and `fs_base` was the next increment — since
+landed as §10.9's, with `evidence/e7_fs_base_shipped.log` as its live proof.
 
 **What runs.** The probe: `user/sidecar/fixtures/e7_linux_probe.S`
 assembled to a 70-byte flat image (one `.text`, `_start` at file offset
@@ -1052,16 +1053,19 @@ an EBADF). `answer()`'s new `1 =>` arm resolves the descriptor through
 `fd_kind` (pure over the slice — guard M5's) and answers:
 console slot → `Answer::Write`, unknown descriptor → `EBADF` with
 `CAP_EBADF` pinned at −2 so §5.7 delivers 9. That EBADF is the *whole
-truth*, not a shortcut: `open` is still ENOSYS, so no slot beyond the
-born three can exist. `service()` grew the second half of the honesty:
-the recv buffer carries `72 + 1024`, and for exactly one number the
-attached length must equal `args[2]` **and** sit under the chunk's mirror
-`FD_PAYLOAD_CAP` (1024) — a violation is the malformed arm's num=0 reply
-the kernel's echo check refuses `-EPROTO`, so bytes the task did not
-write can never be performed. The perform half is `console.write` on the
-entry loop's own CharNode (`service(&RealKernel, &booted.console)`), and
-the loop's existing pump drains it to the kernel console channel — no
-second path to serial.
+truth* at this increment, not a shortcut: `open` was still ENOSYS, so no
+slot beyond the born three could exist. **Superseded since — see §10.13:**
+increments 17–18 (`4fbe386`, `baf0469`) landed the path class, and the
+sidecar's fd table grew `FdSlot`'s `File` kind holding the VFS fd `open`
+returns, so the born three are no longer the whole table. `service()` grew
+the second half of the honesty: the recv buffer carries `72 + 1024`, and
+for exactly one number the attached length must equal `args[2]` **and** sit
+under the chunk's mirror `FD_PAYLOAD_CAP` (1024) — a violation is the
+malformed arm's num=0 reply the kernel's echo check refuses `-EPROTO`, so
+bytes the task did not write can never be performed. The perform half is
+`console.write` on the entry loop's own CharNode
+(`service(&RealKernel, &booted.console)`), and the loop's existing pump
+drains it to the kernel console channel — no second path to serial.
 
 **The probe proves the whole seam on the real machine.**
 `fixtures/e7_linux_probe.S` (now 213 bytes) writes a fixed string to fd 1
@@ -1226,12 +1230,16 @@ unzeroed frames, a gutted unwind, an errno-shaped refusal, a deleted
 positive marker, a dropped slot-reuse clear).
 
 **What this increment is NOT.** `mmap`/`munmap` — §5.4's
-sub-allocation half — remain ENOSYS by name: they need the sidecar to
+sub-allocation half — were ENOSYS by name here: they need the sidecar to
 *choose* addresses (and `munmap` to free frames back through the
-partition), a second seam worth its own teeth. `mprotect` implements
-only the W|X refusal: a real permission change would rewrite PTEs the
-sidecar cannot see. `read`'s copy-IN is still the named next increment
-alongside them (§10.10's reasoning unchanged). brk shrink is refused —
+partition), a second seam worth its own teeth. **Superseded since — see
+§10.13:** the anonymous-map half landed at increment 16 and `munmap` at
+increment 25 (`evidence/e7_munmap_live.log`). `mprotect` implemented
+only the W|X refusal here: a real permission change would rewrite PTEs the
+sidecar cannot see — since landed as soft-protected pages (§10.15,
+`evidence/e7_firstuser_guard_live.log`). `read`'s copy-IN was the named
+next increment alongside them (§10.10's reasoning unchanged) — landed at
+increment 12 (§10.13's step 3). brk shrink is refused —
 the unchanged break, v1 grows only, and no page is ever unmapped by a
 grant. And §3.7's round trip remains unmeasured: serial lines still
 carry no timing.
@@ -1380,10 +1388,13 @@ among the 46.
 
 **What this increment is NOT.** The candidate is the probe's SOURCE
 linked as an `ET_EXEC` ELF — a controlled pair, not the designated
-first user: `aerobackup`'s musl binary has still never executed under
-the shim, and its census stays host-measured (`strace`,
-`tools/linux_syscall_census.txt`) while every surface beyond this
-sequence (`open`/`read`/`mmap`/…) remains ENOSYS by name. argv/envp
+first user: `aerobackup`'s musl binary had still never executed under
+the shim, and its census was still the host measurement (`strace`,
+`tools/linux_syscall_census.txt`). **Superseded since — see §5.4 and
+§10.14:** increment 16's run is the first in which the program's own
+`main` executes and increment 19's run is the work half, while
+`open`/`read` landed at increments 17–18 and `mmap`/`munmap` at 16 and 25,
+so the ENOSYS surfaces left are only the names those records still list. argv/envp
 cross on §5.2's environment-crossing record (`SIDECAR_TAG_ARGENV`) —
 landed after this increment: the record carries argv and envp, the
 create copies its strings into the stack image with child-vaddr
@@ -1724,14 +1735,16 @@ Ten attributed traps — `rt_sigaction` (13) newly among them — and
 handler line as before, a different instruction. And it is reachable
 ONLY because nothing dies earlier: on a real system `abort`'s first
 `raise(SIGABRT)` terminates the task, so the whole tail is dead code.
-Here `tkill`/`rt_sigaction`/`rt_sigprocmask` all answer ENOSYS,
-`raise` returns, and `abort` walks to its guard instruction. The
-remaining wall is therefore exactly the signal seam this section
-already named as the next increment, now with a falsifiable shape:
-with SIGABRT delivery in place the firstuser dies at its FIRST `tkill`
-with **no `[FAULT]` line at all**, and `exited (code=134)` stops being
-the fault path's fixed `process_exit(134)` (`kernel/stubs.c`) and
-starts being an attribution. (The log's second FAULT —
+Here `tkill`/`rt_sigaction`/`rt_sigprocmask` all answered ENOSYS,
+`raise` returned, and `abort` walked to its guard instruction. The
+remaining wall was therefore exactly the signal seam this section
+already named as the next increment, with a falsifiable shape — and the
+shape was met. **Superseded since — see §10.13's step 2 and Appendix B:**
+increment 10 answers all three, signal frames and delivery landed at
+increments 26–35 (§10.16–§10.22), and the firstuser dies at its FIRST
+`tkill` with **no `[FAULT]` line at all**, `exited (code=134)` being an
+attribution rather than the fault path's fixed `process_exit(134)`
+(`kernel/stubs.c`). (The log's second FAULT —
 `rip=0x400000015067`, PID 104 — is `[irqtest] p4`'s own storm kill,
 byte-for-byte present in `boot_cap.log` from before this increment:
 pre-existing, not this gate's.)
@@ -2060,18 +2073,22 @@ run. Every other guard in the set — `e3_multi_env_boot_check`,
 `script_conventions_check` — is green in that same run.
 
 **What this increment is NOT.** `read`'s ARM — the file class's
-copy-IN perform — is still step 4: the machinery it needs (the reply
-plan, the two-phase copy, the count-truth ret rule) is landed and
-host-tested here, but no fd number stages a payload yet, and the path
-class (`open`/`stat`/`unlink`/…) rides the OUT direction's plan as
-step 4's bridge. A user HANDLER is still refused ENOSYS by name —
+copy-IN perform — was still step 4 here: the machinery it needed (the
+reply plan, the two-phase copy, the count-truth ret rule) landed and was
+host-tested in this increment, but no fd number staged a payload yet, and
+the path class (`open`/`stat`/`unlink`/…) rode the OUT direction's plan as
+step 4's bridge. **Superseded since — see §10.13's step 4 and Appendix B:**
+increments 17–18 (`4fbe386`, `baf0469`) landed the path class and `read`'s
+arm. A user HANDLER was still refused ENOSYS by name here —
 this increment writes the old disposition BACK, it does not create
-signal frames (§10.13 step 2's rule stands). The waiting half of the input
-class now lands with increments 23–24: a read with no buffered input parks,
-and a timed poll parks against readiness with a real deadline (clause S).
+signal frames (§10.13 step 2's rule stands); the frames landed at
+increment 26 and delivery at 27–35 (§10.16–§10.22). The waiting half of the
+input class has since landed with increments 23–24: a read with no buffered
+input parks, and a timed poll parks against readiness with a real deadline
+(clause S).
 And the payload bound is exact — the deliver's clamp and service()'s
 `len != want` arm refuse every size a first trap did not allow;
-`FD_PAYLOAD_CAP`'s widening (read's count) is step 4's decision to
+`FD_PAYLOAD_CAP`'s widening (read's count) was step 4's decision to
 make with both recv buffers, never a quiet edit.
 
 **Step 4's first diagnosis question — ANSWERED, and the wall it named
@@ -2287,10 +2304,12 @@ the cluster SKIPs, every boot guard green inside it (personality at
 its 89 clauses, E3, stamps, conventions, frame budget, unified
 boot).
 
-**What this increment is NOT.** No signal frames: a user handler is
-still refused ENOSYS by name, and this increment changes no arm — it
-makes the registers SURVIVE, which is why the run can now reach its
-own handler code and be refused there honestly. The in-repo SLS asm
+**What this increment is NOT.** No signal frames at this increment: a
+user handler was still refused ENOSYS by name, and this increment changes
+no arm — it makes the registers SURVIVE, which is why the run could reach
+its own handler code and be refused there honestly. **Superseded since —
+see §10.16–§10.22:** the frame landed at increment 26, delivery at 27,
+and §10.19's live run is a handler executing in ring 3. The in-repo SLS asm
 clobber lists are untouched — they remain the correct declaration of
 the mid-syscall window. `rax`/`rcx`/`r11` are unchanged by design
 (the Linux rule itself). The `syscall_regs[8]` offsets stay frozen;
@@ -2364,19 +2383,25 @@ the mechanism — exactly where brk's was (§5.4):
   honest failure shape — the kernel does not keep a shadow of the
   mappings it destroyed.
 
-**What this increment is NOT.** `munmap` stays refused by name —
-frames still return through the partition at the task's teardown
+**What this increment is NOT.** `munmap` stayed refused by name here —
+frames returned through the partition at the task's teardown
 (the mechanism §10.11 already measured for brk) and unmapping
-through the channel is its own seam. File-backed and shared
-mappings are the file class's own half of the path plan.
-`mprotect`'s real permission changes stay ENOSYS by name — the PTE
+through the channel was its own seam. **Superseded since — see §10.13:**
+increment 25 answers `munmap` (11) through the same first-trap/verdict
+discipline, freeing every present USER leaf back to the partition
+(`evidence/e7_munmap_live.log`). File-backed and shared
+mappings are still the file class's own half of the path plan.
+`mprotect`'s real permission changes stayed ENOSYS by name here — the PTE
 rewrite is the sidecar-invisible half this increment deliberately
-does not widen. The cursor-vs-FIXED overlap resolves the way Linux
+did not widen; **Superseded since — see §10.15:** soft-protected pages
+landed with their own live check (`evidence/e7_firstuser_guard_live.log`).
+The cursor-vs-FIXED overlap resolves the way Linux
 itself resolves it — last map wins — and only when the span is
 nearly consumed; the exhaustion case is the budget refusal either
-way. Executable anonymous memory, `PROT_GROWSDOWN`-class bits, the
-time seam, the handler class, threads and the path plan are
-untouched.
+way. Executable anonymous memory and `PROT_GROWSDOWN`-class bits were
+untouched here, and the time seam, the handler class, threads and the
+path plan have since landed (§10.14 increment 19, §10.16–§10.22,
+§10.31/§10.32, increments 17–18).
 
 Clause set **V** with teeth **t108+** in
 `tests/linux_personality_check.sh`/`_smoke.sh`: the first-trap
@@ -3494,12 +3519,14 @@ console descriptor drains bytes that loop has already pushed from the
 kernel's console channel. An empty buffer is still `EAGAIN`; a closed
 channel is EOF; `read(fd, buf, 0)` succeeds without consuming anything. The
 arm is deliberately non-waiting — it never holds the sidecar's single
-service thread — so `poll` with a timeout, and a blocking read, still refuse
-by name at both ends. The kernel already stages fd reads and copies the
-reply payload under its first-trap clamp, so this is a sidecar-only
-increment. The new unit test drives buffered bytes, empty/EAGAIN, zero-length
-success and close/EOF. It has not yet been exercised by a live boot; the
-gate's console writers are unaffected.
+service thread — so `poll` with a timeout, and a blocking read, were refused
+by name at both ends. **Superseded since — see §10.13's poll coda:**
+increment 24 landed the timed park and the pending read, guard clause S.
+The kernel already stages fd reads and copies the reply payload under its
+first-trap clamp, so this is a sidecar-only increment. The new unit test
+drives buffered bytes, empty/EAGAIN, zero-length success and close/EOF. It
+has not yet been exercised by a live boot; the gate's console writers are
+unaffected.
 
 **Increment 25 — `munmap`, the memory class's last seam (2026-11-08).**
 `munmap` (11) now crosses the same channel brk and mmap use. The kernel's
