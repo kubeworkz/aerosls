@@ -3921,10 +3921,19 @@ it fails in the handler rather than here.
   cannot pick correctly.
 - **The layout is pinned by the compiler, twice**: a mirror of `sigcontext`,
   `ucontext` and `rt_sigframe` in the .c plus twelve `_Static_assert`s tying
-  each field to the published offset. That is not ceremony: the first build
-  failed on `offsetof(uc_sigmask) == 296`, which is what caught the author's
-  own 304-vs-296 confusion between the frame offset and the ucontext-relative
-  one.
+  each field to the published offset. That is not ceremony: the sigset has
+  two live numbers and the tree keeps them apart by name — the frame's is
+  `LINUX_SIGFRAME_SIGMASK 304u` (pretcode 0, ucontext 8, sigcontext 48, its
+  256 bytes, then the sigset), while the assert *inside* the ucontext reads
+  `offsetof(struct LinuxUContextMirror, uc_sigmask) == 296` in
+  `kernel/linux_abi.c` — 304 − 8, the ucontext's own offset. Tooth **t132**
+  is that distinction as a guard: it edits the frame literal 304 → 296 and
+  demands clause **P** redden (`tests/linux_personality_check_smoke.sh`).
+  What the tree does not carry is the build log behind the recollection that
+  increment 26's *first* build failed on this assert: the assert's text, both
+  numbers and the tooth are checkable, the order of events is not, and
+  establishing it would need that revision's compile output committed under
+  `evidence/`.
 - **Named limits, in the header where they cannot be missed**: no `fpstate`
   (pointer NULL, sigreturn does not touch the FPU — so a handler that clobbers
   xmm keeps the clobbering, and P1-D's async preemption needs the real one),
