@@ -4881,6 +4881,16 @@ task inside that call, so the boot shows
 **t169** (the probe is never tagged), **t170** (the sidecar stops recognising
 it), **t171** (the kernel commits without the sidecar's consent).
 
+**What that boot shows.** Those two lines are what the check grades, not a
+committed recording: `tests/linux_fault_reveal_check.sh:169` asserts the
+`forwarding the reveal, mask` line, `:146` waits for it beside
+`sig=15 default-action -> kill`, and the script copies its log only on failure
+— `:131` mid-run, `:208` after a graded failure — to
+`/tmp/linux_fault_reveal_boot.log`. No committed file carries `E7RV-ARM`,
+`E7RV-OK` or the reveal line, so the account above is the arm's expected
+output. Settling it takes one committed boot copy with the reveal line between
+`E7RV-ARM` and the kill, and no `E7RV-AFTER`.
+
 ### 10.30 Increment 35 — the frame a handler leaves instead of returning from
 
 **The hole.** §10.27–§10.29 close the mask window at `rt_sigreturn`:
