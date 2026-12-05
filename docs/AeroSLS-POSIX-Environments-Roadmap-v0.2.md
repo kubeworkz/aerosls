@@ -853,8 +853,9 @@ and that posture is indistinguishable from the captured idle park — so
 boot's pages, `user_rip` and `user_rsp` with captured state. After the resume
 there was no boot left to finish: `boot()` never reached its `[env-id]` line —
 `IDENTITY_MARKER` (`user/sidecar/src/boot.rs`) is written to the environment's
-own console only and never appears on serial — and the guard, draining that
-console over HTTP, timed out against a buffer nothing was running to write to.
+own console — a tenant's drain also mirrors it to serial, but the guard's
+evidence is that console drained over HTTP, and it timed out against a buffer
+nothing was running to write to.
 Main never tripped this because main has no pour: as the guard's own comment
 records, the re-pause froze the fresh sidecar mid-boot and the operator's next
 act was to resume the partition and let the boot finish — the sequence the pour
