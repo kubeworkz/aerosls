@@ -3230,16 +3230,27 @@ with a sidecar RUNNING, the wait never answered, and the pour still landed.
 Boot 2 of the run:
 
 ```
-[E7-GATE] stretch-start 0000AFC8 Miters      (45G iterations)
-[ENV_PAYLOAD] wait: outlived the fixed bound (partition=1 index=1): 3005 ticks
+[E7-GATE] stretch-start0000AFC8 Miters
+[ENV_PAYLOAD] wait: outlived the fixed bound (partition=1 index=1): 3003 ticks
               elapsed, quiet 0, announced=0, running=1/2 -- still being
               scheduled, so the window was extended, not expired
-[E7-GATE] stretch-done  0000AFC8 Miters
+[E7-GATE] stretch-done0000AFC8 Miters
 [ENV_PAYLOAD] restored partition=1 index=1 env=1 pages=1854 console=25 bytes
 ```
 
-At 3,005 ticks the old fixed bound would have answered, and the pour would
-have refused by name — the exact failure the hardening exists to prevent:
+**That block is quoted from the capture this paragraph names.** An earlier
+draft had it say `3005` ticks and added a `(45G iterations)` annotation; the
+committed log prints `3003` ticks
+(`evidence/e7_gate_stall_drill.log:7220`) and `stretch-start0000AFC8 Miters`
+with no annotation (`:6876`), and the block above now matches it. The other
+committed boot of this shape, the adaptive drill, fired at `3001`
+(`evidence/e7_gate_drill_adaptive/boot2.log:653`) — which is why the figure is
+read from the log rather than remembered. The burst end below (`~6,300 ticks`)
+remains this run's account: no committed line states a total tick count.
+
+At the 3,003 ticks the log records, the old fixed bound would have
+answered, and the pour would have refused by name — the exact failure the
+hardening exists to prevent:
 `aerosls.posix.1` was **RUNNING**, not parked (`running=1/2`), still booting,
 and `quiet 0` is the wait's progress ledger printing the truth — it had been
 switched in on the tick the old deadline would have fired. The wait ran on to
@@ -5521,7 +5532,7 @@ Everything this document asserts about the tree, with its source:
 | No Linux task in the checkpoint record or payload | the gate's cycle half restores the two sidecars and loses the first user; its descriptors and heap cannot come back | **LANDED** — increment 20 (§10.14): the record's third slot carries `entry`/stack/caps and the payload's `EnvPayloadTask` carries the 20-word context, `fs_base`, both cursors and every page's permission. Increment 21's live run replays it |
 | The Linux tenant resumes at its captured `rip`/`rsp` after a reboot | without it a restore either re-enters `_start` or holds the copy forever, and the cycle half never completes | **LANDED** — increment 21 (§10.14): one invocation, two boots, adopted at `rip=0x8057ab7 rsp=0x4000000a9778 stop=spent`, the copy finishing after the reboot with one `Copying`, one `Done (524288 bytes, 504 sparse holes, 4 kept)` and no `[FAULT]`; `evidence/e7_gate_reboot.log` |
 | `sys_sls_sidecar_pid` read a 0 partition as PARTITION_SYSTEM, so a tenant sidecar's name→pid resolve answered 0 for its own child and `exit_group`'s reap refused by name (measured on increment 21's resumed tenant) | a replay that leaks an address space could be counted as a clean cycle, and a tenant could also enumerate PARTITION_SYSTEM's names | **LANDED** — 0 now means the caller's own partition (the ABI's reading everywhere else), which is also tighter than the old scoping; `tests/cap_create_sidecar_host_test.c` pins both halves, and the resumed tenant's exit returns `172 frame(s) freed` (§10.14) |
-| The pre-pour wait bounded ELAPSED time, so a sidecar still serving the replay's own boot I/O when a fixed 30 s deadline expired was reported as a posture that never came — a healthy environment reading as one whose contents were refused (measured once in four boots: `payload_skips:1`, `drv.ramdisk.1` running) | a slow-but-working boot is indistinguishable from a wedged one, and the transcript blames the capture | **LANDED** — the bound is a stall window (3,000 ticks, restarted by any switch-in on the record's sidecar tasks or the `[env-id]` announcement) with an absolute ceiling (18,000), and `ProcessDescriptor.switches` is the progress signal; `tests/env_payload_host_test.c` pins all three outcomes, and `tests/e7_gate_check.sh --live` exercises the extension live as part of the gate — the wait outlived the fixed bound at 3,005 ticks with a sidecar RUNNING (`running=1/2`, `quiet 0`, `announced=0`), never answered, and the pour still landed (`payloads:1, payload_skips:0`) (§10.14) |
+| The pre-pour wait bounded ELAPSED time, so a sidecar still serving the replay's own boot I/O when a fixed 30 s deadline expired was reported as a posture that never came — a healthy environment reading as one whose contents were refused (measured once in four boots: `payload_skips:1`, `drv.ramdisk.1` running) | a slow-but-working boot is indistinguishable from a wedged one, and the transcript blames the capture | **LANDED** — the bound is a stall window (3,000 ticks, restarted by any switch-in on the record's sidecar tasks or the `[env-id]` announcement) with an absolute ceiling (18,000), and `ProcessDescriptor.switches` is the progress signal; `tests/env_payload_host_test.c` pins all three outcomes, and `tests/e7_gate_check.sh --live` exercises the extension live as part of the gate — the wait outlived the fixed bound at 3,003 ticks (`evidence/e7_gate_stall_drill.log:7220`) with a sidecar RUNNING (`running=1/2`, `quiet 0`, `announced=0`), never answered, and the pour still landed (`payloads:1, payload_skips:0`) (§10.14) |
 | No gate harness or teeth: the E7 clauses were asserted positively and their failure side was unproven | a harness that has never seen a broken environment redden cannot say its green run means anything | **LANDED** — increment 22 (§10.14) and the clause/deferred work after it: `tests/e7_gate_check.sh` (source clauses, `--live`, `--teeth`, `--selfkill`, `--replay`), a build-gated tooth profile (`E7_TOOTH`, selected per restore and refused by name elsewhere), and four live breaks whose reds are asserted by name — `descriptor` (B2/B3/B4), `no-fd` (B3/B4), `no-heap` (B4/B5), `fs_base` (B2/B4/B5) — with the control green. B7 re-derives the stack high-water from both boots, requires the exit scan on either teardown path and counts it; `--selfkill` observes the deferred teardown live, and `fs_base` arms the fifth B10 tooth. Evidence: `evidence/e7_gate_teeth.log`, `evidence/e7_gate_teeth_b7.log`, `evidence/e7_gate_teeth_exitpass.log`, `evidence/e7_gate_teeth_fsbase.log`, `evidence/e7_gate_selfkill.log`. No remainder: all five teeth are accounted for (four arms plus `descriptor`'s restart) |
 | B2 certified adoption by `form` and `stop` but never compared the TLS base the pour installed with the one the capture carried | a restore could install any `fs_base` and the gate would stay green; the one field of the resumed context the clause exists to check was unmeasured | **LANDED** — the capture line carries `fs_base=0x…`, B2 compares it with the adopted line's, and the `fs_base` arm (gate-only `E7_TOOTH=1`, selected per restore) re-stamps the record's base one page into a page the record says is writable; one invocation, ten reds across four teeth and the control green (§10.14, `evidence/e7_gate_teeth_fsbase.log`) |
 | The gate's stack measurement was a quoted number with no clause | a drift in the poison, the budget or the workload's depth would stay invisible in a green run | **LANDED** — B7 in `tests/e7_gate_check.sh`: the stop and exit lines are re-derived (budget, poisoned span, headroom + deepest, the lowest address against a page-aligned base, a 32 KiB floor), the exit scan is required on either teardown path and counted so a doubled report reddens; two teeth runs with the fault path included, plus the duplicated-exit replay that reddens by name (`evidence/e7_gate_teeth_b7.log`, `evidence/e7_gate_teeth_exitpass.log`) |
