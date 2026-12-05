@@ -5325,6 +5325,22 @@ a member of whatever group owns slot 0. Measured after the fix, on the same
 **200 in 0.013 s with `dropped=0`** — the figures the fix's commit body
 records.
 
+**What that measurement rests on.** The cause and the fix above are tree
+facts: `linux_group_release_all()` resolves membership once through
+`linux_group_of()` into `members[PROC_MAX]` (`kernel/process.c:1469`), and both
+non-tenant planters stamp `LINUX_GROUP_NONE` -- the control plane at
+`kernel/process.c:2101`, the boot parent at `kernel/boot_image.c:485`. The
+*measurement* is not. The instrumented teardown's three active-slot lines
+(15/PID 1, 0/PID 99, 6/PID 105), the `cptick` that never printed again and the
+zero control-plane yields, the 110 yields after the fix, and the three routes'
+`200` in 0.013 s with `dropped=0` are recorded only in commit `2882204`'s body
+and in that session's own run directory, which this tree does not carry: no log
+under `evidence/` contains `cptick`, a control-plane yield count or a route
+timing. Settling it takes a committed transcript of one `-smp 1` unified boot
+that exits a gate tenant -- the instrumented active slots at the teardown,
+`cptick` on both sides of it, and each route's status with its `dropped=`
+field. Nothing under `evidence/` holds one.
+
 **All four arms, rerun on the fixed tree (2026-12-04 23:13–23:44 −05:00).**
 Each arm rebuilt what it booted (the `E7G_BUILD` default; every log carries
 its own `xorriso … 593 files added` line), so no count here predates the fix.
