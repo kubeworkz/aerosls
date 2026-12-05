@@ -4371,8 +4371,20 @@ calls in `process.c`, one per funnel, the descriptor one above
 `proc_clear_resume_state`, and none left in `linux_thread_exit`; tooth
 **t161** deletes the group-teardown call, which leaves the fault and
 `exit_group` paths silent again — precisely the defect this increment fixes.
-The `exit(60)` live arm from §10.23 still passes unchanged, now exercising the
-descriptor funnel rather than a call beside it.
+The `exit(60)` live arm from §10.23, `tests/linux_thread_probe_check.sh`,
+keeps its I5 half: the parent writes `E7TG-CTID-OK` / `E7TG-ROBUST-OK` only
+after reading back the cleared word and the `FUTEX_OWNER_DIED` mark, and the
+check also reads the kernel's own `[E7] clear-TID: TID <tid> word 0x…`
+line and its one-entry robust walk. `a110bec` did edit this file, but only
+to add the P1-A forward marker (+16 lines, no I5 assertion touched). A boot
+cannot say which call site the glue reached, though:
+`linux_thread_exit_glue()` prints the clear line itself
+(`kernel/process.c:1359`), so every caller writes the same line, and only
+Z7's source pins tell the funnels apart. The pass is unrecorded —
+`evidence/` holds no serial log from this arm, and the check keeps its log
+only when a check fails (`tests/linux_thread_probe_check.sh:219`). A
+committed transcript of a green run (both markers, the clear line, the
+robust walk) is what would evidence it; nothing in the tree does.
 
 ### 10.25 What has landed — increment 30c (the joiner those paths wake)
 
