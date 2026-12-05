@@ -4362,9 +4362,11 @@ stayed parked because the teardown found nothing to clear.
 no-ops by construction (a private futex is keyed by group and no member
 survives), so the state change is what the path owes.
 
-The two sites overlap — the last thread of a group runs the descriptor funnel
-and then the group funnel — so the promise is made idempotent structurally:
-`linux_thread_take_exit_words()` hands the two words out once and clears them,
+The sites overlap — a faulted thread runs `process_exit`'s own call and then
+the group teardown in the same function, and the last thread of a group runs
+the descriptor funnel and then the group funnel — so the promise is made
+idempotent structurally: `linux_thread_take_exit_words()` hands the two words
+out once and clears them,
 and the glue returns early when it is owed nothing. `tests/linux_clone_host_test.c`
 drives that directly (51 checks): both words taken once, the **second call
 takes nothing**, one-word-only still counts as work, a thread that registered
