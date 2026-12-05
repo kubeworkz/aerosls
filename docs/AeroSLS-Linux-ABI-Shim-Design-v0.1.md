@@ -4786,6 +4786,15 @@ is handed the narrower one, and the boot's own account of the same answer is
 base), **t168** (the gate stops asking whether the frame came from the trap,
 so the sidecar's own delivery is answered by the kernel).
 
+**What that boot line is.** It is the line the check grades, not a committed
+recording: `tests/linux_fault_return_check.sh:169` asserts
+`[E7] rt_sigprocmask in a fault handler: oldset 400 -> 400`, and the script
+copies its log only on failure — `:132` mid-run, `:215` after a graded
+failure — to `/tmp/linux_fault_return_boot.log`. No committed file contains
+that line, so it and the block §10.27 prints come from the same unrecorded
+boot; one committed copy carrying both `E7FR-OK` and this line is what would
+settle them.
+
 ---
 
 ## 10.29 E7 increment 34 — the reveal an unmask owes
