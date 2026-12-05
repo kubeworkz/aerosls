@@ -1,9 +1,9 @@
 # AeroSLS Static-Binary Linux ABI Shim — Design v0.1 (Phase E7)
 
-**Status:** Design and implementation record; the gate's two halves are observed live and manually, not yet a one-command automated gate.
+**Status:** Design and implementation record; the gate's two halves are observed together in one automated run — `tests/e7_gate_check.sh --live`, its own `kernel-guards` step in `.github/workflows/ci.yml` — with the remainders it still keeps named in §10.31 and Appendix B.
 **Scope:** The design pass Phase E7 is gated on (`AeroSLS-POSIX-Environments-Roadmap-v0.1.md` §10, §13), plus the two items that document parks here — its Q5 (§14) and dynamic linking (§12, "Belongs to E7's design pass").
 **Resolves:** (1) **syscall routing** — kernel-side Linux-personality dispatch, or forwarding to the owning POSIX sidecar core; (2) **architecture** — x86-64 or ARM64 first; (3) dynamic linking; (4) the shape of the inherited gate.
-**Does not do:** claim the gate is automated. The design pass is implemented in place; §10 records each increment and its evidence, and Appendix B keeps the remaining gaps named.
+**Does not do:** blur the gate's two halves in its report. The design pass is implemented in place; §10 records each increment and its evidence, and Appendix B keeps the remaining gaps named.
 
 ---
 
@@ -489,7 +489,7 @@ The inherited gate is "a static binary doing the first user's actual work, runni
 - **The environment checkpoint/restore mechanism** (§8) — v0.2 item 1's, and landed as P1a: the capture, the versioned record and the payload are not E7's to build. E7's share of it — the Linux task's entry in that record, its per-page permissions and its resumed `rip`/`rsp` — is in scope and landed (§10.14, increments 20–21).
 - **A translator** (§4.5) — QEMU-SLS's, and the line that keeps the two from competing.
 - **Nested environments** — already closed in the POSIX roadmap §12 for the same reason LPAR §9 closed nested partitions.
-- **Signal delivery to Linux tasks** (§5.6) — dispositions accepted and recorded, and as of increment 26 the frame exists (§10.16); the delivery hook, the `rt_sigreturn` row and `-EINTR` wakes are increment 27's. E5's `env destroy` remains the lifecycle.
+- **Signal delivery to Linux tasks** (§5.6) — scoped out, then landed: dispositions accepted and recorded, the frame at increment 26 (§10.16), the delivery's mechanism at 27 (§10.17) and its wiring at 28 (§10.18), with §10.19 a handler running in ring 3 and §10.20 its return trip, fault delivery and the unmask following at §10.26–§10.30. E5's `env destroy` remains the lifecycle.
 - **Networking syscalls** (`socket`, `connect`, …) — v0.2 item 2's, and H2 §2 item #2 does not require them for the first user.
 
 ---
@@ -1096,20 +1096,23 @@ oversized chunk, detached copy, dropped clamp, a send that hard-codes 72,
 the USER check deleted, drifted E_BADF, dead-coded payload check), plus
 the updated I1/K teeth for the widened forward and the handed console.
 
-**What this increment is NOT.** `read` — the copy-IN — has deliberately
+**What this increment is NOT.** `read` — the copy-IN — had deliberately
 not landed: its bytes travel the other way, which means payload on the
 REPLY, and the reply is exactly 72 bytes as a pinned security property
 (`apply_reply`'s size check, host-tested and smoke-toothed as the
 property "a payload that is not exactly 72 bytes is not a reply").
-Loosening that for one syscall is a §10.7-class decision, so read gets
-its own increment with its own teeth, alongside the console-input
-buffering that decides what a blocking stdin even means. `open`,
-`close`, `lseek` and the rest of the fd class remain ENOSYS — the file
-half is Phase 2 §3-§4's VFS work, and until `open` lands the fd table
-cannot contain anything but its born stdio, which is what makes the
-EBADF arm above complete rather than provisional. No mem class (§5.4,
-now superseded by §10.11), no `clock_gettime` child-buffer write, and
-§3.7's round-trip measurement remains unmeasured.
+Loosening that for one syscall is a §10.7-class decision, so read got
+its own increment with its own teeth, alongside the console-input buffering
+that decides what a blocking stdin even means — landed at increment 12
+(§10.13's step 3). `open`, `close`, `lseek` and the rest of the fd class
+were ENOSYS here — the file half is Phase 2 §3-§4's VFS work, and until
+`open` landed the fd table could contain nothing but its born stdio, which
+was what made the EBADF arm above complete rather than provisional.
+**Superseded since — see §10.13:** the file class landed at increments
+17–18 (`4fbe386`, `baf0469`), so the table carries `File` slots. No mem class
+(§5.4, now superseded by §10.11) and no `clock_gettime` child-buffer write
+then — the time seam landed at increment 19 (§10.14). §3.7's round-trip
+measurement remains unmeasured.
 
 ### 10.11 What has landed — the plan's increment 6 (the mem class: brk's budget span + the W|X refusal)
 
