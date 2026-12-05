@@ -4345,12 +4345,17 @@ its TID word, so a joiner parked on it would wait forever, and the robust list
 it still held stayed owned by a dead thread. Linux clears in `do_exit`, on
 every path.
 
-The hook moved to the two funnels every Linux death actually passes through:
+The hook moved to the three sites every Linux death actually passes through:
 
 - **`linux_descriptor_release()`** — the descriptor-level death: `exit(60)` and
 the deferred-kill sweep. The call is placed *before*
 `proc_clear_resume_state()`, which is what zeroes the very words being
 honoured; `linux_thread_exit()` keeps no call of its own.
+- **`process_exit()`** — the fault path's own call: the glue runs here before
+`proc_clear_resume_state()`, which would otherwise zero the words it honours,
+so a #PF death does not reach the group teardown with nothing left to take.
+The comment at the call records the measured bug: a #PF'd thread's joiner
+stayed parked because the teardown found nothing to clear.
 - **`linux_group_release_all()`** — the group-fatal teardown behind
 `exit_group`, a kill, and a sibling's fault: every member runs the glue while
 `g->cr3` is still alive, before `linux_group_destroy()`. The wakes there are
