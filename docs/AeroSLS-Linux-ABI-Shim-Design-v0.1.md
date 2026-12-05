@@ -4369,6 +4369,13 @@ The join accepts a wake (rax 0) or an already-cleared word (`-EAGAIN`) because
 a preemptible probe can lose the wake to the timer between releasing the child
 and parking; the state it verifies is the same either way.
 
+The pass is unrecorded: no serial under `evidence/` carries `E7TG-CTID-OK`,
+`E7TG-ROBUST-OK`, a `[E7] clear-TID:` line or a robust walk, and
+`tests/linux_thread_probe_check.sh` keeps its log only on failure (`:219`).
+A committed transcript of a green run — both markers beside the kernel's
+clear line and its one-entry walk — is what would evidence the arm; the
+tree holds none.
+
 ### 10.24 What has landed — increment 30b (the clear on every death)
 
 30's glue ran from `linux_thread_exit()` alone, which is `exit(60)`'s path. A
@@ -5295,6 +5302,18 @@ copy stopped at `read off=0x30400`, and B4/B6/B7 reddened (16 ok / 3 FAIL, exit
 progress signal that is really "the machine is still talking" cannot express
 the copy's own silence, and a whole-second clock cannot express a window that
 is shorter than its guest's print cadence.
+
+**Neither gate arm above is committed evidence.** Both ran in the harness's
+own `/tmp` directories, and nothing under `evidence/` carries either: no
+committed log holds `group barrier`, `HELD sibling`, `G2-SHARED`, `G2-COPY` or
+`G2-DONE`, and none holds these runs' `outlived the fixed bound` line — the
+drill boots that are committed (`evidence/e7_gate_drill_adaptive/boot2.log`,
+`evidence/e7_gate_stall_drill.log`) show the D1 shape, not this arm's run. The
+clause totals are the harness's account; the rerun below counts one more
+clause per arm (G11). Settling them takes a committed serial per arm plus its
+`facts` file: the group arm's two boot transcripts with the `group barrier`
+line naming two threads and one `pair registered` per `HELD sibling`, and the
+drill arm's B1–B7/D1–D2 verdicts with its bound note.
 
 **All four arms, rerun on the harness that carries G11 (2026-12-05).** The
 tenant-only console mirror changed the sidecar's plain drain, so each arm was
