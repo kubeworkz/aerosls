@@ -1455,6 +1455,26 @@ static void linux_group_release_all(struct LinuxThreadGroup* g) {
     uint32_t gi;
     if (!g || !g->used || g->exiting) return;
     gi = (uint32_t)(g - linux_group_table);
+    /* Membership is resolved ONCE, through linux_group_of(), into a slot
+     * snapshot, and the three passes below consume that snapshot. The raw
+     * `group_index == gi` test is a different question: a zeroed descriptor
+     * (the control plane, the boot parent) carries group_index 0, which
+     * aliases group-table slot 0 — the first tenant's group. Measured
+     * 2026-12-05 on the gate tenant's exit: the second pass deactivated the
+     * control plane (slot 15, PID 1) and the boot parent (slot 0, PID 99)
+     * along with the tenant's own thread, after which control_plane_desc()
+     * returned NULL and the unified boot's HTTP loop was never resumed. The
+     * snapshot also outlives linux_group_destroy() below, which clears
+     * g->used and would make a later linux_group_of() pass match nothing. */
+    int members[PROC_MAX];
+    int n_members = 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        struct ProcessDescriptor* pd = &proc_table[i];
+        if (!pd->active) continue;
+        if (pd->group_index != gi) continue;
+        if (linux_group_of(pd) != g) continue;
+        members[n_members++] = i;
+    }
     /* E7 TG-1 I5b: every member's clear and robust walk runs FIRST, while the
      * group's root is alive and its futex waiters are still registered — so a
      * sibling parked on a dying thread's TID word is really woken, the order
@@ -1464,10 +1484,9 @@ static void linux_group_release_all(struct LinuxThreadGroup* g) {
      * is scheduled between this loop and the release pass below — the whole
      * teardown runs inside the fault/kill/exit dispatch with IF=0 — so a
      * woken member cannot execute before it is released. */
-    for (int i = 0; i < PROC_MAX; i++) {
-        struct ProcessDescriptor* pd = &proc_table[i];
+    for (int k = 0; k < n_members; k++) {
+        struct ProcessDescriptor* pd = &proc_table[members[k]];
         if (!pd->active) continue;
-        if (pd->group_index != gi) continue;
         linux_thread_exit_glue(pd);
     }
     /* E7 TG-1 I3: no waiter of this group survives its teardown. AFTER the
@@ -1480,10 +1499,9 @@ static void linux_group_release_all(struct LinuxThreadGroup* g) {
      * the descriptors ACTIVE and their identity intact — the group's cap
      * teardown resolves cap_proc_cr3(cap_owner_pid), so the owner must be
      * active until after the destroy. */
-    for (int i = 0; i < PROC_MAX; i++) {
-        struct ProcessDescriptor* pd = &proc_table[i];
+    for (int k = 0; k < n_members; k++) {
+        struct ProcessDescriptor* pd = &proc_table[members[k]];
         if (!pd->active) continue;
-        if (pd->group_index != gi) continue;
         /* The words were spent in the glue loop above; a member released
          * through linux_descriptor_release() spent them even earlier, which
          * is the no-op the consumption rule buys. */
@@ -1498,9 +1516,9 @@ static void linux_group_release_all(struct LinuxThreadGroup* g) {
     linux_group_destroy(g);
     /* Second pass: the shared resources are gone; release every descriptor
      * that belonged to the group (including the reserved leader). */
-    for (int i = 0; i < PROC_MAX; i++) {
-        struct ProcessDescriptor* pd = &proc_table[i];
-        if (!pd->active || pd->group_index != gi) continue;
+    for (int k = 0; k < n_members; k++) {
+        struct ProcessDescriptor* pd = &proc_table[members[k]];
+        if (!pd->active) continue;
         linux_group_clear_identity(pd);
         pd->active = 0;
         if (pd->pid != 0 && proc_count) proc_count--;
@@ -2080,6 +2098,7 @@ int proc_control_plane_init(void) {
         return 0;
     }
     memset(cp, 0, sizeof(*cp));
+    cp->group_index    = LINUX_GROUP_NONE;  /* never a thread-group member */
     cp->pid            = 1;
     cp->name[0] = 'k'; cp->name[1] = 'p'; cp->name[2] = 'l';
     cp->name[3] = 'a'; cp->name[4] = 'n'; cp->name[5] = 'e'; cp->name[6] = '\0';
