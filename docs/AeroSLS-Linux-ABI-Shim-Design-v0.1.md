@@ -5233,7 +5233,7 @@ Everything this document asserts about the tree, with its source:
 
 ## Appendix B — Named gaps, each with its destination
 
-**Register checked 2026-11-08, after the munmap increment.** A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are ARM64 userspace and the two named thread-group remainders; console reads and poll's waiting half land at increments 23–24, and the memory class's last seam (`munmap`) at increment 25.
+**Register checked 2026-11-08, after the munmap increment.** A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are ARM64 userspace and the two named thread-group remainders; console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, and the memory class's last seam (`munmap`) at increment 25 (guard clause X) — each named by its own row below.
 
 | Gap | Consequence if unaddressed | Destination |
 |---|---|---|
