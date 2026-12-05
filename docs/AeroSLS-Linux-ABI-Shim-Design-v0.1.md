@@ -4639,6 +4639,20 @@ ones do — rebuild the faulted mapping, or, as the live arm does, rewrite the
 interrupted register in its own `ucontext` — and the kernel resumes at the
 instruction that faulted with that fix in place. That is the first time in
 this shim that a faulting instruction makes progress after a handler ran.
+The tree has one path that can return a trap frame —
+`linux_sig_fault_return_ok()` (`kernel/linux_abi.c:1654`), called from the
+15 arm at `kernel/chan.c:1089`, applying the frame at
+`kernel/process.c:3478` — and only the fault-return fixture writes
+`E7FR-OK` from the resumed program rather than its handler
+(`user/sidecar/fixtures/e7_fault_return_probe.S:236`). "First" is a
+claim about every earlier revision, though, and this repository's E7 work
+lands as one squashed commit (`cf73abd`), so no revision records the state
+before it. The block below is the arm's expected output, not a committed
+transcript: `evidence/` has no fault-return log, and the check keeps its
+boot log only on failure (`tests/linux_fault_return_check.sh:215`,
+`/tmp/linux_fault_return_boot.log`). A committed pre-fix boot (the 15
+answered `-EINVAL`, the faulting instruction not re-executed) plus a
+green `E7FR-OK` boot is what would settle it; nothing in the tree does.
 
 Evidence, one boot (`tests/linux_fault_return_check.sh`):
 
