@@ -5354,6 +5354,18 @@ and evaluated a D2 in each block. The source half is identical in both: all
 three of these logs carry their own 11 `G` clauses (`G1`–`G11`), so the fix
 removed no clause, and the ten declared reds are the same ten.
 
+Those four counts and durations are the increment's account, not committed
+evidence: the runs' own directories (`/tmp/e7w/arms/{live,selfkill,teeth}`,
+`/tmp/e7-group15`) are not in the tree, and no log under `evidence/` carries
+a `G11` clause, these totals (21 / 20 / 16 / 45 ok with 10 red) or their
+runtimes. Two of the numbers are independently recorded: the earlier
+drill's committed boots give the same stack figures — `deepest=2648` at the
+stop in `evidence/e7_gate_drill_adaptive/boot1.log:8438`, `deepest=3488`
+and `headroom=57424` at the exit in `boot2.log:3252`, and 87.6 % in that
+run's `harness.log` — but that is the pre-G11 drill, not this rerun.
+Settling the rest takes a committed copy of each arm's log and its `facts`
+file; nothing in `evidence/` holds them.
+
 ---
 
 ## 11. Open questions for review
