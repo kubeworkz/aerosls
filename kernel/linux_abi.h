@@ -1355,10 +1355,14 @@ struct LinuxFaultAct {
  * a signal with no trap behind it must not be deliverable from one. */
 int linux_fault_act_index(uint32_t signo);
 
-/* Record one act from the 32 bytes the guest installed (kernel-ABI order:
- * handler, flags, restorer, mask). Returns 1 when `signo` is a fault class
- * and the slot was written, 0 otherwise — a number outside the table is not
- * an error, it is simply not this path's business. */
+/* Record one act from the 32 bytes the guest installed (this tree's wire
+ * order: handler, flags, mask, restorer — `sig_get64(act + 16)` is the mask
+ * and `act + 24` the restorer, the same order the sidecar records and the
+ * probes build; the x86-64 uapi's `{handler, flags, restorer, mask}` is NOT
+ * what this reads — §10.26 of the shim design names that divergence and its
+ * missing test). Returns 1 when `signo` is a fault class and the slot was
+ * written, 0 otherwise — a number outside the table is not an error, it is
+ * simply not this path's business. */
 int linux_fault_act_record(struct LinuxFaultAct *slots, uint32_t signo,
                            const uint8_t act[LINUX_SIGACT_BYTES]);
 
