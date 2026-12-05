@@ -4541,6 +4541,17 @@ against `r13`, a register the frame restored, so a frame recording the
 handler's own context or an address invented from `rip` writes `E7FH-BAD`
 instead. `mask 400` is bit 10: `SIGSEGV` blocked inside its own handler.
 
+**What that block is.** The lines and the check that grades them are in the
+tree; the recording is not. `tests/linux_fault_sig_check.sh` boots the ISO,
+asserts the delivered-frame line, `E7FH-OK` and the handlerless attributed
+kill, and copies its boot log only on failure — `:112` when the two arms never
+reached their set-up markers, `:180` after a graded failure — to
+`/tmp/linux_fault_sig_boot.log`. `evidence/` holds no fault-signal log, and no
+committed file contains `E7FH-OK`, so the block above is the arm's expected
+output rather than a committed transcript. Settling it takes one committed
+boot copy carrying both of that run's answers: the delivered frame with
+`E7FH-OK`, and the same boot's handlerless `[FAULT] ... killing process` line.
+
 **Evidence.** `tests/linux_fault_sig_host_test.c` (45 checks, links the real
 `linux_abi.c`): the four-signal table, the recording, every "no frame" answer
 (with the frame buffer proven untouched), the handler entry (rip, rsp % 16 == 8,
