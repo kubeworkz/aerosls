@@ -1603,6 +1603,20 @@ it is small by construction:
   point to call — named, and unreachable from the census's single
   `fsync` row, which lands on `/tmp`.
 
+**These runs are not committed.** Every E3 boot this section quotes from step
+0 on — step 0's two, step 1's, step 2's three halves, step 3's and step 4's —
+was run through `e3_multi_env_boot_check.sh`, and none has a serial under
+`evidence/`. The one committed artifact from that harness is an earlier
+increment's run: `evidence/e7_e3_multi_env.log` holds four
+`[E7] probe: spawned` lines and three `num=000000DA ok` round trips with their
+`ENOSYS` refusals, and no `e7.linux.user.0` (or `e7.linux.cand.0`) line at all
+— it shows the flat probe, not a firstuser. Settling this section takes one
+committed serial per step, carrying what its block prints: the loader fix
+reaching `main` (step 1); `pxor` and `abort`'s tail (step 2's SSE half); the
+first `tkill` attributed with no `[FAULT]` and the two identical firstuser runs
+(step 2's signal half and its poll coda); the `oldact`/`oldset` payload
+crossing back (step 3); and step 4's run.
+
 **Step 0 — executed, and the diagnosis names the loader, not `mmap`.**
 The instrument (step 0.5) landed: `service`'s line now carries the
 child's own name — `[E7] linux: num=0000009E child=e7.linux.user.0
