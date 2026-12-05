@@ -262,6 +262,16 @@ static struct RvTask* g_rv_current;
 static uint8_t g_rv_preempt_from[RV_PREEMPT_LOG_MAX];
 static uint8_t g_rv_preempt_to[RV_PREEMPT_LOG_MAX];
 static uint64_t g_rv_preempt_n;
+/* Demo-run count of ARMED slice starts: a slice whose first FP access
+ * begins with sstatus.FS=Off, so that fadd traps exactly once and
+ * lazy-saves its owner row. It is NOT one per rotation (a MID-WORK entry
+ * deliberately keeps FS dirty: its slice-start fadd may be
+ * mid-re-execution), not one per owner switch (a switch into a task still
+ * in its spin arms nothing to save) and not one per FS disarm (a re-disarm
+ * before the slice starts overcounts), so the demo's tooth is this count —
+ * the number of saves the run actually owed — rather than
+ * RV_TASK_COUNT*RV_TASK_SLICES. */
+static uint64_t g_rv_demo_armed_fadds;
 /* Every rotation, uncapped (the log above saturates at
  * RV_PREEMPT_LOG_MAX; a host-stretched demo rotates past it). */
 static uint64_t g_rv_rotations;
@@ -573,6 +583,17 @@ static void rv_fp_task_common(void) {
          * drifted by a slice that overruns the 2ms tick window. */
         me->in_work = 1;
         uint64_t got;
+        /* Count the slice starts that WILL trap: read sstatus.FS right
+         * before the slice-start fadd (the next FP instruction). FS=Off
+         * arms the lazy-save trap for this slice; FS=Dirty — a mid-work
+         * entry, or a rotation into an owner still in its spin — means
+         * the fadd executes with the state already materialized and no
+         * save is owed. The driver's tooth then requires the run's
+         * lazy-save delta to equal this count exactly: one save per
+         * armed slice, none lost and none doubled, on any host. */
+        uint64_t slice_fs;
+        __asm__ volatile("csrr %0, sstatus" : "=r"(slice_fs) : : "memory");
+        if (((slice_fs >> 13) & 3ULL) == 0) g_rv_demo_armed_fadds++;
         __asm__ volatile(
             "fmv.d.x ft0, %1\n\t"
             "fadd.d f10, f10, ft0\n\t"
@@ -646,11 +667,14 @@ static void rv_fp_task_common(void) {
  * the round-robin at a 2ms tick cadence (the sub-print-cost
  * stress: 15 slice boundaries in ~30ms of wall time — 50x the
  * original 100ms rate, below the per-line UART print cost — and the
- * 15/15 preemption/lazy-save accounting must still be exact), then
+ * preemption accounting (15) and one lazy-save per ARMED slice start
+ * must still be exact), then
  * assert the FINAL
- * fp_save rows (one per task owner), the lazy-save delta (one per
- * task-slice = RV_TASK_COUNT*RV_TASK_SLICES = 15), and the preemption
- * accounting (one tick-handler rotation per slice boundary, also 15).
+ * fp_save rows (one per task owner), the lazy-save delta (exactly one per
+ * slice whose first fadd began with FS Off — NOT one per rotation: a
+ * mid-work entry keeps FS dirty and arms no trap, and a rotation into a
+ * task still spinning owes no save), and the preemption
+ * accounting (one tick-handler rotation per slice boundary, 15).
  * The FAIRNESS probe rides along, now at the ALL-HEAVY extreme: every
  * task runs the same 10x-heavy per-slice budget, so the demo asserts
  * each did exactly 1,000,000 LCG iterations (with the host-precomputed
@@ -684,14 +708,15 @@ static void rv_fp_round_robin_demo(void) {
     for (uint64_t i = 0; i < RV_TASK_COUNT; i++)
         rv_task_init(&g_rv_tasks[i], rv_fp_task_common, i, g_rv_spec[i].name);
     g_rv_preempt_n = 0;   /* fresh preempt log for this run */
+    g_rv_demo_armed_fadds = 0;   /* fresh armed-slice-start count for this run */
     g_rv_rotations = 0;
     g_rv_min_interval = ~0ULL;
     uint64_t lazy_before = g_fp_lazy_count;
     /* 2ms slices for the demo — the sub-print-cost stress: the 10MHz
      * timebase counts 20,000 ticks per 2ms period, so the 15 slice
      * boundaries arrive in 30ms of wall time (vs 1.5s at the original
-     * 100ms — a 50x preemption rate) and the 15/15
-     * preemption/lazy-save accounting must still come out exact. At
+     * 100ms — a 50x preemption rate) and the 15-preemption accounting
+     * plus one lazy-save per armed slice start must still come out exact. At
      * this cadence the UART print path itself is the binding
      * constraint (~0.5ms/slice of lines at 115200 baud), so the prints
      * were tightened: the preempt lines are batched into a ring buffer
@@ -702,7 +727,8 @@ static void rv_fp_round_robin_demo(void) {
      * environment; native-Linux CI is faster). Hosts where a slice
      * overruns the window are handled by the in_work gate: the tick
      * still rotates mid-work, but only spin-phase preemptions count,
-     * so the 15/15 accounting stays exact and the demo's wall time is
+     * so the 15-preemption accounting stays exact (and the lazy-save
+     * count stays one per armed slice start) and the demo's wall time is
      * simply stretched. The first boundary may still be up
      * to the production 1s cadence away (the pending arm pre-dates the
      * override), which only stretches the demo's wall time, never the
@@ -732,7 +758,19 @@ static void rv_fp_round_robin_demo(void) {
     int rows_ok = (phd->fp_save[0][10] == 0x4014000000000000ULL) &&  /* A: 5.0 */
                   (phd->fp_save[1][10] == 0x4004000000000000ULL) &&  /* B: 2.5 */
                   (phd->fp_save[2][10] == 0x3FF4000000000000ULL);    /* C: 1.25 */
-    int lazy_ok = (lazy_delta == RV_TASK_COUNT * RV_TASK_SLICES);
+    /* One lazy save per ARMED slice start — the slice whose first fadd
+     * began with FS Off and so trapped. Not one per rotation and not one
+     * per owner switch: a mid-work entry keeps FS dirty (its slice-start
+     * fadd may be mid-re-execution), so it arms no trap and saves
+     * nothing, and a rotation into a task still in its spin switches and
+     * disarms but owes no save until that task's fadd actually runs.
+     * RV_TASK_COUNT*RV_TASK_SLICES was never the number of saves: a host
+     * that lets ticks land mid-work rotates more and saves less (24
+     * rotations/15 saves locally, 55/15 on a loaded boot; the starved CI
+     * host saved 14 with 15 preemptions). What is exactly owed is one
+     * save per armed slice start, which is what this tooth pins — both
+     * ways, so a lost trap fails it as surely as a phantom second save. */
+    int lazy_ok = (lazy_delta == g_rv_demo_armed_fadds);
     /* The preemption accounting: each task must have been preempted
      * exactly RV_TASK_SLICES times (one rotation per slice boundary) —
      * the preemption-side twin of the lazy-save count. The tick never
@@ -797,7 +835,10 @@ static void rv_fp_round_robin_demo(void) {
     rv_boot_print(rows_ok ? " PASS;" : " FAIL;");
     rv_boot_print(" lazy-saves during demo: ");
     rv_boot_print_udec64(lazy_delta);
-    rv_boot_print(lazy_ok ? " PASS;" : " FAIL;");
+    rv_boot_print(" (armed ");
+    rv_boot_print_udec64(g_rv_demo_armed_fadds);
+    rv_boot_print(") ");
+    rv_boot_print(lazy_ok ? "PASS;" : "FAIL;");
     rv_boot_print(" preemptions: ");
     rv_boot_print_udec64(preempt_sum);
     rv_boot_print(preempt_ok ? " PASS;" : " FAIL;");

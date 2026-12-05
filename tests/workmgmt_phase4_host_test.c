@@ -23,7 +23,9 @@
  * Build and run:
  *   gcc -Wall -Wextra -std=c11 -I . -I kernel -I arch/x86 -I user \
  *       -o /tmp/workmgmt_phase4_host_test \
- *       tests/workmgmt_phase4_host_test.c kernel/partition.c kernel/msgqueue.c
+ *       tests/workmgmt_phase4_host_test.c kernel/partition.c kernel/msgqueue.c \
+ *           kernel/linux_thread.c kernel/linux_abi.c kernel/linux_futex.c \
+ *           tests/e7_group_stubs.c
  *   /tmp/workmgmt_phase4_host_test
  */
 #include "kernel/process.h"
@@ -32,6 +34,7 @@
 #include "kernel/loader.h"
 #include "kernel/msgqueue.h"
 #include "tests/process_host_stubs.h"   /* Seed Kernel Phase 1.5/2 stubs + stack pair -- shared, see its header */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +56,15 @@ void dspp_partition_announce(uint32_t partition_id, const char* name, uint32_t o
 void dspp_partition_withdraw(uint32_t partition_id) { (void)partition_id; }
 void dspp_partition_ownedset_send(uint32_t generation, const uint32_t* partition_ids, uint32_t count) { (void)generation; (void)partition_ids; (void)count; }
 void kernel_serial_printf(const char* fmt, ...) { (void)fmt; }
+/* bcb5642's proc_strand_diag_print() serializes its line under the kernel's
+ * TX serializer (kernel/kernel_io.c, not linked here: no port I/O in a host
+ * process). Nothing else runs concurrently in this test, so the stub is
+ * "always acquired" and the unlock is a no-op -- the kernel's behaviour when
+ * the lock is uncontended. */
+int  kernel_serial_tx_lock(void)  { return 1; }
+int  kernel_serial_tx_try_lock(void) { return 1; }
+void kernel_serial_tx_unlock(void) { }
+void kernel_serial_vprintf_locked(const char* fmt, va_list ap) { (void)fmt; (void)ap; }
 void* allocate_physical_ram_frame(void) { return (void*)0x1000; }
 uint64_t loader_load_into_process(const char* object_name, uint64_t base_vaddr, uint64_t* pml4, uint32_t partition_id) {
     (void)object_name; (void)base_vaddr; (void)pml4; (void)partition_id; return 0;

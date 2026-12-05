@@ -65,7 +65,11 @@
 # asked to break an environment. A replay whose pour is REFUSED (the P1a
 # posture window: a sidecar still running when the wait's ceiling expires)
 # never applied its tooth, so that boot is retried on a fresh copy, visibly;
-# a pour that refuses every attempt fails the run.
+# a pour that refuses every attempt fails the run. `--live` gets ONE such
+# retry: the live arm meets the same posture window, and a single refused boot
+# on a loaded host must not read as a red clause — but the rule is the teeth's
+# rule, so a live run whose every attempt is refused reddens instead of
+# passing on an empty replay.
 #
 # ─── Modes ─────────────────────────────────────────────────────────────────
 #   (no arguments)     the SOURCE clauses over this tree only (no build, no QEMU)
@@ -98,16 +102,55 @@
 #   E7G_PORT           default tests/free_port.sh
 #   E7G_ARTIFACTS      where boot1.log/boot2.log/facts/JSON land
 #                      (default /tmp/e7-gate-$$, printed at the end)
-#   E7G_WORKLOAD_S     seconds to wait for the resumed workload (default 900)
+#   E7G_WORKLOAD_S     the resumed workload's no-progress window in seconds
+#                      (default 900); a new `read off=` line from the resumed
+#                      copy restarts it, so a slower host is not failed for
+#                      being slow. Sampled at millisecond resolution, accepted as
+#                      a fraction (e.g. 0.2), and armed only once the copy has
+#                      produced its first read — the progress signal is the copy
+#                      itself, not total serial growth, because the kernel's own
+#                      chatter keeps the log growing between reads (measured
+#                      2026-12-04: 2328 of boot 2's 2494 lines were not reads)
+#   E7G_WORKLOAD_CEIL_S  the resumed workload's absolute ceiling in seconds
+#                      (default 1800); bounds a guest that keeps printing and
+#                      never concludes
 #   E7G_SPAWN_STALL_S  the DRILL's tenant-spawn no-progress window (default
 #                      120); any growth in the serial log restarts it, so a
 #                      slower host is not failed for being slow
 #   E7G_SPAWN_CEIL_S   the DRILL's absolute tenant-spawn ceiling (default 900)
+#   E7G_STOP_STALL_S   boot 1's copy-continuation no-progress window (default
+#                      120); any growth in the serial log restarts it, so a
+#                      slower guest is not failed for being slow
+#   E7G_STOP_CEIL_S    boot 1's absolute copy-continuation ceiling (default
+#                      1800)
+#   E7G_FAULT_CEIL_S   boot 2's post-[FAULT] ceiling (default 60); a fault is
+#                      where the tenant's exit BEGINS, so the wait keeps
+#                      polling for its teardown ("frame(s) freed", the exit
+#                      scan) and this bounds it when that teardown never comes
+#   E7G_TEARDOWN_CEIL_S  boot 2's group wait after G2-DONE (default 20); the
+#                      group arm's last line is the teardown print, which can
+#                      land after the copy's marker, so the wait follows it
+#                      rather than powering off on a fixed delay
+#   QEMU_ACCEL         overrides the accelerator detection entirely (e.g.
+#                      QEMU_ACCEL="-accel kvm"); default is -accel kvm when
+#                      /dev/kvm is readable, else -accel tcg,thread=multi
 #
-# ─── What this does NOT claim ──────────────────────────────────────────────
-# It does not run in CI: the source clauses do (they need only bash), but
-# --live and --teeth need make + QEMU and take ~15 and ~40 minutes on this host
-# (the 512 KiB firstuser build is the slow part; the five replays are ~4). The
+# ─── What runs where, and what this does NOT claim ─────────────────────────
+# The source clauses run in `verify` (tests/run_checks.sh; they need only
+# bash). The live arms run in `kernel-guards` on every push, each in its own
+# step with a timeout-minutes ceiling: --group via
+# tests/thread_group_ckpt_check.sh --live (40 min) and --live and --teeth as
+# themselves (40, 60 and 30 min) — they need make + QEMU, and the measured cost
+# on this host is ~5, ~15 and ~40 minutes (the 512 KiB firstuser build is the
+# slow part; the five replays are ~4). --selfkill's own figure is not
+# separately measured; it is one boot plus its build, hence its 30. Their CI
+# evidence was previously hand-run only, which is the rot the steps exist to
+# end; clause G8 below fails if a live step loses its timeout or its artifacts
+# dir, and G10 does the same for --selfkill's. --selfkill is the arm nothing
+# else covers: its boot is the only place process_kill's deferred teardown — a
+# stop that asks for the RUNNING tenant's own death — is reached, since every
+# recorded replay's kill targets a parked task, so B7's exit scan rides the
+# other path. The
 # teeth cover all four breaks increment 22/23 name (descriptor, fd, heap page,
 # TLS base); the restart tooth is not a separate arm — it is what `descriptor`
 # produces as a consequence and is asserted as B3/B4. B7's exit scan rides BOTH teardown
@@ -123,18 +166,55 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIVE=0
 TEETH=0
 SELF=0
+GROUP=0
 REPLAY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --live)     LIVE=1; shift ;;
         --teeth)    TEETH=1; shift ;;
         --selfkill) SELF=1; shift ;;
+        --group)    GROUP=1; shift ;;
         --replay)   REPLAY="${2:-}"; shift 2 ;;
-        -*)         echo "ABORT: unknown argument '$1' (usage: $0 [ROOT] [--live|--teeth|--selfkill] [--replay DIR])" >&2; exit 2 ;;
+        -*)         echo "ABORT: unknown argument '$1' (usage: $0 [ROOT] [--live|--teeth|--selfkill|--group] [--replay DIR])" >&2; exit 2 ;;
         *)          ROOT="$1"; shift ;;
     esac
 done
+
 cd "$ROOT" || exit 2
+
+# The accelerator every boot runs under (the convention the other guards use).
+# It is resolved BEFORE the CPU count, because the count below depends on it.
+ACCEL="${QEMU_ACCEL:-}"
+if [ -z "$ACCEL" ]; then
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+        ACCEL="-accel kvm"
+    else
+        ACCEL="-accel tcg,thread=multi"
+    fi
+fi
+
+# TG-2d runs the two-thread arm on one CPU: the whole-group stop is then a
+# property of the futex state, not of which core happened to schedule the
+# sidecar. (A sidecar scheduled on an AP answers cap_current_pid()=0 by
+# design, so a create from there is refused; the group gate does not test
+# SMP placement.) Other arms keep the established two-core boot.
+#
+# A KVM guest gets one CPU too, for the same reason in reverse: measured
+# 2026-11-30, with two vCPUs under -accel kvm the guest's cross-CPU wake path
+# strands a runnable task (`[PROC][STRAND] woken-never-picked PID 100
+# 'aerosls.init.0' ... state=1`) and the gate tenant's copy ran ~10x slower
+# than the same image on one CPU — 34 KiB in the harness's whole 240 s stop
+# window versus 148 KiB in 150 s. What the E7 clauses measure is adoption,
+# the continuation and the stack, not which core ran the sidecar, so the KVM
+# arm is booted with one CPU and says so; a caller who wants placement under
+# KVM passes E7G_SMP explicitly.
+if [ "$GROUP" -eq 1 ]; then
+    SMP="${E7G_SMP:-1}"
+elif [ -z "${E7G_SMP:-}" ] && [[ "$ACCEL" == *kvm* ]]; then
+    SMP=1
+else
+    SMP="${E7G_SMP:-2}"
+fi
 
 fails=0
 red_count=0
@@ -278,6 +358,256 @@ else
     else
         ok "G6. the teeth are a build-time profile (E7_TOOTH -> AB_DEFS, default off) selected per restore and refused by name elsewhere; all four arms land on paths the shipped kernel already has (dropped record, EBADF lookup, unmapped destination, a TLS base chosen from the record's own writable pages), guarded by $shipped E7G_TOOTH conditions"
     fi
+fi
+
+# G7. Both of the drill's own waits: the tenant spawn's and the resumed
+#     workload's. Each restarts a no-progress stall on serial growth, is
+#     bounded by an absolute ceiling, and the PLAIN spawn path keeps its fixed
+#     120 s loop. The live run is the behavioural proof; this cheap clause
+#     keeps a later edit from deleting the branches the run just exercised.
+#     The helpers read exact whole lines or the live-arm section, never this
+#     clause's own grep strings, so the check cannot satisfy itself.
+has_exact() { grep -qxF -- "$1" "$ROOT/$2" 2>/dev/null; }
+has_live() {
+    local text
+    text=$(sed -n '/^# ─── The live arms/,$p' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null) || return 1
+    [[ "$text" == *"$1"* ]]
+}
+spawn_missing=""
+has_exact 'SPAWN_STALL_S="${E7G_SPAWN_STALL_S:-120}"' tests/e7_gate_check.sh || spawn_missing="$spawn_missing stall-default"
+has_exact 'SPAWN_CEIL_S="${E7G_SPAWN_CEIL_S:-900}"' tests/e7_gate_check.sh || spawn_missing="$spawn_missing ceiling-default"
+has_exact 'case "$SPAWN_STALL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing stall-validation"
+has_exact 'case "$SPAWN_CEIL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing ceiling-validation"
+has_live '    if [ "$DRILL" = "1" ]; then' || spawn_missing="$spawn_missing drill-branch"
+has_live '            bytes=$(wc -c < "$L1" 2>/dev/null || echo 0)' || spawn_missing="$spawn_missing progress-byte"
+has_live '                last_progress_s=$now' || spawn_missing="$spawn_missing progress-reset"
+has_live '            [ "$((now - last_progress_s))" -lt "$SPAWN_STALL_S" ] || \' || spawn_missing="$spawn_missing stall-bound"
+has_live '            [ "$((now - start_s))" -lt "$SPAWN_CEIL_S" ] || \' || spawn_missing="$spawn_missing ceiling-bound"
+has_live '                echo "note: drill tenant-spawn wait extended past 120s — guest still progressing ($bytes log bytes); stall=${SPAWN_STALL_S}s ceiling=${SPAWN_CEIL_S}s"' || spawn_missing="$spawn_missing extension-note"
+has_live '        for i in $(seq 1 240); do' || spawn_missing="$spawn_missing plain-total"
+# The resumed workload's wait has the stop's shape too: a fixed total is the
+# defect this keeps from coming back — on a loaded host it reddened B4/B6/B7
+# for the bound while the copy was still moving.
+has_exact 'WORKLOAD_STALL_S="${E7G_WORKLOAD_S:-900}"' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-default"
+has_exact 'WORKLOAD_CEIL_S="${E7G_WORKLOAD_CEIL_S:-1800}"' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-default"
+has_exact 'case "$WORKLOAD_STALL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-validation"
+has_exact 'case "$WORKLOAD_CEIL_S" in' tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-validation"
+has_exact "WORKLOAD_STALL_MS=\$(awk -v v=\"\$WORKLOAD_STALL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-stall-ms"
+has_exact "WORKLOAD_CEIL_MS=\$(awk -v v=\"\$WORKLOAD_CEIL_S\" 'BEGIN { printf \"%d\", v * 1000 }')" tests/e7_gate_check.sh || spawn_missing="$spawn_missing workload-ceiling-ms"
+has_live '        w_now=$(now_ms)' || spawn_missing="$spawn_missing workload-subsecond-clock"
+has_live '        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null); [ -n "$w_reads_now" ] || w_reads_now=0' || spawn_missing="$spawn_missing workload-progress-read"
+has_live '        if [ "$w_reads_now" -gt "$w_reads" ]; then' || spawn_missing="$spawn_missing workload-progress-test"
+has_live '            w_last=$w_now' || spawn_missing="$spawn_missing workload-progress-reset"
+has_live '        if [ "$w_reads" -gt 0 ] &&' || spawn_missing="$spawn_missing workload-stall-armed"
+has_live '           [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_MS" ]; then' || spawn_missing="$spawn_missing workload-stall-bound"
+has_live '        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_MS" ]; then' || spawn_missing="$spawn_missing workload-ceiling-bound"
+has_live '        echo "note: ${WORKLOAD_STALL_S}s with no resumed read (${w_reads} read(s), ${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"' || spawn_missing="$spawn_missing workload-bound-note"
+if [ -n "$spawn_missing" ]; then
+    bad "G7. a drill wait is not wired:$spawn_missing — the live drill would fall back to a fixed window or lose the plain gate's prompt failure"
+else
+    ok "G7. the drill's waits are progress-bounded — the tenant spawn (serial growth restarts the 120 s stall; 900 s ceiling) and the resumed workload (a 900 s stall under an 1800 s ceiling, armed on the copy's first read-offset line and restarted by each new one, with the bound that ended it named; both knobs take a fraction of a second and the wait samples milliseconds, so the stall is the copy's own progress and not the kernel's chatter) — the knobs are validated, and the plain gate keeps its 240 x 0.5 s fixed loop"
+fi
+
+# G8. Both live arms are evidence only if CI takes it. `--live` and `--teeth`
+# need make + QEMU, so `verify` cannot run them and `kernel-guards` is the job
+# that can; until these steps existed the recordings in evidence/ were the
+# whole account, and a regression in the replay create, the pour or a tooth's
+# arm failed only where somebody remembered to type the command. Each arm must
+# be its own step, carry `E7G_ARTIFACTS` under the runner's temp dir (so a red
+# clause is readable after the job) and carry `timeout-minutes` (the arms
+# bound their own waits, but a boot that never reaches its markers must not
+# hold the single runner). The clause reads the STEP BLOCK the `run:` line
+# belongs to — a timeout anywhere else in the job does not satisfy it.
+ci_arm_block() {   # ci_arm_block <live|teeth> -> the step block that runs it, or empty
+    # The command is matched as a WHOLE LINE: a substring match would accept
+    # `--teeths`, which is a step that runs nothing, as the teeth arm.
+    awk -v want="        run: bash tests/e7_gate_check.sh --$1" '
+        /^      - / { if (hit) { printf "%s", buf; printed = 1; exit } ; buf = "" }
+        { buf = buf $0 "\n"; if ($0 == want) hit = 1 }
+        END { if (hit && !printed) printf "%s", buf }
+    ' "$ROOT/.github/workflows/ci.yml" 2>/dev/null
+}
+ci_missing=""
+for arm in live teeth; do
+    blk=$(ci_arm_block "$arm")
+    if [ -z "$blk" ]; then
+        ci_missing="$ci_missing --$arm(not-run)"
+        continue
+    fi
+    printf '%s\n' "$blk" | grep -qE '^        timeout-minutes: [0-9]+$' || \
+        ci_missing="$ci_missing --$arm(no-timeout)"
+    printf '%s\n' "$blk" | grep -qF 'E7G_ARTIFACTS: ${{ runner.temp }}/' || \
+        ci_missing="$ci_missing --$arm(no-artifacts-dir)"
+done
+if [ -n "$ci_missing" ]; then
+    bad "G8. the live arms are not wired into CI:$ci_missing — an arm that runs only when somebody types it is a recording, not a gate, and this job is where it can run"
+else
+    live_to=$(ci_arm_block live | sed -n 's/^        timeout-minutes: //p' | head -1)
+    teeth_to=$(ci_arm_block teeth | sed -n 's/^        timeout-minutes: //p' | head -1)
+    ok "G8. kernel-guards runs both live arms in their own steps with artifacts under the runner's temp dir and a ceiling (--live ${live_to} min, --teeth ${teeth_to} min) — the recordings are produced by CI, not by hand"
+fi
+
+# G9. The live arm's retry is BOUNDED, and exhausting it REDDENS. A refused
+# pour applies nothing, so a boot that comes back payloads=0 on a busy host is
+# a posture that was never observed — retrying it once is honest, but a retry
+# that could repeat until something pours, that asserted a recording holding
+# no payload, or that kept nothing of the refused attempt, would turn "the
+# pour never landed" into a pass. The clause reads the --live block itself:
+# the arm must go through live_replays and must not call gate_replay on its
+# own, which is what keeps a future edit from bypassing the retry (or the
+# check on it).
+live_block() {   # live_block -> the `if [ "$LIVE" -eq 1 ]` block, or empty
+    awk '/^if \[ "\$LIVE" -eq 1 \]; then$/ { inside = 1 }
+         inside { print }
+         inside && $0 == "fi" { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+# The retry's own body, not the whole file: a pin that grepped the file would
+# match the clause's OWN text ("has ... 'for try in 1 2;'"), which is how the
+# first version of this clause reported green on a 1-2-3 loop.
+live_retry_fn() {   # live_retry_fn -> the live_replays() body, or empty
+    awk '/^live_replays\(\) \{/ { inside = 1 }
+         inside { print }
+         inside && $0 == "}" { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+retry_missing=""
+live_blk=$(live_block)
+live_fn=$(live_retry_fn)
+[ -n "$live_blk" ] || retry_missing="$retry_missing live-block-not-found"
+[ -n "$live_fn" ] || retry_missing="$retry_missing live-retry-not-found"
+printf '%s\n' "$live_blk" | grep -qF 'live_replays "$CAP_IMG" "$ART"' || \
+    retry_missing="$retry_missing live-not-via-retry"
+printf '%s\n' "$live_blk" | grep -qF 'gate_replay' && \
+    retry_missing="$retry_missing live-calls-gate_replay-itself"
+printf '%s\n' "$live_fn" | grep -qF 'for try in 1 2; do' || \
+    retry_missing="$retry_missing attempts-not-bounded-to-one-retry"
+printf '%s\n' "$live_fn" | grep -qF 'cp --sparse=always "$src" "$ard/two.img"' || \
+    retry_missing="$retry_missing retry-not-on-a-fresh-copy"
+printf '%s\n' "$live_fn" | grep -qF 'kept="$ard/refused/two.r$try"' || \
+    retry_missing="$retry_missing refused-attempt-not-kept"
+printf '%s\n' "$live_fn" | grep -qF 'the live replay was refused on both attempts' || \
+    retry_missing="$retry_missing exhaustion-does-not-redden"
+if [ -n "$retry_missing" ]; then
+    bad "G9. the live retry is not bounded-and-reddening:$retry_missing — a refused pour measures nothing, so a retry that repeats, that keeps no reason, or whose exhaustion still asserts the recording would pass on an empty replay"
+else
+    ok "G9. the live arm retries a refused pour ONCE (two attempts) on a fresh copy of the capture, keeps each refused attempt's transcript and named reason under refused/, and fails the run when both attempts are refused — the retry buys a posture, not a pass"
+fi
+
+# G10. `--selfkill` is the gate's third live arm and the only one whose
+# coverage nothing else duplicates: process_kill's deferred branch — a stop
+# that asks for the RUNNING tenant's own death — is reached by no recorded
+# replay, because every replay's kill targets a parked task. That makes this
+# step the only place S1–S5 can redden, so its wiring is pinned the way the
+# live arms' is: own step, `E7G_ARTIFACTS` under the runner's temp dir, a
+# `timeout-minutes` ceiling. The build knob is pinned too, and read from the
+# SCRIPT rather than the step — the arm is only the arm if the image it boots
+# was built with E7_SELFKILL=1; a plain image carries no request line, so the
+# step would red S1 for the wrong reason or pass on a boot that never asked.
+selfkill_build() {   # selfkill_build -> the build branch --selfkill takes, or empty
+    awk '/^    elif \[ "\$SELF" -eq 1 \]; then$/ { inside = 1 }
+         inside { print }
+         inside && /did not build/ { exit }' "$ROOT/tests/e7_gate_check.sh" 2>/dev/null
+}
+sk_missing=""
+sk_blk=$(ci_arm_block selfkill)
+sk_build=$(selfkill_build)
+if [ -z "$sk_blk" ]; then
+    sk_missing=" --selfkill(not-run)"
+else
+    # The block must START as a step: without its name line the extractor would
+    # swallow the preceding step (the teeth arm), whose timeout and artifacts
+    # dir would then satisfy this clause for a step that has neither.
+    printf '%s\n' "$sk_blk" | grep -qE '^      - name: ' || \
+        sk_missing="$sk_missing --selfkill(no-step-header)"
+    printf '%s\n' "$sk_blk" | grep -qE '^        timeout-minutes: [0-9]+$' || \
+        sk_missing="$sk_missing --selfkill(no-timeout)"
+    # Exactly one ceiling: a block carrying two belongs to two steps, which is
+    # what a self-kill step that lost its `- name:` line leaves behind (its
+    # env and run lines bleed into the teeth block above). A single step can
+    # hold only one.
+    sk_tmo=$(printf '%s\n' "$sk_blk" | grep -cE '^        timeout-minutes: [0-9]+$')
+    [ "$sk_tmo" -eq 1 ] || \
+        sk_missing="$sk_missing --selfkill(block-holds-$sk_tmo-ceilings)"
+    # The arm's OWN directory, not any e7-* one: a shared or borrowed dir would
+    # hide a self-kill red behind a neighbouring arm's artifacts.
+    printf '%s\n' "$sk_blk" | grep -qF 'E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-selfkill' || \
+        sk_missing="$sk_missing --selfkill(no-artifacts-dir)"
+fi
+# Read the branch's MAKE line, not the branch: the echo above it also names
+# E7_SELFKILL=1, so a substring match over the whole branch would stay green
+# with the knob stripped from the command that actually builds the image — the
+# same self-match that made the first G9 report green.
+sk_make=$(printf '%s\n' "$sk_build" | grep -E '^ +make ')
+if [ -z "$sk_build" ]; then
+    sk_missing="$sk_missing selfkill-build-branch-not-found"
+elif [ -z "$sk_make" ]; then
+    sk_missing="$sk_missing selfkill-builds-no-image"
+else
+    printf '%s\n' "$sk_make" | grep -qE 'make x86-iso-e3' || \
+        sk_missing="$sk_missing selfkill-builds-no-image"
+    printf '%s\n' "$sk_make" | grep -qF 'E7_SELFKILL=1' || \
+        sk_missing="$sk_missing selfkill-make-without-knob"
+fi
+if [ -n "$sk_missing" ]; then
+    bad "G10. the self-kill arm is not wired into CI:$sk_missing — the deferred teardown is the one E7 path no replay reaches, so a step that is missing, unbounded, or booting an image without E7_SELFKILL=1 leaves it proven only by hand"
+else
+    sk_to=$(printf '%s\n' "$sk_blk" | sed -n 's/^        timeout-minutes: //p' | head -1)
+    ok "G10. kernel-guards runs the self-kill arm in its own step (--selfkill, E7_SELFKILL=1 build, one boot) with its artifacts under the runner's temp dir and a ${sk_to}-minute ceiling — the deferred teardown is observed by CI, not by hand"
+fi
+
+# G11. The console mirror is TENANT-ONLY. A plain environment's drain is
+#     where its unread console output is mirrored to serial, and the gate
+#     says nothing about whether a console already reaches the kernel
+#     transcript: a system POSIX (caps.identity == None) does, so mirroring
+#     that drain would print every byte twice. The clause reads the two drain
+#     branches themselves, never this file, so it cannot satisfy itself. It
+#     pins the identity guard, that the one mirror sits inside it before the
+#     channel send (serial order = attach order), and that the gate branch
+#     carries no mirror at all (the gate tenant's is in linux.rs).
+drain_plain() {   # drain_plain -> the `if !gate` console-drain branch, or empty
+    awk '/^            if !gate \{$/ { inside = 1 }
+         inside { print }
+         inside && /^            \} else if !gate_identity_sent \{$/ { exit }' \
+        "$ROOT/user/sidecar/src/entry.rs" 2>/dev/null
+}
+drain_gate() {    # drain_gate -> the `else if !gate_identity_sent` branch, or empty
+    awk '/^            \} else if !gate_identity_sent \{$/ { inside = 1 }
+         inside { print }
+         inside && $0 == "            }" { exit }' \
+        "$ROOT/user/sidecar/src/entry.rs" 2>/dev/null
+}
+mirror_missing=""
+plain_drain=$(drain_plain)
+gate_drain=$(drain_gate)
+[ -n "$plain_drain" ] || mirror_missing="$mirror_missing plain-drain-not-found"
+[ -n "$gate_drain" ] || mirror_missing="$mirror_missing gate-branch-not-found"
+printf '%s\n' "$plain_drain" | grep -qF 'let mirror_tenant = caps.identity.is_some();' || \
+    mirror_missing="$mirror_missing guard-not-identity"
+printf '%s\n' "$plain_drain" | grep -qF 'if mirror_tenant {' || \
+    mirror_missing="$mirror_missing mirror-not-guarded"
+mirror_writes=$(printf '%s\n' "$plain_drain" | grep -cF 'serial_write_raw(chunk);')
+[ "$mirror_writes" -eq 1 ] || \
+    mirror_missing="$mirror_missing plain-branch-writes-$mirror_writes"
+# Order inside the plain branch: the identity guard, then the one mirror,
+# then the send that feeds the attach reader.
+if [ -n "$plain_drain" ]; then
+    guard_at=$(printf '%s\n' "$plain_drain" | grep -nF 'if mirror_tenant {' | head -1 | cut -d: -f1)
+    mirror_at=$(printf '%s\n' "$plain_drain" | grep -nF 'serial_write_raw(chunk);' | head -1 | cut -d: -f1)
+    send_at=$(printf '%s\n' "$plain_drain" | grep -nF 'RealKernel.send(cw, 0, 0, chunk, &[], TIMEOUT_NONE);' | head -1 | cut -d: -f1)
+    if [ -z "${guard_at:-}" ] || [ -z "${mirror_at:-}" ] || [ -z "${send_at:-}" ] || \
+       [ "$guard_at" -ge "$mirror_at" ] || [ "$mirror_at" -ge "$send_at" ]; then
+        mirror_missing="$mirror_missing mirror-not-guarded-before-send"
+    fi
+fi
+# The gate branch still sends exactly its captured identity line and mirrors
+# nothing — its tenant's bytes are mirrored once, in linux.rs's write arm.
+printf '%s\n' "$gate_drain" | grep -qF 'serial_write_raw' && \
+    mirror_missing="$mirror_missing gate-branch-mirrors"
+printf '%s\n' "$gate_drain" | grep -qF 'gate_identity_len > 0' || \
+    mirror_missing="$mirror_missing gate-send-not-identity-only"
+if [ -n "$mirror_missing" ]; then
+    bad "G11. the console mirror is not tenant-only:$mirror_missing — a mirror keyed on !gate alone double-prints a system POSIX sidecar whose console is already the kernel transcript, and one moved outside the identity guard or after the send breaks either the tenant-only rule or serial/attach order"
+else
+    ok "G11. the plain drain mirrors only when caps.identity is Some (a system POSIX's console already reaches the transcript, so it is not mirrored twice), the mirror is inside that guard and before the channel send, and the gate branch is untouched — it sends its captured identity line and no mirrored bytes"
 fi
 
 # ─── The recorded-run validator (--replay, and the live arm's own last step) ─
@@ -692,7 +1022,7 @@ if [ -n "$REPLAY" ]; then
     exit 0
 fi
 
-if [ "$LIVE" -eq 0 ] && [ "$TEETH" -eq 0 ] && [ "$SELF" -eq 0 ]; then
+if [ "$LIVE" -eq 0 ] && [ "$TEETH" -eq 0 ] && [ "$SELF" -eq 0 ] && [ "$GROUP" -eq 0 ]; then
     if [ "$fails" -ne 0 ]; then
         echo "e7_gate_check: $fails clause(s) failed"
         exit 1
@@ -702,7 +1032,10 @@ if [ "$LIVE" -eq 0 ] && [ "$TEETH" -eq 0 ] && [ "$SELF" -eq 0 ]; then
 fi
 
 # ─── The live arms ─────────────────────────────────────────────────────────
-if [ "$LIVE" -eq 1 ]; then
+if [ "$GROUP" -eq 1 ]; then
+    DRILL=0
+    ISO="${E7G_ISO:-sls_operating_system_e3_group.iso}"
+elif [ "$LIVE" -eq 1 ]; then
     DRILL="${E7G_DRILL:-1}"
     ISO="${E7G_ISO:-sls_operating_system_e3_drill.iso}"
 elif [ "$SELF" -eq 1 ]; then
@@ -717,9 +1050,14 @@ fi
 TOOTH_BUILD="${E7G_TOOTH:-$TEETH}"
 BUILD="${E7G_BUILD:-1}"
 ENTRY="${E7G_BOOT_ENTRY:-3}"
-WINDOW_S="${E7G_WORKLOAD_S:-900}"
+WORKLOAD_STALL_S="${E7G_WORKLOAD_S:-900}"
+WORKLOAD_CEIL_S="${E7G_WORKLOAD_CEIL_S:-1800}"
 SPAWN_STALL_S="${E7G_SPAWN_STALL_S:-120}"
 SPAWN_CEIL_S="${E7G_SPAWN_CEIL_S:-900}"
+STOP_STALL_S="${E7G_STOP_STALL_S:-120}"
+STOP_CEIL_S="${E7G_STOP_CEIL_S:-1800}"
+FAULT_CEIL_S="${E7G_FAULT_CEIL_S:-60}"
+TEARDOWN_CEIL_S="${E7G_TEARDOWN_CEIL_S:-20}"
 ART="${E7G_ARTIFACTS:-/tmp/e7-gate-$$}"
 TOKEN=deadbeef01234567cafebabe76543210
 IMG="$ART/nvme.img"
@@ -738,6 +1076,21 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; cleanup; exit 1; }
+# Sub-second clock for the resumed workload's wait. `date +%s` truncated its
+# samples to whole seconds, so a 1 s stall could never expire against a guest
+# that prints a `read off=` line faster than once a second: measured 2026-12-04,
+# the same 1 s stall passed 19/19 at idle and only tripped once host contention
+# stretched the read cadence past a second. The knob kept whole seconds, so the
+# bound's own path needed load generators to reach. Milliseconds fix that; %N
+# is not portable, hence the fallback.
+now_ms() {
+    local ns
+    ns=$(date +%s%N 2>/dev/null)
+    case "$ns" in
+        ''|*[!0-9]*) printf '%s\n' "$(( $(date +%s) * 1000 ))" ;;
+        *) printf '%s\n' "$(( ns / 1000000 ))" ;;
+    esac
+}
 
 if [ "$DRILL" != "0" ] && [ "$DRILL" != "1" ]; then
     fail "E7G_DRILL must be 0 or 1 (got '$DRILL')"
@@ -745,6 +1098,20 @@ fi
 if [ "$TOOTH_BUILD" != "0" ] && [ "$TOOTH_BUILD" != "1" ]; then
     fail "E7G_TOOTH must be 0 or 1 (got '$TOOTH_BUILD')"
 fi
+case "$WORKLOAD_STALL_S" in
+    ''|*[!0-9.]*|*.*.*|.*|*.) fail "E7G_WORKLOAD_S must be a positive number of seconds (got '$WORKLOAD_STALL_S')" ;;
+esac
+WORKLOAD_STALL_MS=$(awk -v v="$WORKLOAD_STALL_S" 'BEGIN { printf "%d", v * 1000 }')
+[ "$WORKLOAD_STALL_MS" -gt 0 ] || \
+    fail "E7G_WORKLOAD_S must be greater than zero (got '$WORKLOAD_STALL_S')"
+case "$WORKLOAD_CEIL_S" in
+    ''|*[!0-9.]*|*.*.*|.*|*.) fail "E7G_WORKLOAD_CEIL_S must be a positive number of seconds (got '$WORKLOAD_CEIL_S')" ;;
+esac
+WORKLOAD_CEIL_MS=$(awk -v v="$WORKLOAD_CEIL_S" 'BEGIN { printf "%d", v * 1000 }')
+[ "$WORKLOAD_CEIL_MS" -gt 0 ] || \
+    fail "E7G_WORKLOAD_CEIL_S must be greater than zero (got '$WORKLOAD_CEIL_S')"
+[ "$WORKLOAD_CEIL_MS" -ge "$WORKLOAD_STALL_MS" ] || \
+    fail "E7G_WORKLOAD_CEIL_S ($WORKLOAD_CEIL_S) must be at least E7G_WORKLOAD_S ($WORKLOAD_STALL_S)"
 case "$SPAWN_STALL_S" in
     ''|*[!0-9]*|0) fail "E7G_SPAWN_STALL_S must be a positive integer (got '$SPAWN_STALL_S')" ;;
 esac
@@ -753,13 +1120,24 @@ case "$SPAWN_CEIL_S" in
 esac
 [ "$SPAWN_CEIL_S" -ge "$SPAWN_STALL_S" ] || \
     fail "E7G_SPAWN_CEIL_S ($SPAWN_CEIL_S) must be at least E7G_SPAWN_STALL_S ($SPAWN_STALL_S)"
+case "$FAULT_CEIL_S" in
+    ''|*[!0-9]*|0) fail "E7G_FAULT_CEIL_S must be a positive integer (got '$FAULT_CEIL_S')" ;;
+esac
+case "$TEARDOWN_CEIL_S" in
+    ''|*[!0-9]*|0) fail "E7G_TEARDOWN_CEIL_S must be a positive integer (got '$TEARDOWN_CEIL_S')" ;;
+esac
 # The Makefile's knob is EMPTY-or-1: 0 is refused by name (it cannot be told
 # apart from an unset value in the config stamp). The control build therefore
 # passes the empty string; only the teeth build passes 1.
 TOOTH_MAKE=""
 [ "$TOOTH_BUILD" = "1" ] && TOOTH_MAKE=1
 if [ "$BUILD" = "1" ]; then
-    if [ "$SELF" -eq 1 ]; then
+    if [ "$GROUP" -eq 1 ]; then
+        echo "=== build: x86-iso-e3 E3_INIT_FEATURES=e3_envs,e7_gate E7_GROUP_CKPT=1 X86_E3_ISO=$ISO ==="
+        make x86-iso-e3 E3_INIT_FEATURES=e3_envs,e7_gate E7_GROUP_CKPT=1 \
+            E7_SLOW_BOOT=0 E7_TOOTH= X86_E3_ISO="$ISO" || \
+            fail "the group checkpoint image did not build"
+    elif [ "$SELF" -eq 1 ]; then
         echo "=== build: x86-iso-e3 E3_INIT_FEATURES=e3_envs,e7_gate E7_SELFKILL=1 X86_E3_ISO=$ISO ==="
         make x86-iso-e3 E3_INIT_FEATURES=e3_envs,e7_gate E7_SELFKILL=1 \
             X86_E3_ISO="$ISO" || fail "the self-kill image did not build"
@@ -770,6 +1148,8 @@ if [ "$BUILD" = "1" ]; then
     fi
 fi
 [ -f "$ROOT/$ISO" ] || fail "no image at $ISO (E7G_BUILD=0 needs a prebuilt one)"
+
+echo "=== accel: $ACCEL (smp=$SMP) ==="
 
 boot() {   # boot <log> <tag> -> sets QPID, PORT
     local log="$1" tag="$2"
@@ -785,8 +1165,8 @@ boot() {   # boot <log> <tag> -> sets QPID, PORT
         -device nvme,drive=disk,serial=slsdev0 \
         -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$PORT-:3000 \
         -device e1000,netdev=net0,mac=52:54:00:12:34:07 \
-        -display none -m 1G -smp 2 -boot d -monitor none \
-        -accel tcg,thread=multi \
+        -display none -m 1G -smp "$SMP" -boot d -monitor none \
+        $ACCEL \
         -serial pipe:"$ser" 2>"$ART/${tag}_qerr.txt" &
     QPID=$!
     bash tests/grub_select_kernel_only.sh "$ser.in" "$log" "$QPID" "$ENTRY" || \
@@ -888,19 +1268,52 @@ gate_capture() {
     fi
     [ "$spawned" -eq 1 ] || fail "the gate tenant never spawned"
 
+    if [ "$GROUP" -eq 1 ]; then
+        # TG-2d's deterministic point: the kernel prints this line only after
+        # every member of the gate group is parked on the same futex word, so
+        # the capture that follows sees a coherent FORM_FUTEX barrier.
+        for i in $(seq 1 480); do
+            grep -aqF "[E7-GATE] group barrier:" "$L1" && { held=1; break; }
+            kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the group barrier formed"
+            sleep 0.5
+        done
+        [ "$held" -eq 1 ] || fail "the two-thread tenant never reached its futex barrier"
+        grep -aF "[E7-GATE] group barrier:" "$L1" | tail -1
+        echo "--- worker/main markers before capture:"
+        grep -aE "G2-(START|TIDS|SHARED-WRITE|BARRIER|WORKER-READY)" "$L1" | tail -8
+    else
     # The checkpoint is armed at the tenant's OWN continuation (the fourth
     # 64 KiB read, src_off=196608), which the kernel holds before forwarding;
     # waiting for that line is what makes the captured posture deterministic
     # instead of a race with the copy.
-    for i in $(seq 1 480); do
+    # The stop is the tenant's own fourth 64 KiB read over a 512 KiB image, and
+    # how long it takes is the guest's throughput, not a fact about the gate.
+    # So this wait has the pour's wait shape: a STALL window restarted by any
+    # serial growth (the tenant prints every read offset) with an absolute
+    # ceiling. A fixed 240 s failed a healthy -accel kvm guest at off=0x8800
+    # (measured 2026-11-30) while it was still copying.
+    local stop_start stop_last stop_bytes stop_now stop_bytes_now
+    stop_start=$(date +%s); stop_last=$stop_start; stop_bytes=0
+    while :; do
         grep -aqF "[E7-GATE] held at the copy continuation" "$L1" && { held=1; break; }
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the tenant reached its stop"
+        stop_now=$(date +%s)
+        stop_bytes_now=$(wc -c < "$L1" 2>/dev/null || echo 0)
+        if [ "$stop_bytes_now" -gt "$stop_bytes" ]; then
+            stop_bytes=$stop_bytes_now
+            stop_last=$stop_now
+        fi
+        [ "$((stop_now - stop_last))" -lt "$STOP_STALL_S" ] || \
+            fail "the tenant never reached the copy continuation (no guest progress for ${STOP_STALL_S}s; $stop_bytes_now log bytes; ceiling ${STOP_CEIL_S}s)"
+        [ "$((stop_now - stop_start))" -lt "$STOP_CEIL_S" ] || \
+            fail "the tenant never reached the copy continuation (${STOP_CEIL_S}s ceiling; last progress $((stop_now - stop_last))s ago)"
         sleep 0.5
     done
     [ "$held" -eq 1 ] || fail "the tenant never reached the copy continuation"
     grep -aF "[E7-GATE] held" "$L1" | tail -1
     echo "--- reads before the stop:"
     grep -aF "[E7-GATE] read off=" "$L1" | tail -5
+    fi
 
     api "$WD/checkpoint.json" -X POST "$BASE/api/checkpoint" || fail "POST /api/checkpoint"
     echo "checkpoint: $(cat "$WD/checkpoint.json")"
@@ -944,8 +1357,14 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     if [ "$(jval "$ard/restore.json" payloads)" = "0" ]; then
         # A recording even when nothing poured: facts are what the retry note
         # and a --replay read, and an attempt with no facts is indistinguishable
-        # from a broken directory.
+        # from a broken directory. `drill` belongs here for the same reason its
+        # absence was invisible: assert_artifacts() decides whether D1/D2 apply
+        # by reading it, so an omitted key made a refused pour on the DRILL
+        # build report "the recording says drill=0 (the plain gate image)" —
+        # the drill clauses were skipped and the build was misnamed, when the
+        # refusal is exactly the run whose drill evidence D1/D2 must judge.
         {
+            echo "drill=$DRILL"
             echo "payloads=0"
             echo "payload_skips=$(jval "$ard/restore.json" payload_skips)"
             echo "tooth=$(jval "$ard/restore.json" tooth)"
@@ -968,13 +1387,104 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         return 0
     fi
 
-    local i
-    for i in $(seq 1 $((WINDOW_S * 2))); do
-        grep -aq "frame(s) freed" "$log" && break
-        grep -aqF "[FAULT]" "$log" && break
+    local i=0 fault_iter=-1 fault_cut=0 done_iter=-1
+    local w_start w_last w_bytes w_now w_bytes_now w_reads w_reads_now bound_cut=""
+    # The resumed workload's wait has the stop's shape: a no-progress stall
+    # restarted by any serial growth (the tenant prints every read offset),
+    # with an absolute ceiling. A fixed total failed a healthy guest at
+    # `read off=0x6EC00` on a loaded host (measured 2026-12-04) while it was
+    # still copying, and B4/B6/B7 then reddened on the bound rather than on
+    # the copy. The group arm keeps its own teardown ceiling below.
+    # Sampled in milliseconds, not `date +%s`: the knob accepts a fraction of a
+    # second, so the stall has to be resolved below one.
+    w_start=$(now_ms); w_last=$w_start; w_bytes=0; w_reads=0
+    # The group boot's last line is not G2-DONE: the leader's exit_group still
+    # has to reach the group teardown, which prints "[E7] group exit:" a yield
+    # or two later. Breaking on G2-DONE alone and powering off after a fixed
+    # 2 s cut one recording mid-word ("...headroom=122304 deep") with the
+    # teardown line never flushed, so G2.7 reddened on a finished boot. Wait
+    # for the teardown itself, bounded (TEARDOWN_CEIL_S) so a boot that never
+    # tears down still ends and still reddens.
+    while :; do
+        i=$((i + 1))
+        if [ "$GROUP" -eq 1 ]; then
+            if grep -aqF "G2-DONE" "$log"; then
+                [ "$done_iter" -lt 0 ] && done_iter=$i
+                grep -aqF "[E7] group exit:" "$log" && break
+                [ $((i - done_iter)) -ge $((TEARDOWN_CEIL_S * 2)) ] && break
+            fi
+        else
+            grep -aq "frame(s) freed" "$log" && break
+        fi
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the workload concluded ($tag)"
-        sleep 0.5
+        # A [FAULT] line is where the tenant's own exit BEGINS, not where it
+        # ends: the handler still dumps the user stack and only then runs the
+        # teardown B6 and B7 read ("frame(s) freed", the exit scan). This loop
+        # used to break on the first [FAULT] line and power off a fixed 2 s
+        # later — measured 2026-12-01: under -accel kvm both faulting teeth
+        # (no-heap, fs_base) were cut off inside the stack dump with no
+        # teardown, so B6/B7 reddened on a recording that had not finished,
+        # while TCG completed it inside that same window. The fault now only
+        # stops the wait from being open-ended: keep polling for the teardown,
+        # bounded by FAULT_CEIL_S counted from the fault line itself (progress
+        # cannot be the bound here — a guest that keeps printing its heartbeats
+        # after a reaping fault would never silence the wait).
+        if [ "$fault_iter" -lt 0 ] && grep -aqF "[FAULT]" "$log"; then
+            fault_iter=$i
+        fi
+        if [ "$fault_iter" -ge 0 ] &&
+           [ $((i - fault_iter)) -ge $((FAULT_CEIL_S * 2)) ]; then
+            fault_cut=1
+            break
+        fi
+        # Forward progress is the resumed copy's own `read off=` line, not total
+        # serial growth: the kernel keeps printing between reads (measured
+        # 2026-12-04 on boot 2, 2328 of 2494 lines were not reads), so growth
+        # restarted the window faster than any sub-second stall could expire and
+        # the bound needed host contention to be reached at all. The stall is
+        # armed once the copy has produced its first read, so it cannot cut the
+        # boot before B3 has a first offset to judge; the ceiling stays absolute,
+        # so a guest that never starts still ends.
+        w_now=$(now_ms)
+        w_bytes_now=$(wc -c < "$log" 2>/dev/null || echo 0)
+        # `grep -c` already prints 0 on no match while exiting 1, so `|| echo 0`
+        # appended a SECOND line and the comparison then read "0\n0" (measured
+        # 2026-12-04 in the teeth arm: 156 'integer expression expected'). The
+        # test still evaluated false, but the wait must not depend on that.
+        w_reads_now=$(grep -ac "read off=" "$log" 2>/dev/null); [ -n "$w_reads_now" ] || w_reads_now=0
+        if [ "$w_reads_now" -gt "$w_reads" ]; then
+            w_reads=$w_reads_now
+            w_bytes=$w_bytes_now
+            w_last=$w_now
+        fi
+        if [ "$w_reads" -gt 0 ] &&
+           [ $((w_now - w_last)) -ge "$WORKLOAD_STALL_MS" ]; then
+            bound_cut=stall
+            break
+        fi
+        if [ $((w_now - w_start)) -ge "$WORKLOAD_CEIL_MS" ]; then
+            bound_cut=ceiling
+            break
+        fi
+        # A fraction-of-a-second stall is only observable if the poll is finer
+        # than the window itself; 0.5 s would have hidden every sub-second one.
+        sleep 0.1
     done
+    # Say so when the ceiling, not the teardown, ended the wait: otherwise a
+    # recording cut off mid-exit reads exactly like one whose teardown never
+    # ran, and B6/B7 blame the boot instead of this bound.
+    if [ "$fault_cut" -eq 1 ]; then
+        echo "note: ${FAULT_CEIL_S}s after the [FAULT] line and still inside its teardown (no \"frame(s) freed\") — powering off"
+    fi
+    if [ "$bound_cut" = "stall" ]; then
+        echo "note: ${WORKLOAD_STALL_S}s with no resumed read (${w_reads} read(s), ${w_bytes} log bytes) — powering off mid-workload; B4/B6/B7 judge that recording"
+    elif [ "$bound_cut" = "ceiling" ]; then
+        echo "note: ${WORKLOAD_CEIL_S}s absolute ceiling and the workload had not concluded — powering off; B4/B6/B7 judge that recording"
+    fi
+    if [ "$GROUP" -eq 1 ] && [ "$done_iter" -ge 0 ] && \
+       ! grep -aqF "[E7] group exit:" "$log"; then
+        echo "note: ${TEARDOWN_CEIL_S}s after G2-DONE and no \"[E7] group exit:\" line — powering off; G2.7 judges that recording"
+    fi
     sleep 2
     power_off
 
@@ -983,7 +1493,11 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
     echo "--- payload lines:"
     grep -aF "[ENV_PAYLOAD]" "$log" | tail -6
     echo "--- tenant lines (boot 2):"
-    grep -aE "\[backup\]|\[E7\] linux|\[FAULT\]" "$log" | tail -12
+    if [ "$GROUP" -eq 1 ]; then
+        grep -aE "G2-|\[E7\] linux|\[E7\] group exit|\[FAULT\]" "$log" | tail -20
+    else
+        grep -aE "\[backup\]|\[E7\] linux|\[FAULT\]" "$log" | tail -12
+    fi
     echo "--- copies (boot 2): $(grep -acF '[backup] Copying' "$log")  done (boot 2): $(grep -acF '[backup] Done:' "$log")  faults (boot 2): $(grep -acF '[FAULT]' "$log")"
 
     {
@@ -993,8 +1507,192 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
         echo "payload_skips=$(jval "$ard/restore.json" payload_skips)"
         echo "tooth=$(jval "$ard/restore.json" tooth)"
         echo "partition=$PID"
+        echo "group=$GROUP"
     } > "$ard/facts"
     [ -f "$ard/boot2.log" ] || fail "boot 2's serial log was not recorded"
+}
+
+# A pour that was REFUSED applied nothing: the replay stands, the contents are
+# not claimed, and nothing in the boot can be measured. The kernel names the
+# reason in the transcript — a withheld pour in env_service.c's
+# "[ENV_PAYLOAD] contents not restored ...", a refused record in
+# "[ENV_RESTORE] last refusal: ..." — and this reduces it to one line, so a
+# retry can say WHY it is retrying instead of just retrying.
+pour_refusal() {   # pour_refusal <boot log> -> the named reason on one line, or empty
+    local log="$1" line
+    line=$(grep -aF "[ENV_PAYLOAD] contents not restored" "$log" 2>/dev/null | tail -1)
+    if [ -z "$line" ]; then
+        line=$(grep -aF "[ENV_RESTORE] last refusal:" "$log" 2>/dev/null | tail -1)
+    fi
+    [ -n "$line" ] || return 0
+    printf '%s\n' "$line" | sed \
+        -e 's/^.*contents not restored for (partition [0-9][0-9]*, index [0-9][0-9]*): //' \
+        -e 's/^.*last refusal: //' \
+        -e 's/ -- the replay stands.*$//' \
+        -e 's/\.$//'
+}
+
+# ─── The live arm's one retry ───────────────────────────────────────────────
+# The gate's posture window can expire with the record's sidecars still
+# unparked on a host that is busy with something else — the teeth met this
+# window first, and a live arm that came back payloads=0 measured nothing at
+# all. So `--live` gets ONE retry on a FRESH COPY of the captured image, and
+# the refused attempt is kept and named exactly as the teeth keep theirs.
+# ONE, not "until it pours": the retry buys a second posture, never a pass.
+# `fail` on exhaustion is what makes that true — the arm reddens on a pour it
+# never got, rather than asserting a recording that holds no payload.
+live_replays() {   # live_replays <captured image> <artifact dir> -> 0 when a pour landed
+    local src="$1" ard="$2" try payloads skips reason kept kept_rel
+    for try in 1 2; do
+        cp --sparse=always "$src" "$ard/two.img" || \
+            fail "could not copy the checkpointed image for the replay"
+        IMG="$ard/two.img"
+        gate_replay "$ard/boot2.log" two '{}' "$ard"
+        payloads=$(fact "$ard" payloads)
+        [ "$payloads" = "1" ] && return 0
+        skips=$(fact "$ard" payload_skips)
+        reason=$(pour_refusal "$ard/boot2.log")
+        # Keep the refused attempt before the next one overwrites the very
+        # files that say why: the reason must outlive the retry.
+        kept="$ard/refused/two.r$try"
+        kept_rel="${kept#$ART/}"
+        mkdir -p "$kept" || fail "cannot keep the refused replay attempt"
+        for f in boot2.log facts restore.json; do
+            [ -f "$ard/$f" ] && { cp "$ard/$f" "$kept/$f" || fail "cannot keep the refused attempt's $f" ; }
+        done
+        printf '%s\n' "${reason:-no refusal line in the transcript}" > "$kept/reason"
+        if [ "$try" -lt 2 ]; then
+            echo "note: live replay attempt $try got no pour (payloads=${payloads:-?}, payload_skips=${skips:-?}) — ${reason:-no refusal line in the transcript}; kept in $kept_rel; retrying once on a fresh copy"
+        else
+            echo "note: live replay attempt $try got no pour (payloads=${payloads:-?}, payload_skips=${skips:-?}) — ${reason:-no refusal line in the transcript}; kept in $kept_rel"
+        fi
+    done
+    fail "the live replay was refused on both attempts — an empty replay measured nothing, so this is a red, not a retry (reasons kept under $ART/refused/, artifacts in $ART)"
+}
+
+assert_group() {   # TG-2d: the two-thread barrier replay
+    local d="$1" b1="$1/boot1.log" b2="$1/boot2.log"
+    local gl gid threads cap0 cap1 ad0 ad1 rsp0 rsp1 rel tmo sum n
+    local nsib reglines regs nheld unpaired hl spid
+    if [ ! -f "$b1" ] || [ ! -f "$b2" ]; then
+        bad "G2.0. the group recording needs boot1.log and boot2.log in $d"
+        return
+    fi
+
+    gl=$(grep -aF "[E7-GATE] group barrier:" "$b1" | tail -1)
+    gid=$(printf '%s\n' "$gl" | sed -n 's/.*group=\([0-9][0-9]*\).*/\1/p')
+    threads=$(printf '%s\n' "$gl" | sed -n 's/.*threads=\([0-9][0-9]*\).*/\1/p')
+    if [ -n "$gid" ] && [ "$threads" = "2" ]; then
+        ok "G2.1a. the kernel saw the whole group at one barrier before the checkpoint (group=$gid threads=2)"
+    else
+        bad "G2.1a. no 'group barrier' line with two threads — the capture was not taken at a coherent group stop (line: ${gl:-none})"
+    fi
+
+    cap0=$(grep -aF "capture: task" "$b1" | grep -aF "group=$gid thread=0" | \
+           grep -aF "kind=2" | grep -aF "form=4" | tail -1)
+    cap1=$(grep -aF "capture: task" "$b1" | grep -aF "group=$gid thread=1" | \
+           grep -aF "kind=2" | grep -aF "form=4" | tail -1)
+    if [ -n "$cap0" ] && [ -n "$cap1" ]; then
+        ok "G2.1b. both group threads were captured as FORM_FUTEX with their recorded indexes (thread 0 and 1)"
+    else
+        bad "G2.1b. the capture does not carry two kind=2/form=4 tasks for group ${gid:-?} — one thread is missing or was recorded as runnable"
+    fi
+
+    if grep -aqF "restore group $gid: created 1 held sibling(s) on one root" "$b2" && \
+       grep -aqF "HELD sibling for restore group=$gid thread=1" "$b2"; then
+        ok "G2.2. the replay create built the recorded sibling under the leader's group and one root before the pour"
+    else
+        bad "G2.2. the replay create did not build the held sibling at thread 1 under group $gid — the payload would have no second descriptor to adopt"
+    fi
+
+    # P1-A: the restore mints a pair per ADOPTED sibling, not one for the
+    # group. G2.8's no-re-clone check cannot see the difference — a restored
+    # group that kept only the group pair has the same transcript minus this
+    # announcement — so pin the registration itself: one pair per recorded
+    # sibling, announced on the child's own tid. Match on the tid the HELD
+    # line names: the pair is keyed on tid, and the kernel does not promise
+    # that a sibling's tid equals its descriptor PID.
+    nsib=$(sed -n "s/.*restore group ${gid}: created \([0-9][0-9]*\) held sibling(s).*/\1/p" "$b2" | tail -1)
+    reglines=$(grep -aF '[E7] linux: num=4C545031' "$b2")
+    regs=$(grep -acF '[E7] linux: num=4C545031' "$b2")
+    nheld=0
+    unpaired=""
+    while IFS= read -r hl; do
+        [ -n "$hl" ] || continue
+        nheld=$((nheld + 1))
+        stid=$(printf '%s\n' "$hl" | sed -n 's/.* tid=\([0-9][0-9]*\) .*/\1/p')
+        if [ -z "$stid" ]; then
+            unpaired="${unpaired}${unpaired:+ }(no tid on HELD line)"
+            continue
+        fi
+        case "$reglines" in
+            *"tid=${stid} pair registered"*) ;;
+            *) unpaired="${unpaired}${unpaired:+ }tid=${stid}" ;;
+        esac
+    done < <(grep -aF "HELD sibling for restore group=$gid thread=" "$b2")
+    if [ -n "$nsib" ] && [ "$nheld" = "$nsib" ] && [ "$regs" = "$nsib" ] && [ -z "$unpaired" ]; then
+        ok "G2.2b. the restore minted its own pair for each adopted sibling ($nsib registration(s) on tag 4C545031), not the group pair"
+    else
+        bad "G2.2b. the restored siblings did not each get a per-thread pair (siblings=${nsib:-?}, HELD lines=$nheld, registrations=$regs${unpaired:+, unpaired: $unpaired}) — they came back on the group pair and would be mute on their first forward"
+    fi
+
+    ad0=$(grep -aF "linux task 'e7.gate.user.0' adopted at" "$b2" | \
+          grep -aF "group=$gid thread=0" | grep -aF "form=4" | tail -1)
+    ad1=$(grep -aF "linux task 'e7.gate.user.0' adopted at" "$b2" | \
+          grep -aF "group=$gid thread=1" | grep -aF "form=4" | tail -1)
+    rsp0=$(printf '%s\n' "$ad0" | sed -n 's/.* rsp=\(0x[0-9a-fA-F]*\).*/\1/p')
+    rsp1=$(printf '%s\n' "$ad1" | sed -n 's/.* rsp=\(0x[0-9a-fA-F]*\).*/\1/p')
+    if [ -n "$ad0" ] && [ -n "$ad1" ] && [ -n "$rsp0" ] && [ -n "$rsp1" ] && [ "$rsp0" != "$rsp1" ]; then
+        ok "G2.3. both captured contexts were installed (leader rsp=$rsp0, sibling rsp=$rsp1), each on its own stack"
+    else
+        bad "G2.3. the replay did not adopt two distinct FORM_FUTEX contexts (leader='${ad0:-none}', sibling='${ad1:-none}')"
+    fi
+
+    rel=$(grep -aF "restored group $gid released 2 held threads together" "$b2" | tail -1)
+    tmo=$(grep -anF "G2-WORKER-TIMEOUT r=-110" "$b2" | head -1 | cut -d: -f1)
+    rel_l=$(grep -anF "restored group $gid released 2 held threads together" "$b2" | head -1 | cut -d: -f1)
+    if [ -n "$rel" ] && [ -n "$tmo" ] && [ -n "$rel_l" ] && [ "$tmo" -gt "$rel_l" ]; then
+        ok "G2.4. the barrier was restored as a wait: the group was released as one, and the worker's re-armed timeout woke it later (line $tmo after release line $rel_l)"
+    else
+        bad "G2.4. no group release followed by a worker timeout — the barrier was not re-enqueued, or a thread ran before the barrier"
+    fi
+
+    # Presence, not a line count: the serial trace can append a truncated
+    # echo of the same write to the marker's line, which is still one write.
+    if grep -aqF 'G2-SHARED=1' "$b2" && \
+       grep -aqF "G2-WORKER-WAKE w=1" "$b2" && \
+       grep -aqF "G2-MAIN-WAKE r=0" "$b2"; then
+        ok "G2.5. the pre-barrier write is visible to the sibling after restore, and the restored worker's wake reached main (w=1, main r=0)"
+    else
+        bad "G2.5. the sibling did not observe the leader's pre-barrier write, or the restored wake pair is incomplete"
+    fi
+
+    # The kernel's write trace appends a TRUNCATED copy of the same line, so
+    # take the first full 64-bit value, not the last match on the line.
+    sum=$(grep -aoE 'G2-SUM=0x[0-9a-fA-F]{16}' "$b2" | head -1 | cut -d= -f2)
+    if grep -aqF "G2-COPY=65536" "$b2" && [ "$sum" = "0xa97a7a6074da2325" ] && \
+       grep -aqF "G2-DONE" "$b2"; then
+        ok "G2.6. the resumed copy completed with the staged 64 KiB and its expected FNV-1a checksum ($sum)"
+    else
+        bad "G2.6. the resumed copy did not finish with copy=65536/sum=0xa97a7a6074da2325 (got '${sum:-none}')"
+    fi
+
+    n=$(grep -acF "[E7] group exit: group $gid" "$b2")
+    if [ "$n" -eq 1 ] && grep -aqF "torn down once" "$b2"; then
+        ok "G2.7. the group tore down exactly once after the copy"
+    else
+        bad "G2.7. expected exactly one group teardown, found $n — two roots/cap tables or a missing teardown"
+    fi
+
+    if grep -aqF '"ok":"true"' "$d/restore.json" && \
+       [ "$(fact "$d" payloads)" = "1" ] && \
+       [ "$(fact "$d" payload_skips)" = "0" ] && \
+       ! grep -aqF "[FAULT]" "$b2" && \
+       [ "$(grep -acF '[E7] clone:' "$b2")" -eq 0 ]; then
+        ok "G2.8. the restore poured (payloads=1, skips=0), no fault and no second clone/start — the resumed group did not restart"
+    else
+        bad "G2.8. the group replay did not pour cleanly, faulted, or cloned again (payloads=$(fact "$d" payloads), skips=$(fact "$d" payload_skips))"
+    fi
 }
 
 # ─── The self-kill arm: the deferred branch, observed live ─────────────────
@@ -1007,16 +1705,29 @@ gate_replay() {   # gate_replay <log> <tag> <body> <artifact-dir>
 assert_selfkill() {
     local d="$1"
     local b="$d/boot1.log"
-    local stop exitl n tl el stop_span stop_deep
+    local stop exitl n tl el stop_span stop_deep sk_pid defer_line
     if [ ! -f "$b" ]; then
         bad "S1. the self-kill boot has no log at $b"
         return
     fi
-    if grep -aqF "[E7-GATE] self-kill:" "$b" && \
-       grep -aqE '\[PROC\] PID [0-9]+ kill deferred \(running\)' "$b"; then
-        ok "S1. the kill was requested while the tenant was RUNNING and process_kill() deferred it ($(grep -aoE 'self-kill: process_kill\(pid=[0-9]+\)' "$b" | head -1))"
+    # process_kill() has TWO deferral messages, and the gate tenant reaches the
+    # first one: it is a Linux thread-group leader, so kernel/process.c's group
+    # branch prints "group N kill deferred (member P running)" and returns
+    # before the non-group branch's "PID P kill deferred (running)". Both state
+    # the same thing — the task the stop asked to kill was RUNNING and was
+    # deferred — so both are accepted, and the pid they name must be the pid
+    # the request named: a deferral of some other task proves nothing.
+    sk_pid=$(grep -aoE 'self-kill: process_kill\(pid=[0-9]+\)' "$b" | head -1 | grep -oE '[0-9]+')
+    defer_line=""
+    if [ -n "$sk_pid" ]; then
+        defer_line=$(grep -aoE "\[PROC\] (PID $sk_pid kill deferred \(running\)|group [0-9]+ kill deferred \(member $sk_pid running\))" "$b" | head -1)
+    fi
+    if grep -aqF "[E7-GATE] self-kill:" "$b" && [ -n "$defer_line" ]; then
+        ok "S1. the kill was requested while the tenant was RUNNING and process_kill() deferred it ($(grep -aoF "[E7-GATE] self-kill: process_kill(pid=$sk_pid)" "$b" | head -1); ${defer_line})"
+    elif [ -z "$sk_pid" ]; then
+        bad "S1. no self-kill request line naming a pid — the stop arm did not fire"
     else
-        bad "S1. the self-kill request or its deferral line is missing — the stop arm did not fire, or process_kill() did not see the task RUNNING"
+        bad "S1. the kill of pid $sk_pid was not deferred as RUNNING — no 'PID $sk_pid kill deferred (running)' and no 'group N kill deferred (member $sk_pid running)': process_kill() did not see the task RUNNING"
     fi
     if grep -aqE "\[PROC\] PID [0-9]+ '[^']*' deferred teardown \(killed while running\)" "$b"; then
         ok "S2. the scheduler's deferred branch tore the tenant down ($(grep -aoE "\[PROC\] PID [0-9]+ '[^']*' deferred teardown" "$b" | head -1))"
@@ -1072,9 +1783,29 @@ if [ "$SELF" -eq 1 ]; then
     api "$WD/create.json" -X POST -d '{"index":1}' "$BASE/api/partition/$PID/env" || fail "POST env"
     echo "create: $(cat "$WD/create.json")"
 
-    for i in $(seq 1 480); do
+    # The request lands when the TENANT's own read reaches the copy continuation
+    # -- a fact about the guest's throughput, not about the self-kill case -- so
+    # this wait has the stop wait's shape: a stall window restarted by any
+    # serial growth, with an absolute ceiling. The fixed 240 s this used to be
+    # (480 x 0.5 s) failed a healthy boot on a loaded host (measured 2026-12-01,
+    # -accel kvm: the tenant was still inside its signal frames' syscalls when
+    # the loop's count ran out, it powered the VM off anyway, and S1-S4 reddened
+    # for a stop that had not happened yet, with no line saying so). The
+    # clauses are untouched; only how long the arm waits for its own subject is.
+    sk_start=$(date +%s); sk_last=$sk_start; sk_bytes=0; sk_now=0; sk_bytes_now=0
+    while :; do
         grep -aqF "deferred teardown (killed while running)" "$L1" && break
         kill -0 "$QPID" 2>/dev/null || fail "QEMU exited before the deferred teardown"
+        sk_now=$(date +%s)
+        sk_bytes_now=$(wc -c < "$L1" 2>/dev/null || echo 0)
+        if [ "$sk_bytes_now" -gt "$sk_bytes" ]; then
+            sk_bytes=$sk_bytes_now
+            sk_last=$sk_now
+        fi
+        [ "$((sk_now - sk_last))" -lt "$STOP_STALL_S" ] || \
+            fail "the tenant never reached the stop the self-kill is requested at (no guest progress for ${STOP_STALL_S}s; $sk_bytes_now log bytes; ceiling ${STOP_CEIL_S}s)"
+        [ "$((sk_now - sk_start))" -lt "$STOP_CEIL_S" ] || \
+            fail "the tenant never reached the stop the self-kill is requested at (${STOP_CEIL_S}s ceiling; last progress $((sk_now - sk_last))s ago)"
         sleep 0.5
     done
     sleep 1
@@ -1090,12 +1821,33 @@ if [ "$SELF" -eq 1 ]; then
     exit 0
 fi
 
-if [ "$LIVE" -eq 1 ]; then
+if [ "$GROUP" -eq 1 ]; then
     rm -f "$IMG"
     truncate -s 10G "$IMG" || fail "could not make the NVMe image"
     gate_capture
     L2="$ART/boot2.log"
-    gate_replay "$L2" two '{}' "$ART"
+    gate_replay "$L2" group-two '{}' "$ART"
+
+    echo "=== TG-2d group clauses (the recording is reusable with --replay $ART) ==="
+    assert_group "$ART"
+
+    if [ "$fails" -ne 0 ]; then
+        echo "e7_gate_check: $fails group clause(s) failed; artifacts in $ART"
+        exit 1
+    fi
+    echo "e7_gate_check: the two-thread group replay passes — artifacts in $ART"
+    exit 0
+fi
+
+if [ "$LIVE" -eq 1 ]; then
+    rm -f "$IMG"
+    truncate -s 10G "$IMG" || fail "could not make the NVMe image"
+    gate_capture
+    # The capture, before any replay writes to the image it holds: the retry
+    # needs the post-checkpoint bytes as the capture left them, not as the
+    # refused boot left them.
+    CAP_IMG="$IMG"
+    live_replays "$CAP_IMG" "$ART"
 
     echo "=== gate clauses (the recording is reusable with --replay $ART) ==="
     assert_artifacts "$ART"
@@ -1130,27 +1882,11 @@ retries=0
 # A replay whose pour was REFUSED never applied its tooth: all four breaks
 # live in the pour or in the forward path after it. Such a boot is not a
 # tooth's red, so this arm retries it ON A FRESH COPY — bounded, and printed
-# with the reason the transcript names. Attribution is part of the retry: the
-# kernel states a withheld pour in "[ENV_PAYLOAD] contents not restored ..."
-# and a refused record in "[ENV_RESTORE] last refusal: ...", and the attempt's
-# own transcript is kept under $TC/refused/ before the next attempt's
-# directory replaces it, so the counters are never the only account of why a
-# replay came back empty. A pour that refuses EVERY attempt fails the run
-# instead of being retried away.
-pour_refusal() {   # pour_refusal <boot log> -> the named reason on one line, or empty
-    local log="$1" line
-    line=$(grep -aF "[ENV_PAYLOAD] contents not restored" "$log" 2>/dev/null | tail -1)
-    if [ -z "$line" ]; then
-        line=$(grep -aF "[ENV_RESTORE] last refusal:" "$log" 2>/dev/null | tail -1)
-    fi
-    [ -n "$line" ] || return 0
-    printf '%s\n' "$line" | sed \
-        -e 's/^.*contents not restored for (partition [0-9][0-9]*, index [0-9][0-9]*): //' \
-        -e 's/^.*last refusal: //' \
-        -e 's/ -- the replay stands.*$//' \
-        -e 's/\.$//'
-}
-
+# with the reason the transcript names (pour_refusal, shared with --live).
+# Attribution is part of the retry: the attempt's own transcript is kept under
+# $TC/refused/ before the next attempt's directory replaces it, so the
+# counters are never the only account of why a replay came back empty. A pour
+# that refuses EVERY attempt fails the run instead of being retried away.
 replay_for_tooth() {   # <name> <tag-base> <body> -> 0 when the pour landed
     local name="$1" tag="$2" body="$3" try payloads skips reason kept kept_rel
     for try in 1 2 3; do

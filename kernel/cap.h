@@ -200,6 +200,13 @@
 #define CAP_ERANGE      (-9)
 #define CAP_ENOSYS      (-10)
 #define CAP_ECONFLICT   (-11)
+#define CAP_EINTR       (-33)   /* a parked forward was interrupted by a
+                                 * signal whose handler runs without
+                                 * SA_RESTART (E7 increment 27): the one
+                                 * code whose whole meaning is "retry me".
+                                 * -33, not -21: M1's network family took
+                                 * -21..-32 above, and the sidecar's E_INTR
+                                 * is the same number on the wire. */
 #define CAP_EPERM       (-12)   /* caller lacks authority for the operation
                                  * (e.g. a non-sidecar process calling
                                  * SYS_SLS_CREATE_SIDECAR — POSIX-Environments E2) */
@@ -1063,6 +1070,22 @@ struct SidecarManifest {
 #define SIDECAR_MANIFEST_FLAG_GATE 0x0002u
 #define SIDECAR_BIB_FLAG_GATE      0x4u
 
+/* POSIX-Environments E3: the E3 profile. The E3 init sets this manifest
+ * bit on its system POSIX manifest when it was built with e3_envs, and the
+ * create copies it into the BIB (BOOT_INFO_FLAG_E3_PROFILE,
+ * user/proto/src/bootinfo.rs). It is a profile selector, not a grant: the
+ * system sidecar uses it to skip the E7 census workload (native probes and
+ * the first-user measurement) on an image whose boot already carries
+ * tenant environments, so that work cannot compete with tenant boot for
+ * the drop-proof wire. The plain E7 image never sets it, so its census
+ * still runs. */
+#define SIDECAR_MANIFEST_FLAG_E3_PROFILE 0x0004u
+/* The live Go gate's fixed arena (user/proto FLAG_GO_ARENA): a Linux ELF
+ * child's stack sits just below 0xc000000000 and its heap starts there,
+ * matching Go 1.25.1's first arena hint. No authority; a layout selector. */
+#define SIDECAR_MANIFEST_FLAG_GO_ARENA 0x0008u
+#define SIDECAR_BIB_FLAG_E3_PROFILE      0x8u
+
 /* E6: the sidecar's OWN identity, the third thing a sidecar cannot otherwise
  * observe. Until now a sidecar could not learn what the kernel called it: the
  * BIB carried cap NAMES ("console", "budget") but never the manifest's NAME
@@ -1223,9 +1246,21 @@ struct SLSLinuxSyscallRequest;   /* kernel/linux_abi.h — named here so this
                                   * validates against. */
 int      k_linux_forward(uint32_t pid, uint16_t ch_w, uint16_t ch_r,
                          const void* msg, uint32_t msg_len);
+/* P1-A: teach the environment's sidecar a thread's own pair, on the group
+ * pair it already polls, carrying the SIDE CAR's two ends. Never answered. */
+int      k_linux_thread_pair_announce(uint32_t leader_pid, uint32_t tid,
+                                      uint16_t far_r, uint16_t far_w);
 uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num);
 int      cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
                                  uint16_t* out_ch_r);
+/* P1-A: the group's own pair (the one whose channel has this pid as an end)
+ * and one thread's own pair, minted between that pair's far end and `tid`. */
+int      cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer);
+int      cap_linux_group_pair(uint32_t leader_pid, uint16_t* out_w,
+                              uint16_t* out_r);
+int      cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid,
+                               uint16_t* out_w, uint16_t* out_r,
+                               uint16_t* out_far_r, uint16_t* out_far_w);
 
 /* POSIX-Environments E1: the boot-context flags written into every BIB this
  * kernel fills (SIDECAR_BIB_FLAG_*). Set once at boot — kernel_main sets

@@ -264,8 +264,12 @@ jobs:
       # invisible because the build-host job (kernel-guards) died at its
       # build step before reaching its smokes. run_source_smokes.sh keeps
       # the source-only set green on its own, and fails any smoke that
-      # cannot run without being on its build-needed exclusion list.
-      - name: Source-only guard teeth (all smokes that need no build)
+      # cannot run without being on its build-needed exclusion list. It
+      # also appends tests/run_cluster_harness.sh — the source-only
+      # launcher harness (stub qemu/make/grub, no build) — so the
+      # launcher's arms, including the sidecar RAM floor, run on every
+      # push instead of only on a build host.
+      - name: Source-only guard teeth (smokes + launcher harness)
         run: bash tests/run_source_smokes.sh
         working-directory: aerosls2
 
@@ -675,10 +679,10 @@ jobs:
     # on every push (the five live-cluster guards -- entropy_boot_diversity,
     # partition_reannounce_live, partition_ownedset_gc_live, failover_adoption,
     # failover_2node -- still report their owed skips: they need a live cluster).
-    # The E3 multi-instance guard is also GUARD-KIND: runtime but is NOT one of
-    # those skips: this job builds sls_operating_system_e3.iso for it a step
-    # earlier, so it boots the two-tenant image here for real. Then it
-    # boots the
+    # The E3 multi-instance guard is also GUARD-KIND: runtime, but this job
+    # builds sls_operating_system_e3.iso for it and names it in
+    # REQUIRE_RUNTIME below, so run_checks.sh boots it for real and an abort
+    # fails instead of being reported as an owed skip. Then the job boots the
     # ISO under QEMU and checks the service end to end: the kernel's first
     # serial banner must appear, and its webapp must answer /api/health on
     # the forwarded port (the exact endpoint deploy.sh gates on) — proving
@@ -889,10 +893,11 @@ jobs:
       # always exited 2 and run_checks.sh reported it as an owed RUNTIME skip —
       # "needs a live cluster" — which is why the guard sat red on main for a
       # week: a broken boot check and a check nobody runs hiding behind each
-      # other. Built here, BEFORE the guards step, so `run_checks.sh
-      # --require-all` runs it for real and fails the job if E3 regresses.
-      # The Rust bare-metal toolchain step above is what makes this build
-      # possible at all (it cross-builds for x86_64-unknown-none).
+      # other. Built here, BEFORE the guards step, and named in REQUIRE_RUNTIME
+      # there: `run_checks.sh --require-all` boots it for real, and a missing
+      # ISO or QEMU fails the step instead of becoming an owed skip. The Rust
+      # bare-metal toolchain step above is what makes this build possible at
+      # all (it cross-builds for x86_64-unknown-none).
       - name: Build the E3 ISO (init with e3_envs) for the multi-instance guard
         run: make X86_CC=gcc X86_LD=ld x86-iso-e3
         working-directory: aerosls2
@@ -908,6 +913,12 @@ jobs:
         working-directory: aerosls2
 
       - name: Run all guards with --require-all (every build-run guard must pass)
+        env:
+          # E3 is registered GUARD-KIND: runtime, but its prerequisite here is
+          # the image built above, not a live cluster. Naming it makes an abort
+          # a failure instead of an owed runtime skip. deploy.sh leaves this
+          # unset, so its runtime skips keep their deploy-gate meaning.
+          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh
         run: bash tests/run_checks.sh --require-all
         working-directory: aerosls2
 
@@ -1024,6 +1035,137 @@ jobs:
           fi
           echo "OK: kernel booted from the ISO and /api/health answered"
         working-directory: aerosls2
+
+      # ─── TG-2d: the two-thread checkpoint/restore arm, live ─────────────
+      # The E7 gate's live arms need make + QEMU, so they do not run in
+      # `verify`; what ran nowhere was TG-2d's group arm: the two-thread
+      # barrier capture, the two-boot replay, and G2.1a–G2.8's assertions
+      # existed only as a hand-run command. A regression in the replay create
+      # (the held siblings, the exact-index join, the whole-group release) or
+      # in the payload's futex re-enqueue therefore failed only on a host
+      # where somebody remembered to run it — the exact silent rot this job
+      # exists to end. This step runs the arm its own way: source clauses
+      # first (cheap, and already run by run_checks.sh on every push), then
+      # its own `E7_GROUP_CKPT=1` image build, one capture boot, one replay
+      # boot, and the group clauses. It does NOT reuse the plain ISO: the
+      # group workload is a build-time sidecar profile, and a shipped image
+      # must never carry it. `timeout-minutes` bounds a wedged boot; the arm
+      # itself also bounds each wait.
+      - name: TG-2d group checkpoint live arm (two threads, one barrier, one replay)
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-group-artifacts
+        run: bash tests/thread_group_ckpt_check.sh --live
+        working-directory: aerosls2
+        timeout-minutes: 40
+
+      # ─── E7 gate: the live run, and its teeth ────────────────────────────
+      # B1–B7 and D1–D2 are the clauses the Linux ABI shim's gate is accepted
+      # on, and the four breaks (descriptor, no-fd, no-heap, fs_base) are the
+      # proof those clauses can fail. Both existed only as hand runs on a build
+      # host: tests/e7_gate_check.sh said so in its own header, and a replay or
+      # a tooth that rotted between runs failed only where somebody remembered
+      # to type the command. This job is where they can run (make + QEMU), so
+      # both arms run here on every push, after TG-2d — the same reasoning that
+      # put that arm here, one gate over.
+      #
+      # Each arm builds its OWN image, exactly as TG-2d does: --live compiles
+      # the drill profile (`E7_SLOW_BOOT=1`, which makes the replay's boot
+      # outlast the old fixed wait bound with a sidecar RUNNING) and --teeth
+      # compiles the tooth profile (`E7_TOOTH=1`); both are build-time sidecar
+      # profiles, and a shipped image must never carry one. The plain ISO from
+      # the step above is therefore not reused. The two builds are incremental
+      # after the E3 ISO step, so the arms pay the config-stamp rebuild, not a
+      # cold tree.
+      #
+      # `timeout-minutes` bounds a wedged boot the way TG-2d's does. Each arm
+      # already bounds its own waits (the resumed workload's 900 s no-progress
+      # window under an 1800 s ceiling, the drill's progress-bounded spawn
+      # window, three attempts per tooth), but a QEMU
+      # that never reaches its markers under TCG must not hold the single
+      # runner. The ceilings are the measured runs with headroom: --live takes
+      # ~15 min on this host and --teeth ~40 (one capture, five replays, of
+      # which the 512 KiB firstuser build is the slow part). E7G_ARTIFACTS
+      # keeps each arm's boot logs, facts and route reports under the runner's
+      # temp dir, so a red clause can be read after the job instead of re-run.
+      #
+      # `if: !cancelled()` is what keeps these arms from being SKIPPED rather
+      # than run. GitHub skips every remaining step once one fails, and this
+      # job's steps 11–14 (the guards, the 61 smokes, the service smoke,
+      # TG-2d) run before the E7 arms; a red guard therefore retired all three
+      # arms without ever attempting them, which is how "the arm runs on every
+      # push" stayed true on paper while the recordings below stopped being
+      # produced (runs 46779959821 and 46893081773 both ended at the guards
+      # step with steps 15–17 skipped). The condition does not make an arm
+      # pass: if a prerequisite that the arm needs (checkout, the build tools,
+      # the Rust toolchain) failed, the arm runs and fails with its own output
+      # instead of vanishing from the run. The three arms are ~6, ~12 and ~2
+      # minutes on this host, so running them after an unrelated red costs
+      # little and buys the evidence.
+      - name: E7 gate live arm (drill build, one capture, one replay, B1–B7 + D1–D2)
+        if: ${{ !cancelled() }}
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-live
+        run: bash tests/e7_gate_check.sh --live
+        working-directory: aerosls2
+        timeout-minutes: 40
+
+      - name: E7 gate teeth arm (one capture, five replays, four breaks by name)
+        if: ${{ !cancelled() }}
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-teeth
+        run: bash tests/e7_gate_check.sh --teeth
+        working-directory: aerosls2
+        timeout-minutes: 60
+
+      # `--selfkill` is the gate's third live arm and the only one nothing else
+      # covers: process_kill's deferred branch — a stop that asks for the
+      # RUNNING tenant's own death, the scheduler's sweep of it, and the exit
+      # scan taken at that teardown — is reached by no recorded replay, because
+      # every replay's kill targets a parked task. S1–S5 therefore had no
+      # witness but a hand run. Its knob is gate-only (`E7_SELFKILL=1`, like the
+      # drill's and the teeth's), so it builds its own image instead of reusing
+      # the plain ISO: a plain image carries no request line and would red S1
+      # for the wrong reason. One boot, no checkpoint — the lightest of the
+      # three arms after its image build — so its ceiling (30 min) is headroom
+      # rather than a measurement of its own. E7G_ARTIFACTS keeps its serial
+      # log and route bodies under the runner's temp dir so a red clause can be
+      # read after the job.
+      - name: E7 gate self-kill arm (E7_SELFKILL=1 build, one boot, deferred teardown S1–S5)
+        if: ${{ !cancelled() }}
+        env:
+          E7G_ARTIFACTS: ${{ runner.temp }}/e7-gate-selfkill
+        run: bash tests/e7_gate_check.sh --selfkill
+        working-directory: aerosls2
+        timeout-minutes: 30
+
+      # E7G_ARTIFACTS keeps the arms' evidence under ${{ runner.temp }}, which
+      # the runner clears between jobs and which nobody can read from the run
+      # page. Uploading it is what makes the recording durable after the fact;
+      # `if: !cancelled()` so a red arm (or an earlier red step that let the
+      # arms run) still leaves its boot logs behind. The paths are the
+      # transcripts, facts and route reports ONLY: each arm's work dir also
+      # holds its sparse 10 GiB NVMe images, and those are scratch, not
+      # evidence. `if-no-files-found: warn` because an arm that failed before
+      # boot leaves nothing to keep, and that absence is already narrated by
+      # the arm's own step.
+      - name: Keep the E7 gate arms' artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e7-gate-artifacts
+          path: |
+            ${{ runner.temp }}/e7-gate-live/boot*.log
+            ${{ runner.temp }}/e7-gate-live/facts
+            ${{ runner.temp }}/e7-gate-live/restore.json
+            ${{ runner.temp }}/e7-gate-live/refused/**
+            ${{ runner.temp }}/e7-gate-teeth/boot*.log
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/boot*.log
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/facts
+            ${{ runner.temp }}/e7-gate-teeth/teeth/*/restore.json
+            ${{ runner.temp }}/e7-gate-teeth/teeth/refused/**
+            ${{ runner.temp }}/e7-gate-selfkill/boot*.log
+          if-no-files-found: warn
+          retention-days: 14
 
       # P1b's gate (POSIX-Environments v0.2 §10, step 2): a file larger than
       # 71 168 bytes survives a reboot and is charged to the partition. The
@@ -1540,12 +1682,21 @@ jobs:
             tail -30 boot_rv.log >&2
             exit 1
           }
-          # 18 total = the smoke's 3 (A cold start, B, A reload) + the
-          # ready-queue demo's 15 (one per slice). Was -eq 3 from part 2
-          # until the demo's slices added theirs — a latent CI break the
-          # cadence stress work surfaced and fixed.
-          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv.log)" -eq 18 ] || {
-            echo "FAILED: expected exactly 18 lazy-saves (3 smoke + 15 demo slices)" >&2
+          # The smoke's 3 (A cold start, B, A reload) + the demo's own
+          # count. The demo saves exactly one owner row per armed slice
+          # start — the slices whose first fadd began with FS Off — and
+          # that is not the rotation count on a host that lets ticks land
+          # mid-work, so this is not the constant 18. Pin the
+          # RELATIONSHIP: every lazy-save in the run is the smoke's 3 plus
+          # the demo's count.
+          demo_lazy=$(grep -aoE 'lazy-saves during demo: [0-9]+' boot_rv.log | tail -1 | grep -oE '[0-9]+$' || true)
+          [ -n "$demo_lazy" ] || {
+            echo "FAILED: the ready-queue demo printed no lazy-save count" >&2
+            tail -30 boot_rv.log >&2
+            exit 1
+          }
+          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv.log)" -eq $((3 + demo_lazy)) ] || {
+            echo "FAILED: the run's lazy-saves are not the smoke's 3 + the demo's $demo_lazy" >&2
             tail -30 boot_rv.log >&2
             exit 1
           }
@@ -1567,9 +1718,12 @@ jobs:
           # rotates the running task (rv_scheduler_tick swaps the
           # trap-frame ctx image; the coroutine switch is left to the
           # boot-context entry/handoff only). FP state rides the fp_save
-          # owner rows, one lazy-save per slice = exactly 15 more after
-          # the smoke's 3, the preemption accounting (one tick rotation
-          # per slice boundary per task) is the same 15, and the
+          # owner rows, one lazy-save per slice whose first fadd began with
+          # FS Off (a mid-work entry keeps FS dirty and arms no trap), so
+          # this is NOT pinned to 15 — the demo's own line carries the
+          # count, and the total below is 3 + it. The
+          # preemption accounting (one tick rotation
+          # per slice boundary per task) is still exactly 15, and the
           # FAIRNESS probe holds at the ALL-HEAVY extreme: every task
           # ran the same 10x-heavy per-slice LCG work (1,000,000 each;
           # acc 0xf2dc5340 all three — the host-precomputed teeth) yet
@@ -1591,7 +1745,7 @@ jobs:
             tail -30 boot_rv.log >&2
             exit 1
           }
-          grep -a "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: 15 PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 (equal) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv.log || {
+          grep -aE "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: [0-9]+ \(armed [0-9]+\) PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 \(equal\) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv.log || {
             echo "FAILED: the ready-queue final rows/count did not hold in S-mode" >&2
             tail -30 boot_rv.log >&2
             exit 1
@@ -1674,9 +1828,16 @@ jobs:
             tail -30 boot_rv_m.log >&2
             exit 1
           }
-          # 18 total = the smoke's 3 + the demo's 15 per-slice lazy-saves.
-          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv_m.log)" -eq 18 ] || {
-            echo "FAILED: expected exactly 18 lazy-saves (3 smoke + 15 demo slices)" >&2
+          # The smoke's 3 + the demo's own count, same relationship as the
+          # S-mode leg: one lazy-save per armed slice start.
+          demo_lazy=$(grep -aoE 'lazy-saves during demo: [0-9]+' boot_rv_m.log | tail -1 | grep -oE '[0-9]+$' || true)
+          [ -n "$demo_lazy" ] || {
+            echo "FAILED: the ready-queue demo printed no lazy-save count" >&2
+            tail -30 boot_rv_m.log >&2
+            exit 1
+          }
+          [ "$(grep -ac '\[FP\] lazy-save:' boot_rv_m.log)" -eq $((3 + demo_lazy)) ] || {
+            echo "FAILED: the run's lazy-saves are not the smoke's 3 + the demo's $demo_lazy" >&2
             tail -30 boot_rv_m.log >&2
             exit 1
           }
@@ -1690,8 +1851,8 @@ jobs:
           }
           # Design B part 3 + preemption follow-up: the three-task FP
           # ready queue on the bare-metal path too — the same preemptive
-          # tick-handler rotation + FP owner rows, 15 per-slice
-          # lazy-saves and 15 preemptions after the smoke's 3, plus the
+          # tick-handler rotation + FP owner rows (one lazy-save per armed
+          # slice start) and 15 preemptions after the smoke's 3, plus the
           # fairness probe (all-heavy extreme with exact accounting),
           # all at the tightened 2ms tick cadence (with the batched
           # preempt log + shortened lazy-save line keeping the print
@@ -1706,7 +1867,7 @@ jobs:
             tail -30 boot_rv_m.log >&2
             exit 1
           }
-          grep -a "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: 15 PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 (equal) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv_m.log || {
+          grep -aE "\[TASK\] fp_save rows: A=0x4014000000000000 B=0x4004000000000000 C=0x3ff4000000000000 PASS; lazy-saves during demo: [0-9]+ \(armed [0-9]+\) PASS; preemptions: 15 PASS; work: 1000000/1000000/1000000 \(equal\) PASS; acc: 0x00000000f2dc5340/0x00000000f2dc5340/0x00000000f2dc5340 PASS" boot_rv_m.log || {
             echo "FAILED: the ready-queue final rows/count did not hold in M-mode" >&2
             tail -30 boot_rv_m.log >&2
             exit 1
@@ -1881,6 +2042,25 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "4 passed, 0 failed" || {
             echo "FAILED: RV64 FP gate teeth — a deliberate FP violation slipped through" >&2
+            exit 1
+          }
+          # The ready-queue demo's lazy-save count is keyed to the ARMED
+          # slice starts (each slice whose first fadd began with FS Off),
+          # not to a constant — so its teeth are a LOST save (delta one
+          # short) and a DOUBLED one (delta one over), which must each turn
+          # the demo's own line, and the ready-queue verdict, red while the
+          # clean kernel stays green.
+          # tools/simi/tests/rv64_fp_lazy_count_smoke.sh mutates the one
+          # g_fp_lazy_count++ in arch/riscv/trap_riscv.c, rebuilds, and
+          # proves each mutation on BOTH boot paths the two boots below
+          # grep — the S-mode OpenSBI leg and the bare-metal M-mode leg —
+          # asserting the line flipped the right way on each, then
+          # restores. A mutation that only reddened one leg would leave the
+          # other leg's guard unproven.
+          out=$(bash tools/simi/tests/rv64_fp_lazy_count_smoke.sh 2>&1) || true
+          echo "$out"
+          echo "$out" | grep -q "4 passed, 0 failed" || {
+            echo "FAILED: RV64 FP lazy-save count teeth — a lost or doubled save slipped through" >&2
             exit 1
           }
 

@@ -70,10 +70,15 @@ ORACLE_NOW=1786492800  # 2026-08-12T00:00:00Z, the oracle's fixed clock
 # OpenSSL verifies validity against the real clock. The oracle signs at
 # ORACLE_NOW, so every verify below must use -attime or the fixed 90-day leaf
 # silently becomes an expiry test after 2026-11-10.
+# kernel/stubs.c's fault path (the E7 signal work) calls linux_abi.c's
+# linux_fault_act_index/linux_fault_sig_plan/linux_user_copy_in, so that file
+# is linked for real -- the links must exist, and handle_page_fault is
+# unreachable from certificate generation (process_find_current() is NULL).
 $CC -Wall -Wextra -std=c11 -DSLS_BUILD_EPOCH=${EPOCH}ull \
     -I kernel -I net -I . -I vendor/mbedtls/include -o "$BUILD/oracle" \
     tests/tls_cert_oracle.c tests/tls_cert_oracle_stubs.c \
     kernel/tls_cert.c kernel/rtc.c kernel/tls_platform.c kernel/stubs.c \
+    kernel/linux_abi.c \
     "$BUILD/libmbedtls_host.a" || { echo "FAIL  linking the oracle"; exit 1; }
 
 CRT="$BUILD/crt.der"; KEY="$BUILD/key.der"; CA="$BUILD/ca.der"
@@ -146,6 +151,10 @@ PY
 # negative cases are what make the positives mean anything: a test that only
 # ever asserts success cannot tell you it is capable of failing.
 openssl x509 -inform DER -in "$CRT" -out "$BUILD/crt.pem" 2>/dev/null
+# Judge at the oracle's clock, not the host's. The leaf is minted for
+# 2026-08-12 with a 90-day life, so a real-clock verify turns this positive
+# into "certificate has expired" at 2026-11-10T00:00:00Z -- a statement about
+# the wall clock, not about the SAN.
 name_ok=1
 for h in localhost; do
     openssl verify -attime "$ORACLE_NOW" -CAfile "$BUILD/ca.pem" -verify_hostname "$h" \
