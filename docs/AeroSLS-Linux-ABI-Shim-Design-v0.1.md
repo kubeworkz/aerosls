@@ -4097,8 +4097,11 @@ delivery.
   `SIGHAND-OK` and then performs the soft case's marker write and its
   fault. Nothing the probe proved before was dropped, and the fault at the
   end now happens in ring-3 code the kernel jumped to.
-- **What the boot shows** (`tests/linux_signal_probe_check.sh`, serial
-  transcript saved to `/tmp/e7_signal_probe_boot.log`):
+- **What the boot shows** (`tests/linux_signal_probe_check.sh`, which copies
+  its serial log to `/tmp/e7_signal_probe_boot.log` on every run; that copy
+  is machine-local and uncommitted, and `evidence/` holds none, so the lines
+  below record the increment's boot rather than a committed transcript — a
+  copy of that log under `evidence/` is what would commit them):
 
   ```
   [E7] sig 10 (code 0) -> handler 400000000427, frame 400000004c98, mask 200
@@ -4167,8 +4170,9 @@ deletes the row to prove the clause reddens.
   The park bridge gained word 15 (`CapParkCtx` is 128 bytes, asserted where
   it is defined), the resume loads `120(%1)`, and a delivery installs 0 there.
   Guard P15 and tooth t156 pin it.
-- **The boot** (`tests/linux_signal_probe_check.sh`, transcript
-  `/tmp/e7_signal_probe_boot.log`). The probe's handler now ends by jumping
+- **The boot** (`tests/linux_signal_probe_check.sh`, whose
+  `/tmp/e7_signal_probe_boot.log` copy is the same uncommitted one §10.19
+  names; `evidence/` holds none). The probe's handler now ends by jumping
   to its restorer instead of into the soft case's death, and the code after
   the `tkill` is where the return lands:
 
@@ -4266,7 +4270,10 @@ What this does *not* prove: that a 15 carrying a *forged* frame in a task
 that never had a delivery is refused by the kernel too. The kernel's own
 `linux_sig_active` guard in `linux_sig_return_apply` refuses that shape after
 the gate, and this boot's refusal never reaches it because the sidecar answers
-first.
+first. This section rests on the same uncommitted boot: the check leaves
+`/tmp/e7_signal_probe_boot.log` (§10.19) and `evidence/` holds no copy, so
+the one-restore-line and marker-order claims are the increment's record of
+that run; a committed copy of the log would evidence them.
 
 ### 10.23 What has landed — increment 30 (the thread-exit glue)
 
