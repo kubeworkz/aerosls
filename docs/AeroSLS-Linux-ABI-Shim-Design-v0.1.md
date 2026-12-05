@@ -4437,7 +4437,7 @@ is what the live arm asserts.
 The two arms use different word offsets (`0x78` / `0x58`) so a boot log
 identifies which path produced a clear without guessing from ordering alone.
 
-Building the arms found two more real defects, both fixed here:
+Building the arms found three more real defects, all fixed here:
 
 - **The fault path dropped its own words before the glue.** `process_exit()`
   calls `proc_clear_resume_state()` — which zeroes `linux_clear_tid` and
