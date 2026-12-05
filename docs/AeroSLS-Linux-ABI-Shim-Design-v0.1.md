@@ -2896,11 +2896,28 @@ with no payload" and refused `-EPROTO` (the copy died on its last read);
 `linux_reply_zero_ok` now names the two count-truth numbers whose zero IS
 the answer — read and getdents64 — and the host test pins read as one and
 stat/clock as not. The tenant's environment console has no reader in this
-run, so the gate profile mirrors the child's bytes to the serial log;
-without that, the workload's lines are buffered and the run looks silent.
-And a MEM marker cap is refused as an overlap with the tenant's budget
-object, so the profile rides the manifest flags bit into the BIB instead —
-no authority added, no overlapping object.
+run, so the gate profile mirrors the child's bytes to the serial log (its
+mirror lives in the Linux write arm, `user/sidecar/src/linux.rs`); without
+that, the workload's lines are buffered and the run looks silent. And a MEM
+marker cap is refused as an overlap with the tenant's budget object, so the
+profile rides the manifest flags bit into the BIB instead — no authority
+added, no overlapping object.
+
+**The console-mirror rule, and why the plain drain is narrower (2026-12-05).**
+A plain (non-gate) environment's console is mirrored to the serial log only
+when the sidecar carries an identity (`caps.identity.is_some()`) — that is,
+only for a tenant, whose console is the environment's own and has no other
+reader. The mirror sits in the sidecar's console drain, ahead of the send
+into the environment's console channel, so the serial order matches the
+attach order. A *system* POSIX sidecar (`aerosls.posix.0`, identity absent)
+is not mirrored: its console already reaches the kernel's own serial
+transcript, so mirroring it at the drain would print every byte twice in
+the boot shapes that run one. The gate profile is unchanged: its mirror was
+never in the drain — it stays in the Linux write arm — and the gate branch
+of the drain still prints only the identity line. `tests/e7_gate_check.sh`
+clause G11 pins both halves (the identity guard, a single mirror placed
+before the channel send, and a gate branch free of mirrors); the gate's own
+live run passes all 20 clauses with the clause in place.
 
 This is the work half only: no checkpoint, restore or byte comparison was
 attempted, and increments 20–22 remain the owners of the cycle and the
