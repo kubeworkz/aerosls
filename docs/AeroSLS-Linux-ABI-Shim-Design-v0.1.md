@@ -5086,7 +5086,16 @@ validator, the exit glue, and the robust walk.
   allowlist"); `tests/linux_syscall_table_host_test.c` pins row 435 and the
   new length; `tests/linux_personality_check.sh` clause **Z7** and
   `tests/thread_group_check.sh` **C2b** pin the shapes at source; the host
-  suite and `tools/syntax_check_all.sh` (133/133) pass.
+  suite and `tools/syntax_check_all.sh` (133/133) are reported as passing,
+  but neither run is recorded here. The 133 is the script's own arithmetic,
+  not a stored result: it extracts `X86_C_SRC` from `make -pn` (`:46`),
+  counts the list as it checks it (`:55`) and prints
+  `$((count - fail))/$count` (`:77`), so the figure tracks whatever the
+  Makefile lists when it runs — 133 entries in the current one.
+  `tests/run_all.sh` likewise globs `tests/*_host_test.c` (142 files now) and
+  ends with `$pass passed, $fail failed, $skip skipped`. Neither script's
+  output is under `evidence/`; a committed transcript of both runs is what
+  would settle the sentence.
 
 **Named limits, unchanged by this increment**: the six shared flags are still
 required together (per-bit acceptance is P1-B item 2, still open), `clone3`'s
