@@ -4313,10 +4313,16 @@ nobody to join).
 **The checks.** `tests/linux_clone_host_test.c` grew from 34 to 44 checks — the
 flag accepted, its word carried, a non-canonical word refused *before* the
 child exists, the owner/mark arithmetic, both offset directions and the two
-refusals. `tests/linux_syscall_table_host_test.c` gained 273 (54 checks) — and
-surfaced a pre-existing red: increment 29 added the 15 row to the table but not
-to that test's `want[]`, so its length clause had been failing since then; the
-row is now in `want[]` too. Clause **Z6** pins every half above and tooth
+refusals. `tests/linux_syscall_table_host_test.c` gained 273 (54 checks). The
+increment also reports one thing it walked into: increment 29 added the 15 row
+to the table but not to that test's `want[]`, so the length clause —
+`linux_syscall_table_len == sizeof(want) / sizeof(want[0])`, still the clause
+at that test's end — would have reddened on any run between the two. The
+mechanism is checkable and checked; the history is not. Today both sides are
+48 and the 15 row is in `want[]`, and this repository's E7 work lands as one
+squashed commit (`cf73abd`), so no revision of the test records the red. The
+"since then" is the increment's account; a pre-fix run of that host test is
+what would settle it. Clause **Z6** pins every half above and tooth
 **t160** drops the owner check, which would mark a live sibling's mutex dead.
 
 **The live arm** is the existing two-thread probe, now pthread-shaped at
