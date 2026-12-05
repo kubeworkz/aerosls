@@ -517,15 +517,51 @@ On the unified boot, create one environment, run the first user's static binary 
 - **flow control under a flood**: a task issuing syscalls in a tight loop parks and does not disturb its neighbour's partition share (`queued > 0`, the E6 pattern);
 - **the round-trip number** (§3.7) is printed and recorded.
 
-### 10.3 The named sabotage tooth — routing
+### 10.3 The named sabotage tooth — routing (proposed, not landed)
 
-The decisive arm, because it tests the security property rather than the feature:
+**Status: proposed, never implemented — routing's failure side is unproven.**
+`E7_TOOTH` accepts only empty or `1` (`Makefile`), so none of the five names
+below can be selected; four of them appear nowhere in `kernel/`, `tests/` or
+`tools/`, and the fifth, `no-cap-channel`, only in comments that refer to it
+(`kernel/cap.c`, `tests/linux_personality_host_test.c`, §10.6) — never as a
+value anything can select. What `--teeth` actually arms is four
+checkpoint/payload breaks — `descriptor`, `no-fd`, `no-heap`, `fs_base`
+(§10.14) — and not one of them
+touches the routing branch. Nothing in the tree would redden if a
+Linux-personality task's trap fell through to the number chain today, so §3.6's
+"structural, not a filter" is asserted here and not shown; the gate's own
+clauses say nothing about it either way.
 
-- **`E7_TOOTH=personality-fallthrough`** — make a Linux-personality task's trap fall through to the number chain instead of the forwarding path. **Expected: red**, and specifically on an *SLS effect*: `rax = 105` reaching `sys_sls_allocate` (or another SLS number reaching its arm), observed as a value a Linux `setuid` could not produce. Every other assertion stays green, so the failure is the branch's, not a blanket crash. This is the arm that proves §3.6's "structural, not a filter".
-- **`E7_TOOTH=no-cap-channel`** — spawn the Linux task without its channel; red on the capability-census clause and on the first forwarded syscall **only**, with the boot clauses still green (the vacuity control: a guard that never forwarded anything and still claimed forwarding is the failure this arm exists to catch).
-- **`E7_TOOTH=leak-caller-regs`** — capture the argument registers *after* a call rather than before. **Expected: red on a wrong-argument clause**, and this arm exists because `arch/x86/user_paging.h` records a live failure of exactly this shape. It converts §3.4 from a note into a check.
-- **`E7_TOOTH=fs-base-unswitched`** — skip `fs_base` restore on switch; red with two Linux tasks whose TLS regions differ.
-- **`E7_TOOTH=w+x-allowed`** — permit `mprotect(PROT_WRITE|PROT_EXEC)`; red on the §5.4 refusal clause, which is H2's Node exclusion as an enforced property.
+What follows is the design of those arms, kept because the routing property is
+the one worth a tooth and an unlanded arm should read as unlanded. Landing them
+needs compile-time selection of all five (not the single `E7_TOOTH=1` profile),
+one `--teeth`-class run per body against its own image, and each transcript
+committed under `evidence/`.
+
+- **`E7_TOOTH=personality-fallthrough`** — would make a Linux-personality
+  task's trap fall through to the number chain instead of the forwarding path.
+  **Would have to redden on an *SLS effect***: `rax = 105` reaching
+  `sys_sls_allocate` (or another SLS number reaching its arm), observed as a
+  value a Linux `setuid` could not produce, with every other assertion green so
+  the failure is the branch's rather than a blanket crash. That is the arm
+  §3.6's "structural, not a filter" would need.
+- **`E7_TOOTH=no-cap-channel`** — would spawn the Linux task without its
+  channel; red on the capability-census clause and on the first forwarded
+  syscall **only**, with the boot clauses still green (the vacuity control: a
+  guard that never forwarded anything and still claimed forwarding is the
+  failure this arm would exist to catch).
+- **`E7_TOOTH=leak-caller-regs`** — would capture the argument registers
+  *after* a call rather than before. **Would have to redden on a
+  wrong-argument clause**; `arch/x86/user_paging.h` records a live failure of
+  exactly this shape, so the arm would turn §3.4 from a note into a check.
+- **`E7_TOOTH=fs-base-unswitched`** — would skip `fs_base` restore on switch;
+  red with two Linux tasks whose TLS regions differ. The `--teeth` `fs_base`
+  arm is a different break (it re-stamps the checkpoint record's base) and does
+  not cover the switch path.
+- **`E7_TOOTH=w+x-allowed`** — would permit `mprotect(PROT_WRITE|PROT_EXEC)`;
+  red on the §5.4 refusal clause, which is H2's Node exclusion as an enforced
+  property. Today the refusal is pinned as source, and no boot permits it to
+  see that the pin fails.
 
 ### 10.4 The gate run — reported in two halves
 
