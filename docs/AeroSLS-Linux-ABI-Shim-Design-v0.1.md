@@ -4497,16 +4497,43 @@ the live arm's two answers); tooth **t163** stops the fault path asking the plan
 which leaves CR2 captured, the kill working and a handler that never runs.
 
 **A defect this increment walked past, named rather than fixed.** The tree's
-signal-action word order is `{handler, flags, mask, restorer}` — the sidecar
-(`sig.act[2]` = `sa_mask`, `[3]` = restorer) and every probe agree, and this
-increment's record matches them because the sidecar is the other reader of the
-same bytes. x86-64's kernel `struct sigaction` is
+signal-action word order is `{handler, flags, mask, restorer}`: the sidecar
+records the 32 bytes as `sa_handler, sa_flags, sa_mask, sa_restorer`
+(`user/sidecar/src/linux.rs`), `linux_fault_act_record` reads `act+16` into
+`mask` and `act+24` into `restorer` (`kernel/linux_abi.c`), and every probe
+builds its act by hand in that same order — the fault probe stores the
+restorer at `24(%rsp)` (`user/sidecar/fixtures/e7_fault_handler_probe.S`).
+x86-64's kernel `struct sigaction` is
 `{handler, flags, restorer, mask}`, so a real musl `sigaction` — which sets
-`sa_restorer` — is read by this tree with the mask and the restorer swapped.
-Nothing catches it today because only hand-written probes install handlers;
-fixing it means changing the sidecar, the probes and the SIGRET arm together,
-which is its own increment. It is recorded here so the next reader does not
-"fix" one end of it.
+`sa_restorer` — writes bytes this tree reads with the two swapped: the
+restorer's address lands in the recorded mask and the caller's mask bitset
+becomes the frame's `pretcode`, so a handler delivered from such an act
+returns into an address that is not code, with the address taken for a signal
+set. The increment's own path is consistent because both of its readers share
+the order; the guest is the one that does not.
+
+**What backs that, and what is missing.** The order itself is checkable and
+checked — the three sites above. The *swap* is argued from the uapi's struct
+and is not measured. No test writes a uapi-ordered act:
+`tests/linux_fault_sig_host_test.c` builds the tree's order deliberately
+("The tree's wire order: handler, flags, mask, restorer"), so it pins what the
+tree does, not what the ABI says — and the comment over
+`linux_fault_act_record` in `kernel/linux_abi.h` still calls those same bytes
+"(kernel-ABI order: handler, flags, restorer, mask)". Two comments on one
+function state opposite orders, and nothing exercises the difference. Settling
+it needs, cheapest first:
+
+1. a host-test case handing `linux_fault_act_record` uapi-ordered bytes and
+   asserting the swap by name — mask gains the restorer address, restorer the
+   mask bitset — deterministic, no boot;
+2. a musl-linked guest that installs a `SIGSEGV` handler through libc's
+   `sigaction` with `SA_RESTORER` and then faults: the swap appears as a
+   `pretcode` that is a bitset rather than an entry, or as the no-restorer
+   refusal; the same guest reading `oldact` back shows the two words exchanged
+   on the return path. A committed transcript, since `/tmp` does not survive;
+3. only then the fix, which changes the sidecar, the probes and the SIGRET arm
+   together — its own increment, and the header comment is one of the places
+   to make true rather than the only place the ABI's order is written down.
 
 **Still open, by name.** A fault-delivered handler cannot return through
 `rt_sigreturn`: the sidecar never entered it, so its 15 arm answers `EINVAL`.
