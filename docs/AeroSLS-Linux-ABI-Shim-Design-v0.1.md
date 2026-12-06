@@ -679,7 +679,8 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 126 now, no `GUARD-KIND` — source-only, so it runs everywhere)
+landed, 151 clause ids today, no `GUARD-KIND` — source-only, so it
+runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
 first `switch (num)`; the refusal value; the slot reset; the create's stamp;
