@@ -2402,6 +2402,14 @@ OOM under a build running alongside — the smoke's t16/t17 seed copies
 beside `make`, and those three `process.c` compiles beside parallel
 qemu+gcc — green on rerun with the machine's RAM to themselves.
 
+**On the 87-clause figure.** It is this increment's own run, not a total
+later than the 88 and 89 records above it: the guard only grows, and
+87 clauses with smoke 91/91 is the set-U increment's pair (81 → 87
+clauses, smoke 85 → 91), listed here after the two later increments.
+History cannot check it either way — increments 1–16 land in one
+commit, so no revision of `tests/linux_personality_check.sh` holds 87
+clauses to count.
+
 **The anonymous-map gap closes (increment 16).** §10.10's last
 anonymous wall: the two `mmap` requests that killed the firstuser's
 allocator are ANSWERED, from the same budget span brk lives in, at
