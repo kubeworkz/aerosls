@@ -138,6 +138,9 @@
 # run_source_smokes.sh's glob.
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 GUARD="tests/failover_2node_live_check.sh"
 FAKE="tests/failover_2node_smoke_nodes.py"

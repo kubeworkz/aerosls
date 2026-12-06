@@ -56,6 +56,9 @@
 # Exit: 0 if every tooth bit, 1 if any did not.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 guard=tests/workflow_yaml_check.sh
 [ -f "$guard" ] || { echo "ABORT: $guard missing" >&2; exit 2; }

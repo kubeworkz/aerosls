@@ -49,6 +49,15 @@
 set -u
 cd "$(dirname "$0")/.."   # repo root
 
+# Every python-planting smoke below needs a python3 that RUNS. On a host where
+# python3 is the Windows Store alias (exit 49) and only `python` works, those
+# smokes abort with "a tooth's mutation did not apply" — a host prerequisite,
+# not a guard defect. Resolve it once here, before the first smoke launches, so
+# the smokes, the guards they invoke and the python fake nodes they spawn all
+# inherit the same interpreter. Absent any working python this aborts (exit 2)
+# rather than letting fifty-three smokes report a prerequisite as a failure.
+. tests/usable_python.sh || exit 2
+
 # The ten build-needing smokes — the same set as the GUARD-KIND: build
 # markers in run_checks.sh, plus the boot smokes (they boot
 # sls_operating_system.iso under QEMU, which only exists on a build host;

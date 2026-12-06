@@ -42,6 +42,9 @@
 set -u
 
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 CI=.github/workflows/ci.yml
 DOC=docs/AeroSLS-QEMU-SLS-Claim-Verification-v0.1.md

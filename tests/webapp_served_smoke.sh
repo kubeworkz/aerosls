@@ -29,6 +29,9 @@
 # never run in the deploy gate. Run it with the other source smokes.
 set -u
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 GUARD=tests/webapp_served_check.sh
 TMP="$(mktemp -d)"

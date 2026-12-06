@@ -110,6 +110,9 @@
 #       2 misuse/precondition missing.
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 ROOT="$(pwd)"
 GUARD="$ROOT/tests/env_net_isolation_check.sh"
 

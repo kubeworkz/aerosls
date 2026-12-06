@@ -26,6 +26,9 @@
 # kernel/ and an interrupted run left it there, on a filesystem whose rm was
 # refused.
 set -u
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 BUILD="${BUILD:-/tmp/aerosls-tls-oracle}"
 CC="${CC:-gcc}"

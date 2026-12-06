@@ -80,6 +80,9 @@
 # Exit: 0 all teeth bit, 1 a tooth did not, 2 a prerequisite is missing.
 set -u
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 for tool in python3 grep sed timeout; do
     command -v "$tool" >/dev/null 2>&1 || {

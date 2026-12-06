@@ -26,6 +26,13 @@
 set -u
 cd "$(dirname "$0")/.."   # repo root, so each smoke's own paths resolve
 
+# Resolve a usable python3 before the first smoke: on a host where python3 is
+# the Windows Store alias and only `python` runs, the python-planting teeth
+# abort for lack of a prerequisite rather than proving anything (see
+# tests/usable_python.sh). Absent any working python, abort instead of
+# reporting a host prerequisite as fifty-three smoke failures.
+. tests/usable_python.sh || exit 2
+
 shopt -s nullglob
 smokes=(tests/*_smoke.sh)
 shopt -u nullglob

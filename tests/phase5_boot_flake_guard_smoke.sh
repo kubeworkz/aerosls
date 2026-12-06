@@ -30,6 +30,9 @@
 # Exit: 0 when every tooth fired, 1 otherwise, 2 on a missing prerequisite.
 set -u
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 MARKERS=tests/phase5_boot_markers.py
 GUARD=tests/phase5_boot_flake_guard.sh

@@ -105,6 +105,9 @@
 set -u
 
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 ISO="${ISO:-sls_operating_system.iso}"
 QEMU="${QEMU:-qemu-system-x86_64}"

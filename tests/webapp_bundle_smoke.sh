@@ -24,6 +24,9 @@
 # This script writes into the tree on purpose. It must never run in the
 # deploy gate. Run it with the other source smokes.
 set -u
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 GUARD=tests/webapp_bundle_guard_check.sh
 BUNDLE=kernel/webapp_bundle.c

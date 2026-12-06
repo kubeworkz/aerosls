@@ -233,6 +233,9 @@
 # Exit: 0 all teeth bit, 1 a tooth failed, 2 prerequisite missing.
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 GUARD=tests/failover_adoption_live_check.sh
 FAKE=tests/failover_adoption_smoke_nodes.py

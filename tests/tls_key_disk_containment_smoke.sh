@@ -53,6 +53,9 @@
 # Exit: 0 pass, 1 fail, 2 prerequisite missing.
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 IMAGE=""; SELFTEST=0
 # No arguments is the SMOKE, not a usage error. run_guard_smokes.sh invokes

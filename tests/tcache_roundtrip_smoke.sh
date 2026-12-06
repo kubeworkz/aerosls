@@ -56,6 +56,9 @@
 # Exit: 0 if every tooth bit, 1 otherwise, 2 if python3 is missing.
 set -u
 cd "$(dirname "$0")/.."   # repo root
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), which aborts this smoke instead of proving its teeth.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 guard=tests/tcache_roundtrip_check.sh
 fails=0
 ART_SHA=""
