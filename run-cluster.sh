@@ -629,12 +629,45 @@ echo "      TLS              https://localhost:$(node_https 1)..$(node_https "$N
 # Only CONSOLE ports are checked. The segment port is bound by every node
 # on purpose -- that shared bind IS the segment -- so treating it as a
 # clash would refuse a launch working exactly as designed.
+#
+# `ss` is the fast path, not the guard itself. Requiring it meant the whole
+# check disappeared wherever it was absent (a Windows/MSYS host, a minimal
+# container): the launch then raced whatever held the port and failed later,
+# in QEMU, naming neither the port nor its holder.
+#
+# netstat is the second rung because it IS the listener inventory on those
+# hosts (Windows ships it; MSYS exposes it). A connect is only the last
+# resort: on a host where connecting to a CLOSED loopback port hangs instead
+# of refusing -- MSYS and WSL2's mirrored networking both do this -- every
+# free port costs the full timeout, and 3*N of them run before each launch.
+# Asking the OS what is listening answers in one call either way.
+listening_ports() {   # one locally-listening TCP port per line; empty = no tool
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk 'NR > 1 { print $4 }' | sed 's/.*://'
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -an 2>/dev/null | awk '/LISTEN/ { print $2 }' | \
+            sed 's/.*://; s/\r$//'
+    fi
+}
+port_answers() {   # $1 = port; true when a connect to it succeeds
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 2 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$1" 2>/dev/null
+    else
+        bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$1" 2>/dev/null
+    fi
+}
+LISTENING="$(listening_ports)"
 for i in $(seq 1 "$NODES"); do
     for spec in "console:$(node_con "$i"):AEROSLS_CON_BASE" \
                 "REST API:$(node_http "$i"):AEROSLS_HTTP_BASE" \
                 "TLS:$(node_https "$i"):AEROSLS_HTTPS_BASE"; do
         what="${spec%%:*}"; rest="${spec#*:}"; p="${rest%%:*}"; var="${rest#*:}"
-        if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ":$p "; then
+        if [ -n "$LISTENING" ]; then
+            in_use=$([ "$(printf '%s\n' "$LISTENING" | grep -cx "$p")" -gt 0 ] && echo 1 || echo 0)
+        else
+            in_use=$(port_answers "$p" && echo 1 || echo 0)
+        fi
+        if [ "$in_use" = "1" ]; then
             echo "error: $what port $p (node $i) is already in use." >&2
             echo "       Set $var, or stop whatever holds it." >&2
             echo "       Note: 'make x86-run' forwards host 3001, which collides" >&2

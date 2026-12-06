@@ -36,6 +36,9 @@
 # report the same PASS for less coverage).
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), and this check would ABORT below with "python3 not found".
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 SCRIPT="run-cluster.sh"
 [ -f "$SCRIPT" ] || { echo "ABORT: $SCRIPT not found."; exit 2; }

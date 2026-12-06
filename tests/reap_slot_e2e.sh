@@ -37,6 +37,9 @@
 # So each of those is a gate here that aborts, rather than a step that might
 # quietly no-op. The gates are the point of the file.
 set -u
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), and every JSON gate below would die on it.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 
 NODES="${NODES:-4}"
 SRC_PORT="${SRC_PORT:-3001}"     # node 1, the source

@@ -23,6 +23,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), and the three port-holding scenarios below would then be
+# skipped by their own `command -v python3` gate -- a PASS over fewer cases.
+. "$ROOT/tests/usable_python.sh" || exit 2
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/net"
@@ -114,6 +118,24 @@ export AEROSLS_HOST_CORES=8
 export AEROSLS_HOST_MEM_MB=32000
 export AEROSLS_HOST_DISK_MB=200000
 
+# ─── the console-log symlink, on a host that has no symlinks ───────────────
+# start_node() stages each console log off the repo filesystem and leaves
+# cluster/nodeN.log as a symlink to it (a 9p logfile costs the guest 2.7x its
+# heartbeat). On MSYS there is no symlink to make: with no Developer Mode,
+# `ln -s` is a COPY fallback -- `ln -s` of an existing file leaves a plain
+# 0-byte regular file, and of a file that does not exist yet it fails with
+# `No such file or directory`. QEMU has not created the staged log when the
+# link is made, so the launcher dies there, before writing cluster.pids, and
+# every launch check below reports "nodes do not come up" for a reason that
+# has nothing to do with launching. Pre-creating the staged targets lets the
+# SAME `ln -s` succeed as that copy, so the launcher's own path is driven
+# unchanged; no check here reads log bytes.
+export AEROSLS_LOG_STAGING="$T/logs"
+mkdir -p "$AEROSLS_LOG_STAGING"
+for _n in $(seq 1 8); do   # CLUSTER_NODE_MAX: no launch is refused below it
+    : > "$AEROSLS_LOG_STAGING/node$_n.log"
+done
+
 run() { (cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY "$@" 2>&1); }
 
 # Starts the launcher in the BACKGROUND and waits for it to report N nodes.
@@ -157,6 +179,23 @@ launch_bg() {
         grep -qF "$want nodes up and confirmed running" "$T/launch.out" 2>/dev/null && return 0
         kill -0 "$LAUNCH_PID" 2>/dev/null || return 1
         sleep 0.2
+    done
+    return 1
+}
+
+# The banner is NOT the end of the launcher's output. It goes on to list the
+# consoles, the dashboard handover (the exact AEROSLS_NODES line scenario 11b
+# asserts) and finally the Ctrl-C hint -- all before its own `wait`. Returning
+# at the banner handed one capture a file that stopped mid-trailer, which is
+# how 11b failed with the line present moments later (measured: 1 run in 3 on
+# this host, whose writes land in bursts). Waiting for that last line is the
+# same discipline as waiting for the banner instead of a fixed settle: it is
+# the launcher's own "I have finished printing" evidence.
+finish_printing() {
+    for _ in $(seq 1 100); do
+        grep -qF 'Ctrl-C stops the cluster' "$T/launch.out" 2>/dev/null && return 0
+        kill -0 "$LAUNCH_PID" 2>/dev/null || return 1
+        sleep 0.1
     done
     return 1
 }
@@ -523,6 +562,10 @@ run timeout 20 ./run-cluster.sh --stop >/dev/null; launch_wait_exit
 # A hand-typed AEROSLS_NODES with one wrong port shows another node's data
 # under the wrong heading, so the launcher emits it rather than describing
 # it. The ports here must match the hostfwd ports above.
+# The handover is the last thing printed, so wait for the launcher to finish
+# printing before this capture is read (see finish_printing).
+finish_printing
+OUT="$(cat "$T/launch.out")"
 check "$(has 'export AEROSLS_NODES="1=http://localhost:3001,2=http://localhost:3002,3=http://localhost:3003"' "$OUT")"       "*** the exact AEROSLS_NODES string is printed, ready to paste ***"
 
 # ═══ 12: an HTTP port in use is caught, and named as such ════════════════

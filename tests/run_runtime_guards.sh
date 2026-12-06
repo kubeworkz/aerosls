@@ -27,6 +27,9 @@
 # the node and its last reply.
 set -u
 cd "$(dirname "$0")/.."
+# A `python3` that actually runs: on Windows, PATH's python3 is the Store
+# alias (exit 49), and the /api JSON reads below would all return empty.
+. "$(dirname "$0")/usable_python.sh" || exit 2
 export AEROSLS_TOKEN=deadbeef01234567cafebabe76543210
 
 HTTP_BASE="${AEROSLS_HTTP_BASE:-3000}"
