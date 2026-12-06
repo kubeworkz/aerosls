@@ -596,10 +596,11 @@ test §10.1 named:
   round-trip, and the five collapse errnos (`EPERM`, `ENOMEM`, `EINVAL`,
   `EIO`, `EBUSY`, which two or three CAP codes each map onto) return 0
   rather than guess which kernel-side truth the errno no longer carries.
-- `tests/linux_syscall_table_host_test.c` — 64 checks, parsing
-  `tools/linux_syscall_census.txt` itself (traced rows *and* the declared
-  vDSO backstop) so the artifact is the specification rather than a
-  transcription: every one of the 27 numbers has a non-UNKNOWN class, the
+- `tests/linux_syscall_table_host_test.c` — 64 checks (17 `CHECK` sites:
+  48 rows plus 16 singles), parsing `tools/linux_syscall_census.txt` itself
+  (traced rows *and* the declared vDSO backstop) so the artifact is the
+  specification rather than a transcription: every one of the 27 numbers
+  has a non-UNKNOWN class, the
   class of each is §5.6's destination asserted by name, `mprotect` carries
   `LSC_F_REFUSES_WX` (§5.4's W^X refusal pinned against the census's own
   row — H2's Node exclusion as a table property), and the number-space
@@ -669,9 +670,10 @@ sidecar deliberately still owed. What exists now:
   a Linux errno, never a CAP-family value (§5.7). A non-Linux caller
   takes exactly the path it always took.
 
-**Host test** (`tests/linux_personality_host_test.c`, 19 checks): the
-predicate's truth table including the "an unrecognised personality
-intercepts nothing" case (§10.3's inversion is its sabotage tooth),
+**Host test** (`tests/linux_personality_host_test.c`, 19 checks at
+increment 2; 242 `CHECK` sites today): the predicate's truth table including
+the "an unrecognised personality intercepts nothing" case (§10.3's
+inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
 request struct's ABI as literals (72 bytes; num 0, args 8, ret 56,
 status 64 — increment 3's channel post and the Rust mirror build against
@@ -693,7 +695,7 @@ frozen `syscall_regs` offset, the static assert dropped, the predicate
 inverted to SLS, the branch dead-coded, the spawn's LINUX argument
 dropped, the slot reset deleted, the authority gate neutralised — plus a
 restore check on the real tree. Verified: guard 18/18 in that run (exit 0);
-smoke 9/9 including the restore (exit 0); the five touched TUs
+smoke 9/9 in that run including the restore (exit 0); the five touched TUs
 (`cap.c`, `process.c`, `syscall_dispatch.c`, `linux_abi.c`,
 `user_paging.c`) syntax-check clean under freestanding flags.
 
@@ -814,7 +816,7 @@ guard: each half could be green alone while the seam between them is
 broken.
 
 Its smoke (`tests/linux_personality_check_smoke.sh`) proves **17 teeth
-+ the restore check (18/18, exit 0)** on copies — the nine new ones,
++ the restore check (18/18 in that run, exit 0)** on copies — the nine new ones,
 each a plausible future edit: the post deleted (a park nothing wakes),
 the arm stamp deleted (the mid-forward sysret handoff), the in-flight
 gate inverted, the reply's status returned raw instead of mapped, the
@@ -831,7 +833,7 @@ which its own comment already says is the rule), and each
 cap-family host test's documented build command now also links
 `kernel/linux_abi.c`, because a refusal can be produced anywhere and
 the map must therefore be linkable everywhere. Verified in this
-increment: guard 29/29 (exit 0), smoke 18/18 in that run (exit 0), the
+increment: guard 29/29 and smoke 18/18 in that run (both exit 0), the
 personality host test 42/42, `tests/run_all.sh` over every
 `*_host_test.c` green,
 `tests/env_storage_durable_check.sh` green standalone, and the touched
