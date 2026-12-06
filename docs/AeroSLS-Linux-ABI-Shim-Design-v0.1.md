@@ -2131,7 +2131,8 @@ pre-existing skips in that run; personality guard all **81** clauses hold; smoke
 files PASS; `sidecar_stamp_check` PASS (archives repacked from these
 sources); `script_conventions_check` 0 violations; `make x86-iso-e3`
 RC=0; the sidecar crate's tests 12/12 in that run; and `tests/run_checks.sh`
-**45 PASS / 1 FAIL / 7 SKIP**. The one FAIL is
+**45 PASS / 1 FAIL / 7 SKIP** in that run (75 `*_check.sh` guards
+exist today). The one FAIL is
 `linux_abi_census_check.sh` — environmental and pre-existing this
 increment, exactly as increment 11 recorded it: the census pins the
 Oct-17 aerobackup artifact's sha256, that binary was rebuilt Oct 19,
@@ -2314,7 +2315,7 @@ t79's sed updated so its mutation still lands); the sidecar crate's
 `linux::` tests **12/12** in that run (the two `SignalKill(6)` pins);
 `make selfhost-bootimage` and `make x86-iso-e3` RC=0 (user/ changed,
 archives repacked); E3 harness OK on the final binaries;
-`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** (the same
+`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run (the same
 environmental census FAIL and cluster SKIPs, `script_conventions`
 and `sidecar_stamp` green inside it).`run_all` was not re-run — this increment changes no C — last green at
 127/0/2 in increment 13.
@@ -2373,7 +2374,8 @@ the sidecar crate's `linux::` tests **12/12** in that run;
 `selfhost-bootimage`
 and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
-**45 PASS / 1 FAIL / 7 SKIP** — the environmental census FAIL and
+**45 PASS / 1 FAIL / 7 SKIP** in that run — the environmental census
+FAIL and
 the cluster SKIPs, every boot guard green inside it (personality at
 its 89 clauses, E3, stamps, conventions, frame budget, unified
 boot).
@@ -2401,7 +2403,7 @@ smoke **91/91** in that run; the cap_create host test
 (archives repacked — `sls.h` is in the pack's source set);
 `script_conventions_check` 0 violations; `make selfhost-bootimage`
 and `make x86-iso-e3` RC=0; the E3 harness OK on the final binaries;
-and `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** — the one
+and `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run — the one
 FAIL being the environmental `linux_abi_census_check` staleness that
 increments 11 and 12 both recorded (the census pins the Oct-17
 aerobackup artifact's sha256, that binary was rebuilt Oct 19, and the
@@ -2576,7 +2578,7 @@ totality, every forged-grant arm of the verdict, the brk cap);
 `run_all` **127 passed / 0 failed / 2 pre-existing skips in that run**;
 `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed, archives
 repacked); E3 harness OK on the final binaries (both traces above);
-`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** — the
+`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run — the
 environmental census FAIL (the Oct-17 artifact's sha256, unchanged
 since increment 11) and the seven cluster/runtime SKIPs, every boot
 guard green inside it (personality at its 98 clauses, E3, stamps,
