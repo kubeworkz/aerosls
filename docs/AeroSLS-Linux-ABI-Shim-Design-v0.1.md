@@ -3987,7 +3987,7 @@ it fails in the handler rather than here.
   and **no delivery** — nothing writes a user stack, touches CR2 or hooks
   return-to-user, and `rt_sigreturn`'s table row stays absent until a real
   census run (increment 27) rather than being added on belief.
-- **Evidence**: `tests/linux_sigframe_host_test.c` (64 checks: offsets as
+- **Evidence**: `tests/linux_sigframe_host_test.c` (65 `CHECK` sites: offsets as
   literals, the entry shape, `cs` both ways, altstack plus its disabled/tiny
   fallbacks, the mask with and without `SA_NODEFER`, the build/restore round
   trip, the EINTR/`SA_RESTART` split, and the deliberate-absence assertion);
