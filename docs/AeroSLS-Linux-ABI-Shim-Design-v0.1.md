@@ -677,11 +677,11 @@ status 64 — increment 3's channel post and the Rust mirror build against
 these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
-**Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it landed, 126 now, no
-`GUARD-KIND` — source-only, so it runs everywhere) because none of the
-wiring is observable without a boot: the six captures at their exact
-offsets and above the stub's first call; the predicate before the first
-`switch (num)`; the refusal value; the slot reset; the create's stamp;
+**Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
+landed, 126 now, no `GUARD-KIND` — source-only, so it runs everywhere)
+because none of the wiring is observable without a boot: the six captures at
+their exact offsets and above the stub's first call; the predicate before the
+first `switch (num)`; the refusal value; the slot reset; the create's stamp;
 `sys_sls_linux_spawn` passing LINUX; the E2 gate still present; 328's
 uniqueness across the number space. Its smoke
 (`tests/linux_personality_check_smoke.sh`) proves eight teeth, each
@@ -1404,7 +1404,7 @@ refusal returns the region to the partition) and E7c (the candidate's
 segments, flags, entry and AT_PHDR/PHENT/PHNUM truthfulness) — 377
 checks, plus the builder's 40 under `region_vaddr` identity.
 
-**Verified in this increment:** guard 57 clauses (exit 0) with clause
+**Verified in this increment:** guard 57 clauses (exit 0 in that run) with clause
 set O added; smoke 49/49 including O's seven teeth (gate inverted,
 dispatch deleted, phys pointers, BIB clobber, entropy dead-coded,
 unsafe walk, spawn arm deleted), each reddening the clause it names;
@@ -1903,7 +1903,7 @@ firstuser's run. What remains ENOSYS in that run is `poll` (7) alone
 (the line first annotated `munmap` here; corrected at increment 11
 below — Linux's number 7 is poll, and munmap never fires in the run).
 Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
-personality guard all 70 clauses hold; smoke 69/69;
+personality guard held in that run (70 clauses); smoke 69/69;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 11/11 on the new suite.
@@ -1996,7 +1996,7 @@ trigger, and both triggers are one sentence — §10.10's copy-IN gap,
 whose landing (step 3's `linux_user_copy_in` and the reply payload) is
 now the single MEASURED wall between this run and the workload's own
 code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
-personality guard all 74 clauses hold; smoke 75/75;
+personality guard held in that run (74 clauses); smoke 75/75;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 green (12 of them `linux::tests`).
@@ -2302,7 +2302,7 @@ that identifies the signal; `R7` pins both call sites and tooth
 t106 hardcodes zero in each (the exact regression: a line that
 prints `sig=0` forever reads as an identity).
 
-**Suite for this increment.** guard all **88 clauses** hold (R4's
+**Suite for this increment.** guard all **88 clauses** held in that run (R4's
 greps track the new variant shapes, R7 new); smoke **92/92** (t106;
 t79's sed updated so its mutation still lands); the sidecar crate's
 `linux::` tests **12/12** (the two `SignalKill(6)` pins);
@@ -2361,7 +2361,7 @@ lines richer — clause **R8** (89 total) pins both halves and tooth
 t107 strips them (excerpt clamped to zero, request dropped from the
 refusal).
 
-**Suite for this increment.** guard **89 clauses**; smoke **93/93**;
+**Suite for this increment.** guard **89 clauses** in that run; smoke **93/93**;
 the sidecar crate's `linux::` tests **12/12**; `selfhost-bootimage`
 and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
@@ -2385,8 +2385,8 @@ are untouched.
 
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
 pre-existing skips (the three tests that `#include process.c` back to
-green under the constraint fix); personality guard all **87 clauses**
-hold; smoke **91/91**; the cap_create host test **407 checks in that run** (+4);
+green under the constraint fix); personality guard held in that run (87 clauses);
+smoke **91/91**; the cap_create host test **407 checks in that run** (+4);
 `stack_frame_budget_check` PASS at 234 files (238 today);
 `sidecar_stamp_check` PASS
 (archives repacked — `sls.h` is in the pack's source set);
