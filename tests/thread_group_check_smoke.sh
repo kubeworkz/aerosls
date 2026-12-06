@@ -182,26 +182,33 @@ cp -a "$W/base" "$W/current"
 sed -i 's/per_cpu_data\[0\]\.kernel_rsp/per_cpu_data[1].kernel_rsp/' "$W/current/kernel/process.c"
 tooth current-thread E1 "process_find_current no longer matches the executing stack top" "$W/current"
 
-# ─── F: the waiter's mask bit is never set ───────────────────────────────
-cp -a "$W/base" "$W/mask"
-sed -i '/g->fwd_wait_mask |= (1u << slot);/d' "$W/mask/kernel/linux_thread.c"
-tooth lease-mask F3 "a busy sibling parks without recording its wait bit" "$W/mask"
+# ─── F: the per-thread pair loses its owned discriminant ─────────────────
+# F1 retires the group-wide lease, so these four teeth aim at the REPLACEMENT:
+# the flag that says a thread's own pair is its pair (F2), the clone that
+# stores it (F6), the announcement that names it on the group pair (F5), and
+# the sidecar's close that drops it (F8c). Each mutation is one string the
+# clause names, so the clause that reddens is the property that broke.
+cp -a "$W/base" "$W/owned"
+sed -i '/uint8_t    linux_pair_owned;/d' "$W/owned/kernel/process.h"
+tooth pair-flag F2 "the owned discriminant removed from the descriptor — every thread would forward on the group's pair, and the zeroed slot would read as slot 0" "$W/owned"
 
-# ─── F: the restart lands after the syscall instead of on it ─────────────
-cp -a "$W/base" "$W/restart"
-sed -i 's/linux_park_return_frame(pd, num, rip - 2);/linux_park_return_frame(pd, num, rip);/' \
-    "$W/restart/kernel/process.c"
-tooth lease-restart F6 "a granted waiter resumes after the syscall instruction instead of restarting it" "$W/restart"
+# ─── F: clone mints the pair and never marks it owned ────────────────────
+cp -a "$W/base" "$W/unowned"
+sed -i 's/child->linux_pair_owned = 1;/child->linux_pair_owned = 0;/' \
+    "$W/unowned/kernel/process.c"
+tooth pair-unowned F6 "clone stores the minted pair but leaves the child unowned — the channels exist and nothing ever uses them" "$W/unowned"
 
-# ─── F: the dispatcher stops taking the lease before the post ────────────
-cp -a "$W/base" "$W/acquire"
-sed -i '/lrc = linux_group_fwd_acquire(lg, cur->tid);/d' "$W/acquire/kernel/syscall_dispatch.c"
-tooth dispatch-acquire F7 "the dispatcher posts without acquiring the group's one forward slot" "$W/acquire"
+# ─── F: the announcement stops naming the pair ───────────────────────────
+cp -a "$W/base" "$W/tag"
+sed -i 's/req.num = LINUX_THREAD_PAIR_TAG;/req.num = 0;/' \
+    "$W/tag/kernel/chan.c"
+tooth announce-tag F5 "the announcement drops the pair tag — the sidecar would key the mint as an ordinary post and the child would forward to nobody" "$W/tag"
 
-# ─── F: a departing waiter is not cancelled ──────────────────────────────
-cp -a "$W/base" "$W/cancel"
-sed -i '/linux_group_fwd_cancel_wait(g, (uint32_t)(pd - proc_table));/d' "$W/cancel/kernel/process.c"
-tooth teardown-cancel F9 "a departing thread leaves its wait bit for the next grant" "$W/cancel"
+# ─── F: a closed thread leaves its forward registered ────────────────────
+cp -a "$W/base" "$W/close"
+sed -i 's/tasks()\[i\].fwd\[f\].used = false;/tasks()[i].fwd[f].used = true;/' \
+    "$W/close/user/sidecar/src/linux.rs"
+tooth forward-close F8c "a thread's close no longer drops its own forward — the slot stays used and a sibling's forward starves behind it" "$W/close"
 
 # ─── Verdict ──────────────────────────────────────────────────────────────
 echo
