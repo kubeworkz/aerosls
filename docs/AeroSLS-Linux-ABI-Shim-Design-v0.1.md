@@ -586,7 +586,8 @@ increment consumes. They landed together as `kernel/linux_abi.h` /
 `kernel/linux_abi.c` (in the x86 image's `X86_C_SRC`), each with the host
 test §10.1 named:
 
-- `tests/linux_errno_map_host_test.c` — 51 checks, exhaustive over both
+- `tests/linux_errno_map_host_test.c` — 51 checks in that run (19
+  `CHECK` sites over tables that loop), exhaustive over both
   families (all twelve `CAP_E*`, all fourteen `CAP_ERR_*` including the
   `CAP_ERR_OK` success arm), the `CAP_NONE` sentinel's translation to
   `-EIO` (§5.7's "translated, never leaked"), the range law (every result
