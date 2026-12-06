@@ -1,6 +1,6 @@
 # AeroSLS Static-Binary Linux ABI Shim — Design v0.1 (Phase E7)
 
-**Status:** Design and implementation record; the gate's two halves are observed together in one automated run — `tests/e7_gate_check.sh --live`, its own `kernel-guards` step in `.github/workflows/ci.yml` — with the remainders it still keeps named in §10.31 and Appendix B.
+**Status:** Design and implementation record; the gate's two halves are observed together in one automated run — `tests/e7_gate_check.sh --live`, its own `kernel-guards` step in `.github/workflows/ci.yml` — with everything it still leaves open tracked as Appendix B's OPEN rows (the thread limits and `clone3`'s `set_tid` among them, §10.31).
 **Scope:** The design pass Phase E7 is gated on (`AeroSLS-POSIX-Environments-Roadmap-v0.1.md` §10, §13), plus the two items that document parks here — its Q5 (§14) and dynamic linking (§12, "Belongs to E7's design pass").
 **Resolves:** (1) **syscall routing** — kernel-side Linux-personality dispatch, or forwarding to the owning POSIX sidecar core; (2) **architecture** — x86-64 or ARM64 first; (3) dynamic linking; (4) the shape of the inherited gate.
 **Does not do:** blur the gate's two halves in its report. The design pass is implemented in place; §10 records each increment and its evidence, and Appendix B keeps the remaining gaps named.
@@ -2634,8 +2634,9 @@ ENOSYS, and absent from the census, which is the census's own
 discipline for staying out. Sockets — `devfs`'s refusal unchanged.
 brk shrink — still §10.11's refusal. Threads (TG-1 I1–I5, §10.31/§10.32),
 signal delivery (§10.16–§10.22) and the checkpoint half (§10.14) have since
-landed, each with its own Appendix B row; the remainders Appendix B still
-keeps visible are §10.31's six shared flags and `clone3`'s `set_tid`.
+landed, each with its own Appendix B row; Appendix B's OPEN rows are the
+tracked list of what remains, and the two this paragraph's subjects leave
+are §10.31's six shared flags and `clone3`'s `set_tid`.
 §11's Q2, Q4 and Q5 are untouched here.
 
 ---
