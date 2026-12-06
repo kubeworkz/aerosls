@@ -2077,7 +2077,7 @@ truth of what this state records: handler word (DFL 0 / IGN 1),
 everything else ZERO — sa_flags/sa_restorer/sa_mask were never stored,
 and zero IS that fact rather than a default invented for the reply.
 
-Teeth: host test **131 checks** (+26: the reply plan's branches, the
+Teeth: host test **131 checks** in that run (+26: the reply plan's branches, the
 two-phase copy's bytes-unchanged refusals — read-only leaf, read-only
 mid-level, supervisor, absent, huge, and the cross-page case where the
 SECOND page refuses so the FIRST must be untouched — and the
@@ -2569,7 +2569,7 @@ reproduces the mis-hang.
 smoke **106/106** in that run (t108–t120); the sidecar crate's `linux::` tests
 **17/17** (+5: the cursor's descent, the FIXED echo, the word-shape
 ladder, both cursors against each other, the hex instrument);
-`linux_personality_host_test` **161 checks** (+56: the ladder's
+`linux_personality_host_test` **161 checks** in that run (+56: the ladder's
 totality, every forged-grant arm of the verdict, the brk cap);
 `run_all` **127 passed / 0 failed / 2 pre-existing skips in that run**;
 `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed, archives
