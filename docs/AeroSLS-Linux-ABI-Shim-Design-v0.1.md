@@ -1406,7 +1406,7 @@ segments, flags, entry and AT_PHDR/PHENT/PHNUM truthfulness) — 377
 checks, plus the builder's 40 under `region_vaddr` identity.
 
 **Verified in this increment:** guard 57 clauses (exit 0 in that run) with clause
-set O added; smoke 49/49 including O's seven teeth (gate inverted,
+set O added; smoke 49/49 in that run including O's seven teeth (gate inverted,
 dispatch deleted, phys pointers, BIB clobber, entropy dead-coded,
 unsafe walk, spawn arm deleted), each reddening the clause it names;
 the cap host test green end to end (375+ checks, including the three
@@ -1820,7 +1820,7 @@ pre-existing, not this gate's.)
 Suite after the change: `run_all` 127 passed / 0 failed / 2
 pre-existing skips in that run (the new host test among them; the glob
 holds 142 `*_host_test.c` files today); personality guard
-all clauses hold including Q1–Q4; smoke 61/61;
+all clauses hold including Q1–Q4; smoke 61/61 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0.
 
@@ -1907,7 +1907,7 @@ firstuser's run. What remains ENOSYS in that run is `poll` (7) alone
 below — Linux's number 7 is poll, and munmap never fires in the run).
 Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
 that run;
-personality guard held in that run (70 clauses); smoke 69/69;
+personality guard held in that run (70 clauses); smoke 69/69 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 11/11 on the new suite.
@@ -2001,7 +2001,7 @@ whose landing (step 3's `linux_user_copy_in` and the reply payload) is
 now the single MEASURED wall between this run and the workload's own
 code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
 that run;
-personality guard held in that run (74 clauses); smoke 75/75;
+personality guard held in that run (74 clauses); smoke 75/75 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 green (12 of them `linux::tests`).
@@ -2308,7 +2308,7 @@ t106 hardcodes zero in each (the exact regression: a line that
 prints `sig=0` forever reads as an identity).
 
 **Suite for this increment.** guard all **88 clauses** held in that run (R4's
-greps track the new variant shapes, R7 new); smoke **92/92** (t106;
+greps track the new variant shapes, R7 new); smoke **92/92** in that run (t106;
 t79's sed updated so its mutation still lands); the sidecar crate's
 `linux::` tests **12/12** (the two `SignalKill(6)` pins);
 `make selfhost-bootimage` and `make x86-iso-e3` RC=0 (user/ changed,
@@ -2366,7 +2366,8 @@ lines richer — clause **R8** (89 total) pins both halves and tooth
 t107 strips them (excerpt clamped to zero, request dropped from the
 refusal).
 
-**Suite for this increment.** guard **89 clauses** in that run; smoke **93/93**;
+**Suite for this increment.** guard **89 clauses** in that run; smoke
+**93/93** in that run;
 the sidecar crate's `linux::` tests **12/12**; `selfhost-bootimage`
 and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
@@ -2391,7 +2392,8 @@ are untouched.
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
 pre-existing skips (the three tests that `#include process.c` back to
 green under the constraint fix); personality guard held in that run (87 clauses);
-smoke **91/91**; the cap_create host test **407 checks in that run** (+4);
+smoke **91/91** in that run; the cap_create host test
+**407 checks in that run** (+4);
 `stack_frame_budget_check` PASS at 234 files (238 today);
 `sidecar_stamp_check` PASS
 (archives repacked — `sls.h` is in the pack's source set);
@@ -2564,7 +2566,7 @@ V2 now pins the else's LEVEL as a whole line and tooth t120
 reproduces the mis-hang.
 
 **Suite for this increment.** guard **98 clauses** (V, 9 new);
-smoke **106/106** (t108–t120); the sidecar crate's `linux::` tests
+smoke **106/106** in that run (t108–t120); the sidecar crate's `linux::` tests
 **17/17** (+5: the cursor's descent, the FIXED echo, the word-shape
 ladder, both cursors against each other, the hex instrument);
 `linux_personality_host_test` **161 checks** (+56: the ladder's
