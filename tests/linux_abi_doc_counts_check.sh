@@ -34,6 +34,15 @@
 # sites ...)", including in the long Appendix rows. A figure with no such
 # path, or a path absent from the tree, is a FAILURE: the guard never assumes.
 #
+# ─── The extractor cannot silently skip a figure ──────────────────────────
+# The phrase "`CHECK` sites" (and "`check()` sites") is counted independently
+# of the regex that pairs a NUMBER with it, and the guard fails when it finds
+# fewer pairs than phrases. This is not hypothetical: the first version
+# required exactly one space before the backtick, so the doc's line-broken
+# "(19\n  `CHECK` sites over tables that loop)" produced no pair, and the run
+# still printed "0 violations" for the other fifteen. A count that vanishes
+# must look like a failure, not like a smaller clean run.
+#
 # It runs under tests/run_checks.sh (the `tests/*_check.sh` glob), so CI's
 # guard step and deploy.sh's gate run it. It is SOURCE-ONLY: no boot, no
 # build, no cluster, nothing to skip — so it carries no `GUARD-KIND` marker.
@@ -78,8 +87,19 @@ pairs="$(
     }' "$DOC"
 )"
 
-if [ -z "$pairs" ]; then
+# Phrase census, independent of the extractor: every phrase must yield a pair.
+phrase_check=$(grep -o '`CHECK` sites' "$DOC" | wc -l | tr -d ' ')
+phrase_checkfn=$(grep -o '`check()` sites' "$DOC" | wc -l | tr -d ' ')
+got_check=$(printf '%s\n' "$pairs" | awk -F'\t' '$2 == "CHECK" { n++ } END { print n + 0 }')
+got_checkfn=$(printf '%s\n' "$pairs" | awk -F'\t' '$2 == "check" { n++ } END { print n + 0 }')
+
+if [ $((phrase_check + phrase_checkfn)) -eq 0 ]; then
     echo "FAIL  no \"N \`CHECK\` sites\" figures found in $DOC -- a guard that inspects nothing protects nothing"
+    exit 1
+fi
+
+if [ "$got_check" -lt "$phrase_check" ] || [ "$got_checkfn" -lt "$phrase_checkfn" ]; then
+    echo "FAIL  extractor read $got_check of $phrase_check \`CHECK\` sites phrases and $got_checkfn of $phrase_checkfn \`check()\` sites phrases -- a figure was skipped"
     exit 1
 fi
 
@@ -114,5 +134,5 @@ while IFS=$'\t' read -r file kind fig; do
     fi
 done < <(printf '%s\n' "$pairs")
 
-echo "linux_abi_doc_counts_check: $verified figures verified, $fails violations"
+echo "linux_abi_doc_counts_check: $verified figures verified ($phrase_check \`CHECK\` and $phrase_checkfn \`check()\` phrases), $fails violations"
 [ "$fails" -eq 0 ]
