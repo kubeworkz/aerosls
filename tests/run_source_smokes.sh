@@ -4,12 +4,12 @@
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # run_guard_smokes.sh globs tests/*_smoke.sh, but ten of the
-# fifty-one need the linked kernel, its objects, or the built ISO
+# sixty-three need the linked kernel, its objects, or the built ISO
 # (they synthesize tooth inputs and then restore-check against the real
 # image, or boot the ISO under QEMU), so that runner only works on a
-# build host. The other forty-one are source-only: they need only
+# build host. The other fifty-three are source-only: they need only
 # gcc/binutils/python3/openssl/cargo/sbcl and the sources in the tree —
-# nothing built. CI's verify job has no build, so those forty-one can
+# nothing built. CI's verify job has no build, so those fifty-three can
 # and must run there.
 #
 # A source-only smoke that runs ONLY on build hosts is a smoke that rots
