@@ -4429,7 +4429,7 @@ the descriptor funnel and then the group funnel — so the promise is made
 idempotent structurally: `linux_thread_take_exit_words()` hands the two words
 out once and clears them,
 and the glue returns early when it is owed nothing. `tests/linux_clone_host_test.c`
-drives that directly (51 checks): both words taken once, the **second call
+drives that directly (66 `CHECK` sites): both words taken once, the **second call
 takes nothing**, one-word-only still counts as work, a thread that registered
 neither owes nothing, a NULL descriptor is not a fault, and the call leaves
 the tid/cr3/pid alone so a dying thread stays resolvable.
