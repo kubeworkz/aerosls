@@ -4064,9 +4064,9 @@ not allowed to fake.
 
 **Evidence**: `tests/linux_sigdeliver_host_test.c` (32 checks in that
 run — the decoder's three refusals, six si_addr cases, and a real delivery
-through fake page tables: entry shape, pretcode, sigcontext, `cs = 0x33`, the composed mask
-`0x406` with and without `SA_NODEFER`, `-EFAULT` on a read-only and on an
-unmapped stack with the sentinel untouched); the sidecar's
+through fake page tables: entry shape, pretcode, sigcontext, `cs = 0x33`,
+the composed mask `0x406` with and without `SA_NODEFER`, `-EFAULT` on a
+read-only and on an unmapped stack with the sentinel untouched); the sidecar's
 `a_parked_forward_is_woken_only_by_a_handler_without_sa_restart` (six cases,
 one per branch of the rule); guard clauses **P4–P8**; teeth t143–t148
 (EAGAIN code, map row deleted, si_addr case nudged, length refusal loosened,
