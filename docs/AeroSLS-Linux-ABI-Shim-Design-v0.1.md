@@ -1819,7 +1819,7 @@ Suite after the change: `run_all` 127 passed / 0 failed / 2
 pre-existing skips (the new host test among them); personality guard
 all clauses hold including Q1–Q4; smoke 61/61;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0.
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0.
 
 **Step 2's signal half — DONE, measured: `abort`'s first `raise(SIGABRT)`
 now KILLS the task inside the delivering syscall, and the run ends with
@@ -1905,7 +1905,7 @@ below — Linux's number 7 is poll, and munmap never fires in the run).
 Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
 personality guard all 70 clauses hold; smoke 69/69;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0; the sidecar crate's tests
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 11/11 on the new suite.
 
 **Step 2's poll coda — DONE, measured: the run's last ENOSYS ANSWER
@@ -1998,7 +1998,7 @@ now the single MEASURED wall between this run and the workload's own
 code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
 personality guard all 74 clauses hold; smoke 75/75;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0; the sidecar crate's tests
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
 green (12 of them `linux::tests`).
 
 **Step 3's reply payload — DONE, measured: the oldact/oldset refusals
@@ -2223,7 +2223,7 @@ the struct field, the host pins; smoke **85 → 91** (t100–t105:
 restore deleted, capture read deleted, re-stamp load deleted, struct
 field dropped, layout pins deleted, a restore written through `rax`);
 the cap_create host test **407 checks** (+4, the P1 layout pins);
-`stack_frame_budget_check` **234 files PASS**.
+`stack_frame_budget_check` **PASS at 234 files (238 today)**.
 
 The measurement — E3 harness RC=0 (`e3_multi_env_boot_check.sh`, both
 tenant environments, done-marker seen), the firstuser's run on the
@@ -2387,7 +2387,8 @@ are untouched.
 pre-existing skips (the three tests that `#include process.c` back to
 green under the constraint fix); personality guard all **87 clauses**
 hold; smoke **91/91**; the cap_create host test **407 checks** (+4);
-`stack_frame_budget_check` 234 files PASS; `sidecar_stamp_check` PASS
+`stack_frame_budget_check` PASS at 234 files (238 today);
+`sidecar_stamp_check` PASS
 (archives repacked — `sls.h` is in the pack's source set);
 `script_conventions_check` 0 violations; `make selfhost-bootimage`
 and `make x86-iso-e3` RC=0; the E3 harness OK on the final binaries;
