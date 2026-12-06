@@ -981,12 +981,13 @@ trip; this increment has both).
 (the census's own measured `0x47a1a8` must pass its own gate; the
 all-ones value must not; the predicate needs BOTH words). Guard 29 →
 **36 clauses** in that run (set L: single writer, gate baseline, slot
-switch-in, the stage/apply ordering *with the write strictly after the
-deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed** in
-that run (seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
-clear, deleted switch-in, deleted apply, cmd word dropped, bound widened
-to any u64). Three host tests that link `process.c` gained the weak
-`user_write_fs_base` stub in `tests/process_host_stubs.h` (the
+clear, switch-in, the stage/apply ordering *with the write strictly after
+the deliver*, the pure bounds, the sidecar arm) and smoke 18 →
+**25 passed** in that run (seven new teeth t18–t24 — gutted writer,
+dropped baseline, deleted clear, deleted switch-in, deleted apply, cmd
+word dropped, bound widened to any u64). Three host tests that link
+`process.c` gained the weak `user_write_fs_base` stub in
+`tests/process_host_stubs.h` (the
 established pattern — their compile failure was the mechanism working).
 
 **Live proof** (`evidence/e7_fs_base_shipped.log`, shipped ISO, twice per
