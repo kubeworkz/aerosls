@@ -1763,9 +1763,10 @@ The vector-7 chain is nonetheless kept intact (`idt.c` → `isr7_stub` →
 handler is the same silent-triple-fault class the #UD diagnosis
 depended on avoiding.
 
-Host teeth: `tests/fpu_enable_host_test.c`, 40 checks, green — the bit
-arithmetic over 4000 seeded inputs plus the SDM's literal values; the
-enable's EMITTED order read back from `gcc -O0 -S` of the real
+Host teeth: `tests/fpu_enable_host_test.c`, 40 checks in that run, green
+— the bit arithmetic over 4000 seeded inputs plus the SDM's literal
+values; the enable's EMITTED order read back from `gcc -O0 -S` of the
+real
 `lazy_fpu.c` (CR4 write before CR0 before `fninit` before `ldmxcsr`,
 the 8064 = 0x1F80 immediate present); and the wiring (the `kernel.c`
 call ahead of `syscall_gate_init`, the vector-7 chain end to end, the
