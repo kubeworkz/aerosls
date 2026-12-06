@@ -12,7 +12,7 @@
 # it carries the phrase census. That census is only worth something if someone
 # keeps making it fire.
 #
-# This smoke plants three failures, one per job the guard has:
+# This smoke plants five failures, one per job the guard has:
 #
 #   1. wrong-figure    — the doc states a number the file does not carry. This
 #                        is the drift the guard exists for (51/64/126). The
@@ -28,6 +28,12 @@
 #                        already shipped once.
 #   3. empty-doc       — nothing to read. A guard that inspects nothing must
 #                        not pass; "could not check" is never "it is fine".
+#   4. clause-ids      — the doc's "N clause ids" claim against the distinct
+#                        `ok "..."` ids in tests/linux_personality_check.sh.
+#                        The 126 figure was this claim, not a CHECK count, so
+#                        it gets its own arm.
+#   5. smoke-teeth     — the doc's "N smoke teeth" claim against the `tooth `
+#                        calls in tests/linux_personality_check_smoke.sh.
 #
 # ─── Why copies, not mutations in place ────────────────────────────────────
 # The guard takes the doc path as its argument, so every tooth runs against a
@@ -74,13 +80,19 @@ fi
 # applying, which the "mutation did not apply" check would report as a broken
 # tooth rather than testing the guard.
 first_num="$(grep -oE '[0-9]+ `CHECK` sites' "$DOC" | head -1 | cut -d' ' -f1)"
-case "$first_num" in
-    '' | *[!0-9]*)
-        echo "ABORT: could not derive a \"N \`CHECK\` sites\" figure from $DOC" >&2
-        exit 2
-        ;;
-esac
+first_ids="$(grep -oE '[0-9]+ clause ids' "$DOC" | head -1 | cut -d' ' -f1)"
+first_teeth="$(grep -oE '[0-9]+ smoke teeth' "$DOC" | head -1 | cut -d' ' -f1)"
+for n in "$first_num" "$first_ids" "$first_teeth"; do
+    case "$n" in
+        '' | *[!0-9]*)
+            echo "ABORT: could not derive the figure/claim numbers from $DOC" >&2
+            exit 2
+            ;;
+    esac
+done
 bogus=$((first_num + 1))
+bogus_ids=$((first_ids + 1))
+bogus_teeth=$((first_teeth + 1))
 
 mutate() {
     case "$1" in
@@ -90,6 +102,12 @@ mutate() {
             ;;
         skipped-phrase)
             printf '%s\n' 'A sentence about `CHECK` sites with no number beside it.' >> "$CASE"
+            ;;
+        clause-ids)
+            sed -i "s/$first_ids clause ids/$bogus_ids clause ids/" "$CASE"
+            ;;
+        smoke-teeth)
+            sed -i "s/$first_teeth smoke teeth/$bogus_teeth smoke teeth/" "$CASE"
             ;;
         empty)
             : > "$CASE"
@@ -122,6 +140,8 @@ tooth() {
 
 tooth "wrong-figure" "doc says $bogus \`CHECK\` sites, file has" wrong-figure
 tooth "skipped-phrase" 'a figure was skipped' skipped-phrase
+tooth "clause-ids" "doc says $bogus_ids clause ids, file has" clause-ids
+tooth "smoke-teeth" "doc says $bogus_teeth smoke teeth, file has" smoke-teeth
 tooth "empty-doc" 'no "N `CHECK` sites" figures found' empty
 
 # The teeth never touch the real doc; prove it, and prove the guard still

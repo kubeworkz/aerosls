@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# tests/linux_abi_doc_counts_check.sh — every "N `CHECK` sites" (and
-# "N `check()` sites") figure in the E7 design doc must equal the count in
-# the test file the same paragraph cites.
+# tests/linux_abi_doc_counts_check.sh — every count claim in the E7 design doc
+# must equal the count in the file that defines it: "N `CHECK` sites" and
+# "N `check()` sites" figures against the test file the paragraph cites, and
+# "N clause ids" / "N smoke teeth" against the personality guard and its
+# smoke.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # §10 drifted from the tree twice in the same way, and both times the doc read
@@ -43,11 +45,33 @@
 # still printed "0 violations" for the other fifteen. A count that vanishes
 # must look like a failure, not like a smaller clean run.
 #
+# ─── Clause-count claims ───────────────────────────────────────────────────
+# The 126 figure was not a CHECK-site miscount at all: the doc claimed the
+# personality guard's clause count, and 126 was its numbered labels only (the
+# file carries 151 distinct ids, with Z7 asserted twice). Two claim kinds are
+# tied to their defining file here:
+#
+#   "N clause ids"  — distinct ids in tests/linux_personality_check.sh, an id
+#                     being the label between `ok "` and its first ".".
+#   "N smoke teeth" — lines beginning "tooth " in
+#                     tests/linux_personality_check_smoke.sh (the definition
+#                     is "tooth() {", which is why the pattern needs the
+#                     space).
+#
+# Only present-tense claims are policed: historical sentences say "in that
+# run", "when it landed", or spell the number as a word ("eight teeth"), and
+# none of those is a claim about today's file. Each kind needs at least one
+# claim: if the doc stops carrying "N clause ids" or "N smoke teeth", the
+# guard fails rather than going quiet — the clause counts are exactly what
+# drifted to 126 before, with no arm to notice.
+#
 # It runs under tests/run_checks.sh (the `tests/*_check.sh` glob), so CI's
 # guard step and deploy.sh's gate run it. It is SOURCE-ONLY: no boot, no
 # build, no cluster, nothing to skip — so it carries no `GUARD-KIND` marker.
-# Removing a figure from the doc is a documentation decision this guard does
-# not police; changing a figure without changing the file is what it stops.
+# Deleting a figure and its phrase from the doc is a documentation decision
+# this guard does not police; changing a number without changing the file is
+# what it stops. The two clause-count kinds are stricter (see above): each
+# must stay present, because a claim nobody carries cannot be checked.
 #
 # Usage: tests/linux_abi_doc_counts_check.sh [doc-path]
 # Exit: 0 pass, 1 a figure mismatches (or none were found), 2 doc missing.
@@ -134,5 +158,65 @@ while IFS=$'\t' read -r file kind fig; do
     fi
 done < <(printf '%s\n' "$pairs")
 
-echo "linux_abi_doc_counts_check: $verified figures verified ($phrase_check \`CHECK\` and $phrase_checkfn \`check()\` phrases), $fails violations"
+# ─── Clause-count claims ───────────────────────────────────────────────────
+PERSONALITY=tests/linux_personality_check.sh
+PERSONALITY_SMOKE=tests/linux_personality_check_smoke.sh
+for f in "$PERSONALITY" "$PERSONALITY_SMOKE"; do
+    if [ ! -f "$f" ]; then
+        echo "FAIL  $f: file whose count the doc claims is absent from the tree"
+        fails=$((fails + 1))
+    fi
+done
+
+clause_ids=$(grep -oE 'ok "[^"]*"' "$PERSONALITY" \
+                 | sed 's/^ok "//' | awk -F. '{ print $1 }' \
+                 | sort -u | wc -l | tr -d ' ')
+smoke_teeth=$(grep -c '^tooth ' "$PERSONALITY_SMOKE" | tr -d ' ')
+
+# Same paragraph-joining rule as the figures, so a claim split across a line
+# break still yields its number.
+claims="$(
+    awk '
+    BEGIN { RS = "" }
+    {
+        para = $0
+        gsub(/\r/, "", para)
+        gsub(/\n/, " ", para)
+        while (match(para, /[0-9]+[ \t]+clause ids|[0-9]+[ \t]+smoke teeth/)) {
+            tok = substr(para, RSTART, RLENGTH)
+            n = tok
+            sub(/[ \t].*/, "", n)
+            kind = (tok ~ /clause ids/) ? "clause ids" : "smoke teeth"
+            print kind "\t" n
+            para = substr(para, RSTART + RLENGTH)
+        }
+    }' "$DOC"
+)"
+
+claim_count=$(printf '%s\n' "$claims" | awk -F'\t' 'NF { n++ } END { print n + 0 }')
+got_claims_clause=$(printf '%s\n' "$claims" | awk -F'\t' '$1 == "clause ids" { n++ } END { print n + 0 }')
+got_claims_teeth=$(printf '%s\n' "$claims" | awk -F'\t' '$1 == "smoke teeth" { n++ } END { print n + 0 }')
+if [ "$got_claims_clause" -eq 0 ]; then
+    echo "FAIL  no \"N clause ids\" claim found in $DOC -- the figure that drifted to 126 would go unpoliced"
+    fails=$((fails + 1))
+fi
+if [ "$got_claims_teeth" -eq 0 ]; then
+    echo "FAIL  no \"N smoke teeth\" claim found in $DOC -- the smoke's tooth count would go unpoliced"
+    fails=$((fails + 1))
+fi
+
+while IFS=$'\t' read -r kind claimed; do
+    [ -n "$kind" ] || continue
+    case "$kind" in
+        "clause ids") actual="$clause_ids"; file="$PERSONALITY" ;;
+        "smoke teeth") actual="$smoke_teeth"; file="$PERSONALITY_SMOKE" ;;
+    esac
+    verified=$((verified + 1))
+    if [ "$claimed" -ne "$actual" ]; then
+        echo "FAIL  $file: doc says $claimed $kind, file has $actual"
+        fails=$((fails + 1))
+    fi
+done < <(printf '%s\n' "$claims")
+
+echo "linux_abi_doc_counts_check: $verified counts verified ($phrase_check \`CHECK\` and $phrase_checkfn \`check()\` phrases, $claim_count clause/tooth claims), $fails violations"
 [ "$fails" -eq 0 ]
