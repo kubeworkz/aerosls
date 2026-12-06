@@ -4922,7 +4922,8 @@ a foreign `how` writing neither output, and the tag being one number for both
 ends. Clause **AD** pins the crossing and its order (the stage is armed
 before the describe, the commit sits after the payload copy, the sidecar's
 file has exactly ONE `sig.mask = new_mask;`, which is the ordinary arm's).
-`tests/linux_personality_host_test.c` (249 checks) carries the prerequisite
+`tests/linux_personality_host_test.c` (249 checks in that run; 242
+`CHECK` sites today) carries the prerequisite
 the arm needed: tkill's three payloadless successes are 0-byte successes
 alongside read and getdents64, while a staged struct number still refuses
 one.
