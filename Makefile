@@ -1433,15 +1433,48 @@ aeroidl-teeth:
 # (upstream workaround, if you must stay on node 18: delete package-lock.json
 # and node_modules, then `npm i`).
 #
-# NOTE the `|| true` below: a frontend build failure is SILENTLY SWALLOWED,
-# so `make bundle` proceeds with whatever ../slsos-sim/dist already happens
-# to exist -- on a node-18 machine this target can quietly produce a STALE
-# bundle. Check the npm output; the dist must be the one you intend to
-# commit.
+# The recipe is all-or-nothing: a missing ../slsos-sim, a failed frontend
+# build, a failed tools/bundle_webapp.py, or empty/incomplete output exits
+# non-zero and leaves kernel/webapp_bundle.c BYTE-IDENTICAL. It writes to a
+# temp file in kernel/ and moves it into place only after every step has
+# succeeded, so a partial run can never truncate the canonical file (the
+# old recipe redirected straight into it, so a failing python3 left 0 bytes);
+# the frontend build is no longer wrapped in `|| true`, so a failure is loud
+# instead of silently re-bundling whatever stale dist/ happens to exist.
 bundle:
 	@echo "[BUNDLE] Generating kernel/webapp_bundle.c from slsos-sim/dist..."
-	@cd ../slsos-sim && npm run build --silent 2>/dev/null || true
-	@python3 tools/bundle_webapp.py ../slsos-sim/dist > kernel/webapp_bundle.c
-	@echo "[BUNDLE] Done — $$(wc -l < kernel/webapp_bundle.c) lines generated."
+	@set -eu; \
+	SIB=../slsos-sim; \
+	BUNDLE=kernel/webapp_bundle.c; \
+	if [ ! -d "$$SIB" ]; then \
+		echo "[BUNDLE] FAIL: $$SIB not found -- the frontend checkout is required." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	echo "[BUNDLE] Building the frontend in $$SIB (node 20+ required)..."; \
+	if ! ( cd "$$SIB" && npm run build ); then \
+		echo "[BUNDLE] FAIL: frontend build in $$SIB failed; not regenerating." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -d "$$SIB/dist" ]; then \
+		echo "[BUNDLE] FAIL: $$SIB/dist not found after a successful build." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	TMP=$$(mktemp kernel/.webapp_bundle.XXXXXX); \
+	trap 'rm -f "$$TMP"' EXIT HUP INT TERM; \
+	if ! python3 tools/bundle_webapp.py "$$SIB/dist" > "$$TMP"; then \
+		echo "[BUNDLE] FAIL: python3 tools/bundle_webapp.py $$SIB/dist failed." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -s "$$TMP" ] || ! grep -q '_bundle_table' "$$TMP"; then \
+		echo "[BUNDLE] FAIL: generated output is empty or missing _bundle_table." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	mv -f "$$TMP" "$$BUNDLE"; \
+	echo "[BUNDLE] Done — $$(wc -l < "$$BUNDLE") lines generated."
 	@echo "[BUNDLE] Reminder: commit the regenerated kernel/webapp_bundle.c -- the"
 	@echo "          committed file is canonical (tests/webapp_bundle_guard_check.sh)."
