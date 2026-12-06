@@ -1134,7 +1134,7 @@ argument). Two complete probe cycles appear in the log, every marker
 clean in both, with §5.3's latch (`9E ok` → `BB -> ENOSYS`) and
 `exit_group` intact behind the new block.
 
-**Teeth.** Host test 67 checks (+15: seven plan cases including the
+**Teeth.** Host test 67 checks in that run (+15: seven plan cases including the
 count-0-before-canonicality rule and the wrap-around span, eight copy
 cases over fake 4 KiB-aligned tables — each flag refusal named).
 Guard clause set M, 43 clauses total in that run (+7: contracts, the cross-header
@@ -1268,7 +1268,7 @@ the W|X refusal returned −1; no malformed-grant or frame-exhaustion
 line appears, so every grant the sidecar made was one the kernel's own
 span agreed with.
 
-**Teeth.** Host test 86 checks (+19: the W|X predicate's total
+**Teeth.** Host test 86 checks in that run (+19: the W|X predicate's total
 branches, the verdict's every arm — denial echo, no-op, grant, the
 exact-limit grant, the unaligned grant, the live-page-never-remapped
 rule, past-limit, shrink, foreign `rax`, below-base — and the frame
@@ -1414,9 +1414,9 @@ checks, plus the builder's 40 under `region_vaddr` identity.
 set O added; smoke 49/49 in that run including O's seven teeth (gate inverted,
 dispatch deleted, phys pointers, BIB clobber, entropy dead-coded,
 unsafe walk, spawn arm deleted), each reddening the clause it names;
-the cap host test green end to end (375+ checks, including the three
-new sections); the stack-builder host test 40/40 under the
-`region_vaddr` translation; `tests/run_all.sh` over every
+the cap host test green end to end (375+ checks in that run, including
+the three new sections); the stack-builder host test 40/40 in that run
+under the `region_vaddr` translation; `tests/run_all.sh` over every
 `*_host_test.c` green (the cap-linking family's build lines now also
 link `kernel/elf64_load.c`/`kernel/entropy.c`/`kernel/sha256.c`,
 `simi_info` its `linux_abi.c` half — the loader delegation and the
@@ -1778,7 +1778,7 @@ dormancy claim). Mutations bite: deleting the CR4-write assignment
 reddens the order check; moving OSFXSR to bit 8 reddens three checks;
 deleting `kernel.c`'s call reddens two. Guard clause **Q**, teeth
 **t70–t75** — numbered after P's reserved `t55+`, so the
-reply-payload family's reservation stands. Smoke 61/61.
+reply-payload family's reservation stands. Smoke 61/61 in that run.
 
 The measurement — same E3 harness, `e3_multi_env_boot_check.sh` RC=0:
 
@@ -1882,7 +1882,8 @@ mismatch answered ESRCH. Guard clause **R** (R1–R6) with teeth
 deleted, the tkill arm renamed away, a default-terminate arm answering
 success (the silent lie of the whole clause set), the handler-install
 refusal answered 0, tkill's tid scope deleted, `rt_sigprocmask` out of
-the class table, the plan's host-test section deleted. Smoke **69/69**.
+the class table, the plan's host-test section deleted. Smoke **69/69** in
+that run.
 
 The measurement — same E3 harness, `e3_multi_env_boot_check.sh` RC=0,
 both of the boot's firstuser runs (the irqtest storm's kill of the
@@ -1914,7 +1915,7 @@ that run;
 personality guard held in that run (70 clauses); smoke 69/69 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
-11/11 on the new suite.
+11/11 in that run on the new suite.
 
 **Step 2's poll coda — DONE, measured: the run's last ENOSYS ANSWER
 retires, and the firstuser's first output crosses the fd class.** The
