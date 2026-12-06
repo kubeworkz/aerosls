@@ -920,8 +920,8 @@ hence no §3.5 endpoint, hence no Linux task can exist *there*; the proof
 lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
-29/29 and its smoke 18/18 unchanged — a boot adds an observation, not a
-new clause.
+29/29 and its smoke 18/18 unchanged in that run — a boot adds an
+observation, not a new clause (151 clause ids and 164 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
