@@ -90,16 +90,33 @@ On any failure it aborts loudly rather than silently leaving whatever state
 a partial deploy produced, and a failed health check dumps the last 40 lines
 of pm2's logs for immediate diagnosis.
 
-**Related finding, not fixed here:** the Makefile's own `bundle` target
-runs the frontend build with `|| true`, silently swallowing a build failure
-and re-bundling whatever old `slsos-sim/dist/` happens to be on disk. Not
-fixed in this pass since it changes behavior for every existing caller of
+**Related finding, not fixed in this pass:** the Makefile's own `bundle`
+target ran the frontend build with `|| true`, silently swallowing a build
+failure and re-bundling whatever old `slsos-sim/dist/` happened to be on
+disk. Not fixed here since it changes behavior for every existing caller of
 `make bundle` (including local dev) — a bigger blast radius than this one
-new deploy script justifies. `deploy.sh` works around it by doing its own
+new deploy script justifies. `deploy.sh` worked around it by doing its own
 properly-checked frontend build *before* calling `make bundle`, so this
-script specifically can't ship a stale bundle even though the Makefile
-target it calls still could if invoked some other way. Worth fixing in the
-Makefile directly as a small separate follow-up.
+script specifically could not ship a stale bundle even though the Makefile
+target it called still could if invoked some other way. (That pre-build is
+historical: commit `a8c1d35`, 2026-08-18, removed the `../slsos-sim` pull,
+the nvm/node setup, `npm ci && npm run build` and the `make bundle` call
+from `deploy.sh` together, when the committed bundle became canonical.)
+
+**Since fixed, directly in the Makefile:** the `bundle` target is now
+all-or-nothing. It fails loudly (non-zero) on a missing `../slsos-sim`, a
+failed frontend build, a failed `tools/bundle_webapp.py`, or empty /
+incomplete output, and in every one of those cases leaves the committed
+`kernel/webapp_bundle.c` byte-identical: it generates into a temp file in
+`kernel/` and moves it into place only after all steps succeed. Previously
+the generator's stdout was redirected straight into the tracked file, so a
+failing `python3` truncated the canonical bundle to zero bytes. The
+frontend build's own output is no longer silenced either, so the failure
+mode this phase worked around is visible instead of silent. No deploy
+double-builds the frontend as a result: `deploy.sh` has had no frontend
+build of its own since `a8c1d35` — it builds the kernel from the committed
+`kernel/webapp_bundle.c` and never calls `make bundle` — so `make bundle`
+now has one caller, a human, and one build.
 
 Verified: `bash -n deploy/deploy.sh` (syntax clean); the git-pull/build/
 health-check control flow was reasoned through step by step, but the

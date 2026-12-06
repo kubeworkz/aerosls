@@ -266,7 +266,7 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/env_payload.c \
               kernel/env_migrate.c \
               kernel/env_replica.c \
-              kernel/linux_abi.c \
+              kernel/linux_abi.c kernel/linux_thread.c kernel/linux_futex.c \
               kernel/state_tree.c \
               kernel/failover.c \
               drivers/nvme_io.c \
@@ -1134,6 +1134,16 @@ SIDECAR_SLOW_BOOT = $(if $(filter 1,$(E7_SLOW_BOOT)),--features aerosls-sidecar/
 # module and spawn call; an unset knob compiles both out.
 M1_NET_PROBE ?=
 SIDECAR_M1_NET_PROBE = $(if $(filter 1,$(M1_NET_PROBE)),--features aerosls-sidecar/m1_net_probe)
+# E7 TG-1's live Go acceptance gate: compile the real static Go fixture into
+# the POSIX sidecar and spawn it from the system profile. Never a shipped
+# image; selected only by the live gate check's dedicated build.
+E7_GO_GATE ?=
+SIDECAR_GO_GATE = $(if $(filter 1,$(E7_GO_GATE)),--features aerosls-sidecar/e7_go_gate)
+# E7 TG-2d's live two-thread checkpoint arm: compile the freestanding group
+# fixture into the gate tenant's POSIX sidecar. Selected only by the checkpoint
+# gate's dedicated build.
+E7_GROUP_CKPT ?=
+SIDECAR_GROUP_CKPT = $(if $(filter 1,$(E7_GROUP_CKPT)),--features aerosls-sidecar/e7_group_ckpt)
 SIDECAR_INIT_ELF   ?= user/target/x86_64-unknown-none/release/init
 SIDECAR_DM_ELF     ?= user/target/x86_64-unknown-none/release/dm
 SIDECAR_POSIX_ELF ?= user/target/x86_64-unknown-none/release/posix
@@ -1194,7 +1204,7 @@ selfhost-bootimage:
 	@# aerosls-bootimage directly; a stamp is only for an archive this target
 	@# built.) tests/sidecar_stamp_check.sh clause G holds this line.
 	@$(CARGO) build --quiet --manifest-path user/Cargo.toml -p aerosls-dm -p aerosls-sidecar -p aerosls-ramdisk -p aerosls-network -p aerosls-e1000-driver \
-		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) --target x86_64-unknown-none --release \
+		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) --target x86_64-unknown-none --release \
 		--bin dm --bin posix --bin ramdisk --bin network --bin e1000_driver \
 		|| { echo "[SELFHOST] REFUSING to pack and stamp: the sidecars did not build for x86_64-unknown-none." >&2; \
 		     echo "           The stamp attests the packed binaries, and reusing existing ones would make it a lie." >&2; \
@@ -1423,15 +1433,48 @@ aeroidl-teeth:
 # (upstream workaround, if you must stay on node 18: delete package-lock.json
 # and node_modules, then `npm i`).
 #
-# NOTE the `|| true` below: a frontend build failure is SILENTLY SWALLOWED,
-# so `make bundle` proceeds with whatever ../slsos-sim/dist already happens
-# to exist -- on a node-18 machine this target can quietly produce a STALE
-# bundle. Check the npm output; the dist must be the one you intend to
-# commit.
+# The recipe is all-or-nothing: a missing ../slsos-sim, a failed frontend
+# build, a failed tools/bundle_webapp.py, or empty/incomplete output exits
+# non-zero and leaves kernel/webapp_bundle.c BYTE-IDENTICAL. It writes to a
+# temp file in kernel/ and moves it into place only after every step has
+# succeeded, so a partial run can never truncate the canonical file (the
+# old recipe redirected straight into it, so a failing python3 left 0 bytes);
+# the frontend build is no longer wrapped in `|| true`, so a failure is loud
+# instead of silently re-bundling whatever stale dist/ happens to exist.
 bundle:
 	@echo "[BUNDLE] Generating kernel/webapp_bundle.c from slsos-sim/dist..."
-	@cd ../slsos-sim && npm run build --silent 2>/dev/null || true
-	@python3 tools/bundle_webapp.py ../slsos-sim/dist > kernel/webapp_bundle.c
-	@echo "[BUNDLE] Done — $$(wc -l < kernel/webapp_bundle.c) lines generated."
+	@set -eu; \
+	SIB=../slsos-sim; \
+	BUNDLE=kernel/webapp_bundle.c; \
+	if [ ! -d "$$SIB" ]; then \
+		echo "[BUNDLE] FAIL: $$SIB not found -- the frontend checkout is required." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	echo "[BUNDLE] Building the frontend in $$SIB (node 20+ required)..."; \
+	if ! ( cd "$$SIB" && npm run build ); then \
+		echo "[BUNDLE] FAIL: frontend build in $$SIB failed; not regenerating." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -d "$$SIB/dist" ]; then \
+		echo "[BUNDLE] FAIL: $$SIB/dist not found after a successful build." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	TMP=$$(mktemp kernel/.webapp_bundle.XXXXXX); \
+	trap 'rm -f "$$TMP"' EXIT HUP INT TERM; \
+	if ! python3 tools/bundle_webapp.py "$$SIB/dist" > "$$TMP"; then \
+		echo "[BUNDLE] FAIL: python3 tools/bundle_webapp.py $$SIB/dist failed." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -s "$$TMP" ] || ! grep -q '_bundle_table' "$$TMP"; then \
+		echo "[BUNDLE] FAIL: generated output is empty or missing _bundle_table." >&2; \
+		echo "[BUNDLE]       $$BUNDLE left untouched." >&2; \
+		exit 1; \
+	fi; \
+	mv -f "$$TMP" "$$BUNDLE"; \
+	echo "[BUNDLE] Done — $$(wc -l < "$$BUNDLE") lines generated."
 	@echo "[BUNDLE] Reminder: commit the regenerated kernel/webapp_bundle.c -- the"
 	@echo "          committed file is canonical (tests/webapp_bundle_guard_check.sh)."

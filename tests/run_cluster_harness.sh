@@ -126,17 +126,37 @@ run() { (cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY "$@" 2>&1); }
 LAUNCH_PID=""
 launch_bg() {
     local want="$1"; shift
+    local up=0
     : > "$T/launch.out"
     ( cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY ./run-cluster.sh "$@" \
         >"$T/launch.out" 2>&1 ) &
     LAUNCH_PID=$!
+    # Phase 1: the launcher has recorded all N nodes.
     for _ in $(seq 1 60); do
         if [ -f "$T/cluster/cluster.pids" ] && \
            [ "$(wc -l < "$T/cluster/cluster.pids" 2>/dev/null || echo 0)" -ge "$want" ]; then
-            sleep 0.3; return 0
+            up=1; break
         fi
         kill -0 "$LAUNCH_PID" 2>/dev/null || return 1   # it exited early
         sleep 0.5
+    done
+    [ "$up" -eq 1 ] || return 1
+
+    # Phase 2: the launcher's own "N nodes up and confirmed running" banner.
+    #
+    # The pid file is written BEFORE the banner is printed, so returning as
+    # soon as the pid file has N lines hands the caller an output file the
+    # banner may not have reached yet. That is not hypothetical: the first CI
+    # run that failed here failed clause 11's "3 nodes come up" on the text
+    # alone, while every argv/grub assertion from that same launch passed --
+    # so the cluster really was up and only the capture was early. Wait for
+    # the launcher's evidence rather than for a fixed settle (the same shape
+    # as the signal probe's fixed-settle fix). Bounded, and still fails fast
+    # if the launcher itself exits.
+    for _ in $(seq 1 150); do
+        grep -qF "$want nodes up and confirmed running" "$T/launch.out" 2>/dev/null && return 0
+        kill -0 "$LAUNCH_PID" 2>/dev/null || return 1
+        sleep 0.2
     done
     return 1
 }
@@ -378,6 +398,57 @@ check "$(has 'not a size I understand' "$OUT")"       "a size that cannot be par
 OUT="$(cd "$T" && env -u DISPLAY -u WAYLAND_DISPLAY AEROSLS_HOST_MEM_MB=64000 \
       AEROSLS_HOST_DISK_MB=109000 timeout 20 ./run-cluster.sh --nodes 1 --ram 2G --dry-run 2>&1)"
 check "$(has '2048 MiB / 1 vCPU' "$OUT")" "2G is read as 2048 MiB"
+
+# ═══ 9b: the sidecar boot image must fit in guest RAM ═══════════════════
+# The span is read from the real archive's boot/layout, so the arm uses the
+# actual boundary rather than a number that would rot when a binary grows.
+# Below it, the copies land in unbacked physical memory and init faults at
+# ring-3 entry; at it, the same dry-run proceeds.
+echo
+echo "-- 9b: the sidecar window --"
+cp "$ROOT/sidecars.cpio" "$T/sidecars.cpio"
+mkdir -p "$T/tools"
+cp "$ROOT/tools/sidecar_boot_span.sh" "$T/tools/"
+# bash, not the shebang: a 644 checkout must still read the archive.
+SPAN="$(bash "$T/tools/sidecar_boot_span.sh" "$T/sidecars.cpio")"
+span_base="${SPAN%% *}"; span_end="${SPAN##* }"
+FLOOR_MB=$(( (span_end + 1048575) / 1048576 ))
+
+OUT="$(run timeout 20 ./run-cluster.sh --nodes 1 --ram $((FLOOR_MB - 1))M --dry-run)"; RC=$?
+check "$(has 'below the sidecar boot image' "$OUT")" \
+      "*** a --ram ending inside the sidecar span is REFUSED ***"
+check "$(has 'unbacked physical memory' "$OUT")" \
+      "...and says where the images would land"
+check "$(has 'boot loop, not a build error' "$OUT")" \
+      "*** ...distinguishing it from a code fault ***"
+check "$(has "Use --ram ${FLOOR_MB}M" "$OUT")" \
+      "...naming the smallest size that works"
+check "$([ "$RC" -ne 0 ] && echo yes || echo no)" "exits non-zero"
+
+OUT="$(run timeout 20 ./run-cluster.sh --nodes 1 --ram ${FLOOR_MB}M --dry-run)"; RC=$?
+check "$(has 'nodes            1' "$OUT")" \
+      "*** the computed floor itself is accepted ***"
+check "$([ "$RC" -eq 0 ] && echo yes || echo no)" "exits zero"
+
+# Valid archive, missing helper; the helper is restored below so the archive
+# case still runs.
+rm -f "$T/tools/sidecar_boot_span.sh"
+OUT="$(run timeout 20 ./run-cluster.sh --nodes 1 --ram 1G --dry-run)"; RC=$?
+check "$(has 'tools/sidecar_boot_span.sh is missing or unreadable' "$OUT")" \
+      "*** a missing span helper names the helper ***"
+check "$(hasnt 'cannot read the sidecar boot image' "$OUT")" \
+      "...and does not blame the archive's layout"
+check "$([ "$RC" -ne 0 ] && echo yes || echo no)" "exits non-zero"
+cp "$ROOT/tools/sidecar_boot_span.sh" "$T/tools/"
+
+# Fail closed: an archive without a readable layout must not be sized by
+# guesswork. This is the same shape as a truncated hand-edited archive.
+printf 'not a newc archive' > "$T/sidecars.cpio"
+OUT="$(run timeout 20 ./run-cluster.sh --nodes 1 --ram 1G --dry-run)"; RC=$?
+check "$(has "cannot read the sidecar boot image" "$OUT")" \
+      "*** an archive without boot/layout is refused, not guessed at ***"
+check "$([ "$RC" -ne 0 ] && echo yes || echo no)" "exits non-zero"
+rm -f "$T/sidecars.cpio"; rm -rf "$T/tools"
 
 # ═══ 10: inherited from run_two_nodes_harness.sh ═════════════════════════
 # That harness is retired (run-two-nodes.sh with it), so its checks that

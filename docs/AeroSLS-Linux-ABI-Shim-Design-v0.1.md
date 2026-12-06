@@ -1,9 +1,9 @@
 # AeroSLS Static-Binary Linux ABI Shim — Design v0.1 (Phase E7)
 
-**Status:** Design and implementation record; the gate's two halves are observed live and manually, not yet a one-command automated gate.
+**Status:** Design and implementation record; the gate's two halves are observed together in one automated run — `tests/e7_gate_check.sh --live`, its own `kernel-guards` step in `.github/workflows/ci.yml` — with everything it still leaves open tracked as Appendix B's OPEN rows (the thread limits and `clone3`'s `set_tid` among them, §10.31).
 **Scope:** The design pass Phase E7 is gated on (`AeroSLS-POSIX-Environments-Roadmap-v0.1.md` §10, §13), plus the two items that document parks here — its Q5 (§14) and dynamic linking (§12, "Belongs to E7's design pass").
 **Resolves:** (1) **syscall routing** — kernel-side Linux-personality dispatch, or forwarding to the owning POSIX sidecar core; (2) **architecture** — x86-64 or ARM64 first; (3) dynamic linking; (4) the shape of the inherited gate.
-**Does not do:** claim the gate is automated. The design pass is implemented in place; §10 records each increment and its evidence, and Appendix B keeps the remaining gaps named.
+**Does not do:** blur the gate's two halves in its report. The design pass is implemented in place; §10 records each increment and its evidence, and Appendix B keeps the remaining gaps named.
 
 ---
 
@@ -408,6 +408,51 @@ The reason is structural rather than budgetary. A dynamic binary is a `PT_INTERP
 - **If dynamic linking is ever needed, the work is more syscalls, not a shim feature** — enough of `openat`/`mmap`/`read`/`fstat` that `ld.so` can load itself, find its objects, and relocate them (plus `AT_PHDR`/`AT_BASE` in the auxv and `mmap(PROT_EXEC)` in the budget, both already in §5). The shim would then run the *guest's* `ld.so` exactly as it runs the guest's binary.
 - **Falsifiable trigger to revisit:** a named first user brings a dynamically linked binary *and* a static rebuild is impossible (a vendored blob, a licence, a toolchain that cannot link static). The response is then an `ld.so`-capable syscall set on a written schedule — and note that the answer is never "give the Linux task more authority", because `ld.so` needs no authority the static case lacks.
 
+### 6.1 Reopening, with a number attached (recorded 2026-11-25, the P1 audit)
+
+The P1 remediation plan's **P1-F** is this same decision restated against the
+P1 audit finding "static binaries only". It is recorded here as **out of scope
+for now** — not refused forever, and not waiting on a second design pass. What
+§6 above lacked is the price, so this subsection names the syscall surface an
+`ld.so`-capable shim would have to carry, each with the number the census would
+have to grow:
+
+| Needed by | Syscall (x86-64) | Why `ld.so`/libc needs it |
+| --- | --- | --- |
+| thread exit / robust mutexes | `set_robust_list` (273) | glibc's `pthread_exit` marks live robust mutexes; absent, a holder dies silently |
+| restartable sequences | `rseq` (334) | glibc 2.35+ registers a per-thread rseq area during start-up, before `main` |
+| stack canary / AT_RANDOM fallback | `getrandom` (318) | §5.2's `AT_RANDOM` covers the auxv case, but glibc and `ld.so` also call the syscall directly |
+| path resolution | `newfstatat` (262) | `ld.so` stats each object and its `ld.so.cache` lookup path |
+| object resolution | `readlinkat` (267) | resolving `/lib64/ld-linux-x86-64.so.2` and `$ORIGIN` chains |
+| limits probing | `prlimit64` (302) | glibc sizes the main thread's stack and guard at start-up |
+| CPU feature dispatch | `sched_getaffinity` (204) | libc picks memcpy/string variants from the affinity mask |
+| `RELRO` / text relocation | `mprotect` outside §5.4's W\|X refusal | `ld.so` re-protects `.data.rel.ro` and text after relocation; the refusal is a *policy* here, so relaxing it is a deliberate exception with its own gate, not an oversight |
+
+The loader half is the smaller half and is already designed: read `PT_INTERP`,
+map the interpreter at `AT_BASE`, build the Linux-shaped initial stack with
+§5.2's builder (`AT_PHDR`, `AT_ENTRY`, `AT_BASE`, `AT_PHNUM`, `AT_RANDOM`,
+`AT_EXECFN`), and jump to it. `ld.so` then loads and relocates its objects
+itself through `openat`/`read`/`mmap`, which the shim already runs — the
+answer stays "more syscalls", exactly as §6 says, now with the list.
+
+**Cost: 4–6 increments** in the P1 plan's units (each one a kernel/sidecar
+change with a host test, a guard clause with teeth and one live arm), plus a
+`sidecars.cpio` re-pack and an ISO boot per change because the archive is
+tracked. **Why it is out of scope rather than merely unstarted:** every entry
+in that table assumes working threads and signals, so the surface is only
+worth carrying *after* P1-A/B (thread semantics: `CLONE_CHILD_CLEARTID`,
+`clone3`) and P1-C/D (signal frames, async preemption) have landed. Before
+them, `ld.so` starts and dies inside pthread or signal start-up — a worse state
+than refusing the image by name.
+
+**`cgo` is not this decision.** A static cgo binary needs threads and
+per-thread channels (P1-B, P1-A), not the dynamic loader, and comes nearly free
+once those land. **`dlopen` needs a real `ld.so`,** so the static-musl case
+cannot have it at all — musl's own property, not a gap in this shim.
+
+The §6 trigger remains the reopen condition; this subsection only makes the
+answer to "how much?" a number instead of a shrug.
+
 ---
 
 ## 7. Decision 4 — the target order, sharpened: Rust, then Go behind threads
@@ -428,7 +473,7 @@ The inherited gate is "a static binary doing the first user's actual work, runni
 - **What must be captured and restored:** the environment's sidecar address space, its capability table, its channels, its ramdisk contents (v0.2 §12 item 1), **plus** the Linux task's address space, its register/stack state, its `fs_base` (§5.3) and its single channel endpoint. E3's per-environment region is contiguous and partition-charged, which helps: it is one describable span, not a scattered set of allocations.
 - **Why forwarding reduces the problem:** a task parked in a forwarded syscall is already in a fully-saved, well-defined state — `struct CapParkCtx` plus `park_req`/`park_syscall`/`resume_sysret` are exactly the values needed to re-run that syscall after restore. A checkpoint does not have to invent a way to save a task mid-operation: it can **serialize a parked task and restore it parked**, and the resume path that already exists finishes the syscall. A blocking-syscall design would have to solve this from scratch; a park-based one inherits the solution.
 - **The gate test, concretely:** the first user's static binary runs its actual work inside an environment; the system checkpoints; the environment is restored (reboot or reload); the binary's work **continues and completes**, with its open descriptors still open and its heap still consistent. Passing means both halves — the work and the cycle — observed in one run, in the same spirit as E6's guard, which refused to accept "two empty streams" as isolation.
-- **What became of that split:** the mechanism was v0.2's, and P1a landed it — `CKPT_REGION_ENV` (bit 17), the versioned record array and the payload (§2.6). E7's share was the Linux task's place in that record: increment 20 put `entry`/stack/caps, the 20-word context, `fs_base`, both cursors and every page's permission into the record and payload; increment 21 replayed them through a reboot and the tenant resumed at the captured `rip`/`rsp`, finishing the copy with its descriptors and heap intact; increment 22's harness runs both halves in one invocation and its live breaks redden by name — four arms after the `fs_base` tooth landed (§10.14, `evidence/e7_gate_reboot.log`, `evidence/e7_gate_teeth.log`, `evidence/e7_gate_teeth_fsbase.log`). The split survives as **reporting**, not as schedule: §10.4 still reports the two halves separately rather than blurring them. What is not automated is narrower than "v0.2 has not landed": the boots are manual invocations.
+- **What became of that split:** the mechanism was v0.2's, and P1a landed it — `CKPT_REGION_ENV` (bit 17), the versioned record array and the payload (§2.6). E7's share was the Linux task's place in that record: increment 20 put `entry`/stack/caps, the 20-word context, `fs_base`, both cursors and every page's permission into the record and payload; increment 21 replayed them through a reboot and the tenant resumed at the captured `rip`/`rsp`, finishing the copy with its descriptors and heap intact; increment 22's harness runs both halves in one invocation and its live breaks redden by name — four arms after the `fs_base` tooth landed (§10.14, `evidence/e7_gate_reboot.log`, `evidence/e7_gate_teeth.log`, `evidence/e7_gate_teeth_fsbase.log`). The split survives as **reporting**, not as schedule: §10.4 still reports the two halves separately rather than blurring them. The automation no longer stops short of an arm: `--live`, `--teeth` and `--selfkill` are all CI steps in `kernel-guards` (own step, own `timeout-minutes`, `E7G_ARTIFACTS` under the runner's temp dir) — the self-kill step last, because its deferred teardown is the one E7 path no recorded replay reaches.
 
 ---
 
@@ -438,13 +483,13 @@ The inherited gate is "a static binary doing the first user's actual work, runni
 
 **Explicitly not in scope:**
 
-- **Dynamic linking** (§6) — refused, with a named trigger and a scoped path.
-- **Threads, `clone`, `futex`, thread groups** (§7) — refused in v1, named as Go's gate.
+- **Dynamic linking** (§6) — refused for v1, with a named trigger and a scoped path; recorded as **P1-F out of scope** on 2026-11-25, with the syscall surface it would need (273, 334, 318, 262, 267, 302, 204, plus `mprotect` outside the W|X refusal) priced in §6.1.
+- **Threads, `clone`, `futex`, thread groups** (§7) — refused in v1, named as Go's gate. Since landed: `clone`/`futex`/`gettid`/`getpid`/`exit`/`openat` in `docs/AeroSLS-E7-Thread-Group-Gate-v0.1.md` §7 (TG-1 I1–I5), `clone3` at §10.31, and one forward pair per thread at §10.32, with §10.31's two named limits still open.
 - **The ARM64 rig** (§4.3) — it is H2 item #1's, not E7's.
 - **The environment checkpoint/restore mechanism** (§8) — v0.2 item 1's, and landed as P1a: the capture, the versioned record and the payload are not E7's to build. E7's share of it — the Linux task's entry in that record, its per-page permissions and its resumed `rip`/`rsp` — is in scope and landed (§10.14, increments 20–21).
 - **A translator** (§4.5) — QEMU-SLS's, and the line that keeps the two from competing.
 - **Nested environments** — already closed in the POSIX roadmap §12 for the same reason LPAR §9 closed nested partitions.
-- **Signal delivery to Linux tasks** (§5.6) — accepted and recorded, never delivered; E5's `env destroy` is the lifecycle.
+- **Signal delivery to Linux tasks** (§5.6) — scoped out, then landed: dispositions accepted and recorded, the frame at increment 26 (§10.16), the delivery's mechanism at 27 (§10.17) and its wiring at 28 (§10.18), with §10.19 a handler running in ring 3 and §10.20 its return trip, fault delivery and the unmask following at §10.26–§10.30. E5's `env destroy` remains the lifecycle.
 - **Networking syscalls** (`socket`, `connect`, …) — v0.2 item 2's, and H2 §2 item #2 does not require them for the first user.
 
 ---
@@ -452,6 +497,11 @@ The inherited gate is "a static binary doing the first user's actual work, runni
 ## 10. Verification plan
 
 Every claim above with a teething arm, in the repo's existing shape: host tests in `tests/run_all.sh`, a boot guard in `tests/run_checks.sh`, and a smoke file that asserts each arm reddens **for the clause it names** — the pattern E5 and E6 established, including the vacuity control ("two empty streams are not isolation").
+
+The doc's own counts are checked too: `tests/linux_abi_doc_counts_check.sh`
+re-derives every `CHECK`-site figure from the test file its paragraph cites,
+and the clause-id and smoke-tooth counts from the personality guard and its
+smoke, so a stale number reddens a guard instead of waiting for a reader.
 
 ### 10.1 Host teeth (no boot) — cheap, and they cover the parts that are pure functions
 
@@ -472,19 +522,63 @@ On the unified boot, create one environment, run the first user's static binary 
 - **flow control under a flood**: a task issuing syscalls in a tight loop parks and does not disturb its neighbour's partition share (`queued > 0`, the E6 pattern);
 - **the round-trip number** (§3.7) is printed and recorded.
 
-### 10.3 The named sabotage tooth — routing
+### 10.3 The named sabotage tooth — routing (proposed, not landed)
 
-The decisive arm, because it tests the security property rather than the feature:
+**Status: proposed, never implemented — routing's failure side is unproven.**
+`E7_TOOTH` accepts only empty or `1` (`Makefile`), so none of the five names
+below can be selected; four of them appear nowhere in `kernel/`, `tests/` or
+`tools/`, and the fifth, `no-cap-channel`, only in comments that refer to it
+(`kernel/cap.c`, `tests/linux_personality_host_test.c`, §10.6) — never as a
+value anything can select. What `--teeth` actually arms is four
+checkpoint/payload breaks — `descriptor`, `no-fd`, `no-heap`, `fs_base`
+(§10.14) — and not one of them
+touches the routing branch. Nothing in the tree would redden if a
+Linux-personality task's trap fell through to the number chain today, so §3.6's
+"structural, not a filter" is asserted here and not shown; the gate's own
+clauses say nothing about it either way.
 
-- **`E7_TOOTH=personality-fallthrough`** — make a Linux-personality task's trap fall through to the number chain instead of the forwarding path. **Expected: red**, and specifically on an *SLS effect*: `rax = 105` reaching `sys_sls_allocate` (or another SLS number reaching its arm), observed as a value a Linux `setuid` could not produce. Every other assertion stays green, so the failure is the branch's, not a blanket crash. This is the arm that proves §3.6's "structural, not a filter".
-- **`E7_TOOTH=no-cap-channel`** — spawn the Linux task without its channel; red on the capability-census clause and on the first forwarded syscall **only**, with the boot clauses still green (the vacuity control: a guard that never forwarded anything and still claimed forwarding is the failure this arm exists to catch).
-- **`E7_TOOTH=leak-caller-regs`** — capture the argument registers *after* a call rather than before. **Expected: red on a wrong-argument clause**, and this arm exists because `arch/x86/user_paging.h` records a live failure of exactly this shape. It converts §3.4 from a note into a check.
-- **`E7_TOOTH=fs-base-unswitched`** — skip `fs_base` restore on switch; red with two Linux tasks whose TLS regions differ.
-- **`E7_TOOTH=w+x-allowed`** — permit `mprotect(PROT_WRITE|PROT_EXEC)`; red on the §5.4 refusal clause, which is H2's Node exclusion as an enforced property.
+What follows is the design of those arms, kept because the routing property is
+the one worth a tooth and an unlanded arm should read as unlanded. Landing them
+needs compile-time selection of all five (not the single `E7_TOOTH=1` profile),
+one `--teeth`-class run per body against its own image, and each transcript
+committed under `evidence/`.
+
+- **`E7_TOOTH=personality-fallthrough`** — would make a Linux-personality
+  task's trap fall through to the number chain instead of the forwarding path.
+  **Would have to redden on an *SLS effect***: `rax = 105` reaching
+  `sys_sls_allocate` (or another SLS number reaching its arm), observed as a
+  value a Linux `setuid` could not produce, with every other assertion green so
+  the failure is the branch's rather than a blanket crash. That is the arm
+  §3.6's "structural, not a filter" would need.
+- **`E7_TOOTH=no-cap-channel`** — would spawn the Linux task without its
+  channel; red on the capability-census clause and on the first forwarded
+  syscall **only**, with the boot clauses still green (the vacuity control: a
+  guard that never forwarded anything and still claimed forwarding is the
+  failure this arm would exist to catch).
+- **`E7_TOOTH=leak-caller-regs`** — would capture the argument registers
+  *after* a call rather than before. **Would have to redden on a
+  wrong-argument clause**; `arch/x86/user_paging.h` records a live failure of
+  exactly this shape, so the arm would turn §3.4 from a note into a check.
+- **`E7_TOOTH=fs-base-unswitched`** — would skip `fs_base` restore on switch;
+  red with two Linux tasks whose TLS regions differ. The `--teeth` `fs_base`
+  arm is a different break (it re-stamps the checkpoint record's base) and does
+  not cover the switch path.
+- **`E7_TOOTH=w+x-allowed`** — would permit `mprotect(PROT_WRITE|PROT_EXEC)`;
+  red on the §5.4 refusal clause, which is H2's Node exclusion as an enforced
+  property. Today the refusal is pinned as source, and no boot permits it to
+  see that the pin fails.
 
 ### 10.4 The gate run — reported in two halves
 
-The gate is only "passed" when both halves are observed **in one run**, at which point the report says so in one line. Until v0.2 lands, the run reports the halves separately — work-only (green or red) and cycle (not attempted, with the reason) — so a partially-capable shim is never described as gated.
+The gate is only "passed" when both halves are observed **in one run**, at
+which point the report says so in one line — and that is the landed shape:
+`tests/e7_gate_check.sh --live` is one invocation over two boots, asserting
+across both transcripts (B1–B7, and D1–D2 when the drill is built in), and it
+prints `e7_gate_check: the gate run passes` only when every clause holds. The
+halves stay distinguishable in that list — the work half's stop line and the
+cycle half's restore are judged on their own lines — so a partial run is never
+described as gated. §10.14 records the run; `evidence/e7_gate_reboot.log` is
+the resumed tenant it judges.
 
 ### 10.5 What has landed — increment 1 (the contracts)
 
@@ -497,7 +591,8 @@ increment consumes. They landed together as `kernel/linux_abi.h` /
 `kernel/linux_abi.c` (in the x86 image's `X86_C_SRC`), each with the host
 test §10.1 named:
 
-- `tests/linux_errno_map_host_test.c` — 51 checks, exhaustive over both
+- `tests/linux_errno_map_host_test.c` — 51 checks in that run (19
+  `CHECK` sites over tables that loop), exhaustive over both
   families (all twelve `CAP_E*`, all fourteen `CAP_ERR_*` including the
   `CAP_ERR_OK` success arm), the `CAP_NONE` sentinel's translation to
   `-EIO` (§5.7's "translated, never leaked"), the range law (every result
@@ -506,17 +601,18 @@ test §10.1 named:
   round-trip, and the five collapse errnos (`EPERM`, `ENOMEM`, `EINVAL`,
   `EIO`, `EBUSY`, which two or three CAP codes each map onto) return 0
   rather than guess which kernel-side truth the errno no longer carries.
-- `tests/linux_syscall_table_host_test.c` — 42 checks, parsing
-  `tools/linux_syscall_census.txt` itself (traced rows *and* the declared
-  vDSO backstop) so the artifact is the specification rather than a
-  transcription: every one of the 27 numbers has a non-UNKNOWN class, the
+- `tests/linux_syscall_table_host_test.c` — 64 checks (17 `CHECK` sites:
+  48 rows plus 16 singles), parsing `tools/linux_syscall_census.txt` itself
+  (traced rows *and* the declared vDSO backstop) so the artifact is the
+  specification rather than a transcription: every one of the 27 numbers
+  has a non-UNKNOWN class, the
   class of each is §5.6's destination asserted by name, `mprotect` carries
   `LSC_F_REFUSES_WX` (§5.4's W^X refusal pinned against the census's own
   row — H2's Node exclusion as a table property), and the number-space
   overlaps 105/160/320 are UNKNOWN: no entry, no semantics, no path to a
   `SYS_` arm. The table's length is pinned to the row count, so a future
   census run that adds a syscall reddens here until the table grows.
-- `tests/linux_initial_stack_host_test.c` — 40 checks over a poisoned
+- `tests/linux_initial_stack_host_test.c` — 46 `CHECK` sites over a poisoned
   region: the canonical psABI image (argc lowest, strings highest — the
   first draft of the builder was inverted, and the pointer-walk is what
   caught it), §5.2's thirteen required `AT_*` each present exactly once
@@ -579,20 +675,22 @@ sidecar deliberately still owed. What exists now:
   a Linux errno, never a CAP-family value (§5.7). A non-Linux caller
   takes exactly the path it always took.
 
-**Host test** (`tests/linux_personality_host_test.c`, 19 checks): the
-predicate's truth table including the "an unrecognised personality
-intercepts nothing" case (§10.3's inversion is its sabotage tooth),
+**Host test** (`tests/linux_personality_host_test.c`, 19 checks at
+increment 2; 242 `CHECK` sites today): the predicate's truth table including
+the "an unrecognised personality intercepts nothing" case (§10.3's
+inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
 request struct's ABI as literals (72 bytes; num 0, args 8, ret 56,
 status 64 — increment 3's channel post and the Rust mirror build against
 these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
-**Source guard** (`tests/linux_personality_check.sh`, 18 clauses, no
-`GUARD-KIND` — source-only, so it runs everywhere) because none of the
-wiring is observable without a boot: the six captures at their exact
-offsets and above the stub's first call; the predicate before the first
-`switch (num)`; the refusal value; the slot reset; the create's stamp;
+**Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
+landed, 151 clause ids today, no `GUARD-KIND` — source-only, so it
+runs everywhere)
+because none of the wiring is observable without a boot: the six captures at
+their exact offsets and above the stub's first call; the predicate before the
+first `switch (num)`; the refusal value; the slot reset; the create's stamp;
 `sys_sls_linux_spawn` passing LINUX; the E2 gate still present; 328's
 uniqueness across the number space. Its smoke
 (`tests/linux_personality_check_smoke.sh`) proves eight teeth, each
@@ -601,8 +699,8 @@ redden naming its clause: a capture deleted, a capture redirected onto a
 frozen `syscall_regs` offset, the static assert dropped, the predicate
 inverted to SLS, the branch dead-coded, the spawn's LINUX argument
 dropped, the slot reset deleted, the authority gate neutralised — plus a
-restore check on the real tree. Verified: guard 18/18 (exit 0); smoke
-9/9 including the restore (exit 0); the five touched TUs
+restore check on the real tree. Verified: guard 18/18 in that run (exit 0);
+smoke 9/9 in that run including the restore (exit 0); the five touched TUs
 (`cap.c`, `process.c`, `syscall_dispatch.c`, `linux_abi.c`,
 `user_paging.c`) syntax-check clean under freestanding flags.
 
@@ -722,9 +820,9 @@ Because A–H (routing) and I–K (delivery) are one branch, they are one
 guard: each half could be green alone while the seam between them is
 broken.
 
-Its smoke (`tests/linux_personality_check_smoke.sh`) proves **17 teeth
-+ the restore check (18/18, exit 0)** on copies — the nine new ones,
-each a plausible future edit: the post deleted (a park nothing wakes),
+Its smoke (`tests/linux_personality_check_smoke.sh`) proves, in that run,
+**17 teeth + the restore check** (18/18, exit 0) on copies — the nine new
+ones, each a plausible future edit: the post deleted (a park nothing wakes),
 the arm stamp deleted (the mid-forward sysret handoff), the in-flight
 gate inverted, the reply's status returned raw instead of mapped, the
 num-echo check dead-coded, the entry loop's service call unhooked, the
@@ -740,8 +838,9 @@ which its own comment already says is the rule), and each
 cap-family host test's documented build command now also links
 `kernel/linux_abi.c`, because a refusal can be produced anywhere and
 the map must therefore be linkable everywhere. Verified in this
-increment: guard 29/29 (exit 0), smoke 18/18 (exit 0), the personality
-host test 42/42, `tests/run_all.sh` over every `*_host_test.c` green,
+increment: guard 29/29 and smoke 18/18 in that run (both exit 0), the
+personality host test 42/42, `tests/run_all.sh` over every
+`*_host_test.c` green,
 `tests/env_storage_durable_check.sh` green standalone, and the touched
 TUs syntax-check clean under freestanding flags; the sidecar archives
 were re-packed after the `user/` changes invalidated their stamps.
@@ -774,7 +873,8 @@ serial logs are committed as evidence (`evidence/e7_phase5_shipped.log`,
 Committed as `e7: increment 4 — the round trip is proven live on a real
 boot`, taking the number the plan had reserved for `fs_base` (§5.3); the
 number lives on the commit, the plan's sequence lives here — this
-addendum records the proof, and `fs_base` remains the next increment.
+addendum records the proof, and `fs_base` was the next increment — since
+landed as §10.9's, with `evidence/e7_fs_base_shipped.log` as its live proof.
 
 **What runs.** The probe: `user/sidecar/fixtures/e7_linux_probe.S`
 assembled to a 70-byte flat image (one `.text`, `_start` at file offset
@@ -827,8 +927,8 @@ hence no §3.5 endpoint, hence no Linux task can exist *there*; the proof
 lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
-29/29 and its smoke 18/18 unchanged — a boot adds an observation, not a
-new clause.
+29/29 and its smoke 18/18 unchanged in that run — a boot adds an
+observation, not a new clause (151 clause ids and 164 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
@@ -887,13 +987,14 @@ trip; this increment has both).
 **Host teeth.** `tests/linux_personality_host_test.c` 42 → **52 checks**
 (the census's own measured `0x47a1a8` must pass its own gate; the
 all-ones value must not; the predicate needs BOTH words). Guard 29 →
-**36 clauses** (set L: single writer, gate baseline, slot clear,
-switch-in, the stage/apply ordering *with the write strictly after the
-deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed**
-(seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
-clear, deleted switch-in, deleted apply, cmd word dropped, bound widened
-to any u64). Three host tests that link `process.c` gained the weak
-`user_write_fs_base` stub in `tests/process_host_stubs.h` (the
+**36 clauses** in that run (set L: single writer, gate baseline, slot
+clear, switch-in, the stage/apply ordering *with the write strictly after
+the deliver*, the pure bounds, the sidecar arm) and smoke 18 →
+**25 passed** in that run (seven new teeth t18–t24 — gutted writer,
+dropped baseline, deleted clear, deleted switch-in, deleted apply, cmd
+word dropped, bound widened to any u64). Three host tests that link
+`process.c` gained the weak `user_write_fs_base` stub in
+`tests/process_host_stubs.h` (the
 established pattern — their compile failure was the mechanism working).
 
 **Live proof** (`evidence/e7_fs_base_shipped.log`, shipped ISO, twice per
@@ -1007,16 +1108,19 @@ an EBADF). `answer()`'s new `1 =>` arm resolves the descriptor through
 `fd_kind` (pure over the slice — guard M5's) and answers:
 console slot → `Answer::Write`, unknown descriptor → `EBADF` with
 `CAP_EBADF` pinned at −2 so §5.7 delivers 9. That EBADF is the *whole
-truth*, not a shortcut: `open` is still ENOSYS, so no slot beyond the
-born three can exist. `service()` grew the second half of the honesty:
-the recv buffer carries `72 + 1024`, and for exactly one number the
-attached length must equal `args[2]` **and** sit under the chunk's mirror
-`FD_PAYLOAD_CAP` (1024) — a violation is the malformed arm's num=0 reply
-the kernel's echo check refuses `-EPROTO`, so bytes the task did not
-write can never be performed. The perform half is `console.write` on the
-entry loop's own CharNode (`service(&RealKernel, &booted.console)`), and
-the loop's existing pump drains it to the kernel console channel — no
-second path to serial.
+truth* at this increment, not a shortcut: `open` was still ENOSYS, so no
+slot beyond the born three could exist. **Superseded since — see §10.13:**
+increments 17–18 (`4fbe386`, `baf0469`) landed the path class, and the
+sidecar's fd table grew `FdSlot`'s `File` kind holding the VFS fd `open`
+returns, so the born three are no longer the whole table. `service()` grew
+the second half of the honesty: the recv buffer carries `72 + 1024`, and
+for exactly one number the attached length must equal `args[2]` **and** sit
+under the chunk's mirror `FD_PAYLOAD_CAP` (1024) — a violation is the
+malformed arm's num=0 reply the kernel's echo check refuses `-EPROTO`, so
+bytes the task did not write can never be performed. The perform half is
+`console.write` on the entry loop's own CharNode
+(`service(&RealKernel, &booted.console)`), and the loop's existing pump
+drains it to the kernel console channel — no second path to serial.
 
 **The probe proves the whole seam on the real machine.**
 `fixtures/e7_linux_probe.S` (now 213 bytes) writes a fixed string to fd 1
@@ -1035,32 +1139,35 @@ argument). Two complete probe cycles appear in the log, every marker
 clean in both, with §5.3's latch (`9E ok` → `BB -> ENOSYS`) and
 `exit_group` intact behind the new block.
 
-**Teeth.** Host test 67 checks (+15: seven plan cases including the
+**Teeth.** Host test 67 checks in that run (+15: seven plan cases including the
 count-0-before-canonicality rule and the wrap-around span, eight copy
 cases over fake 4 KiB-aligned tables — each flag refusal named).
-Guard clause set M, 43 clauses total (+7: contracts, the cross-header
+Guard clause set M, 43 clauses total in that run (+7: contracts, the cross-header
 chunk arithmetic, the dispatcher's plan→describe→copy→arm→forward
 order, the forward's message path, the copy's three boundaries plus
 "allocates nothing", the fd table's born stdio and pinned EBADF, the
-sidecar's payload invariant and console hand-off). Smoke 32 (+7 teeth:
+sidecar's payload invariant and console hand-off). Smoke 32 in that run (+7 teeth:
 oversized chunk, detached copy, dropped clamp, a send that hard-codes 72,
 the USER check deleted, drifted E_BADF, dead-coded payload check), plus
 the updated I1/K teeth for the widened forward and the handed console.
 
-**What this increment is NOT.** `read` — the copy-IN — has deliberately
+**What this increment is NOT.** `read` — the copy-IN — had deliberately
 not landed: its bytes travel the other way, which means payload on the
 REPLY, and the reply is exactly 72 bytes as a pinned security property
 (`apply_reply`'s size check, host-tested and smoke-toothed as the
 property "a payload that is not exactly 72 bytes is not a reply").
-Loosening that for one syscall is a §10.7-class decision, so read gets
-its own increment with its own teeth, alongside the console-input
-buffering that decides what a blocking stdin even means. `open`,
-`close`, `lseek` and the rest of the fd class remain ENOSYS — the file
-half is Phase 2 §3-§4's VFS work, and until `open` lands the fd table
-cannot contain anything but its born stdio, which is what makes the
-EBADF arm above complete rather than provisional. No mem class (§5.4,
-now superseded by §10.11), no `clock_gettime` child-buffer write, and
-§3.7's round-trip measurement remains unmeasured.
+Loosening that for one syscall is a §10.7-class decision, so read got
+its own increment with its own teeth, alongside the console-input buffering
+that decides what a blocking stdin even means — landed at increment 12
+(§10.13's step 3). `open`, `close`, `lseek` and the rest of the fd class
+were ENOSYS here — the file half is Phase 2 §3-§4's VFS work, and until
+`open` landed the fd table could contain nothing but its born stdio, which
+was what made the EBADF arm above complete rather than provisional.
+**Superseded since — see §10.13:** the file class landed at increments
+17–18 (`4fbe386`, `baf0469`), so the table carries `File` slots. No mem class
+(§5.4, now superseded by §10.11) and no `clock_gettime` child-buffer write
+then — the time seam landed at increment 19 (§10.14). §3.7's round-trip
+measurement remains unmeasured.
 
 ### 10.11 What has landed — the plan's increment 6 (the mem class: brk's budget span + the W|X refusal)
 
@@ -1166,11 +1273,11 @@ the W|X refusal returned −1; no malformed-grant or frame-exhaustion
 line appears, so every grant the sidecar made was one the kernel's own
 span agreed with.
 
-**Teeth.** Host test 86 checks (+19: the W|X predicate's total
+**Teeth.** Host test 86 checks in that run (+19: the W|X predicate's total
 branches, the verdict's every arm — denial echo, no-op, grant, the
 exact-limit grant, the unaligned grant, the live-page-never-remapped
 rule, past-limit, shrink, foreign `rax`, below-base — and the frame
-reader against fake tables). Guard clause set N, 52 clauses (+9: the
+reader against fake tables). Guard clause set N, 52 clauses in that run (+9: the
 contracts; the slot-reuse clear; the span's two derivations keyed on
 the personality; W|X at both ends; the stage/apply seam through the
 verdict; partition-charged, zero-filled, NX frames; the unwind; the
@@ -1181,12 +1288,16 @@ unzeroed frames, a gutted unwind, an errno-shaped refusal, a deleted
 positive marker, a dropped slot-reuse clear).
 
 **What this increment is NOT.** `mmap`/`munmap` — §5.4's
-sub-allocation half — remain ENOSYS by name: they need the sidecar to
+sub-allocation half — were ENOSYS by name here: they need the sidecar to
 *choose* addresses (and `munmap` to free frames back through the
-partition), a second seam worth its own teeth. `mprotect` implements
-only the W|X refusal: a real permission change would rewrite PTEs the
-sidecar cannot see. `read`'s copy-IN is still the named next increment
-alongside them (§10.10's reasoning unchanged). brk shrink is refused —
+partition), a second seam worth its own teeth. **Superseded since — see
+§10.13:** the anonymous-map half landed at increment 16 and `munmap` at
+increment 25 (`evidence/e7_munmap_live.log`). `mprotect` implemented
+only the W|X refusal here: a real permission change would rewrite PTEs the
+sidecar cannot see — since landed as soft-protected pages (§10.15,
+`evidence/e7_firstuser_guard_live.log`). `read`'s copy-IN was the named
+next increment alongside them (§10.10's reasoning unchanged) — landed at
+increment 12 (§10.13's step 3). brk shrink is refused —
 the unchanged break, v1 grows only, and no page is ever unmapped by a
 grant. And §3.7's round trip remains unmeasured: serial lines still
 carry no timing.
@@ -1304,24 +1415,29 @@ refusal returns the region to the partition) and E7c (the candidate's
 segments, flags, entry and AT_PHDR/PHENT/PHNUM truthfulness) — 377
 checks, plus the builder's 40 under `region_vaddr` identity.
 
-**Verified in this increment:** guard 57 clauses (exit 0) with clause
-set O added; smoke 49/49 including O's seven teeth (gate inverted,
+**Verified in this increment:** guard 57 clauses (exit 0 in that run) with clause
+set O added; smoke 49/49 in that run including O's seven teeth (gate inverted,
 dispatch deleted, phys pointers, BIB clobber, entropy dead-coded,
 unsafe walk, spawn arm deleted), each reddening the clause it names;
-the cap host test green end to end (375+ checks, including the three
-new sections); the stack-builder host test 40/40 under the
-`region_vaddr` translation; `tests/run_all.sh` over every
+the cap host test green end to end (375+ checks in that run, including
+the three new sections); the stack-builder host test 40/40 in that run
+under the `region_vaddr` translation; `tests/run_all.sh` over every
 `*_host_test.c` green (the cap-linking family's build lines now also
 link `kernel/elf64_load.c`/`kernel/entropy.c`/`kernel/sha256.c`,
 `simi_info` its `linux_abi.c` half — the loader delegation and the
 entropy gate must be linkable everywhere cap.c/loader.c is);
-`tools/syntax_check_all.sh` 129/129; the conventions guard green after
-fixing the index-level debt it surfaced (four scripts committed
-non-executable; the `.flat`, the candidate `.elf` and the raw
-`evidence/*.log` serial captures now carry the `binary` attribute they
-always needed); `env_recycle_boot_check.sh` green standalone; the
-sidecar archives re-packed (`make selfhost-bootimage`) after the
-`user/` changes invalidated their stamps. The e3 batch failures were
+`tools/syntax_check_all.sh` 129/129 — the script's own arithmetic over
+the Makefile's `X86_C_SRC` (`:46`), counted as it checks (`:55`) and
+printed as `$((count - fail))/$count` (`:77`), so the figure tracks the
+source list at run time rather than recording a result, and no
+committed output of that run exists — a committed transcript would
+settle it; the conventions guard green after fixing the index-level
+debt it surfaced (four scripts committed non-executable; the `.flat`,
+the candidate `.elf` and the raw `evidence/*.log` serial captures now
+carry the `binary` attribute they always needed);
+`env_recycle_boot_check.sh` green standalone; the sidecar archives
+re-packed (`make selfhost-bootimage`) after the `user/` changes
+invalidated their stamps. The e3 batch failures were
 NOT absorbed as flake: they reproduced the census's serial overflow
 (the measurement above), and scoping the census to the owning
 environment is what fixes them — the re-run with that scope in place
@@ -1335,10 +1451,13 @@ among the 46.
 
 **What this increment is NOT.** The candidate is the probe's SOURCE
 linked as an `ET_EXEC` ELF — a controlled pair, not the designated
-first user: `aerobackup`'s musl binary has still never executed under
-the shim, and its census stays host-measured (`strace`,
-`tools/linux_syscall_census.txt`) while every surface beyond this
-sequence (`open`/`read`/`mmap`/…) remains ENOSYS by name. argv/envp
+first user: `aerobackup`'s musl binary had still never executed under
+the shim, and its census was still the host measurement (`strace`,
+`tools/linux_syscall_census.txt`). **Superseded since — see §5.4 and
+§10.14:** increment 16's run is the first in which the program's own
+`main` executes and increment 19's run is the work half, while
+`open`/`read` landed at increments 17–18 and `mmap`/`munmap` at 16 and 25,
+so the ENOSYS surfaces left are only the names those records still list. argv/envp
 cross on §5.2's environment-crossing record (`SIDECAR_TAG_ARGENV`) —
 landed after this increment: the record carries argv and envp, the
 create copies its strings into the stack image with child-vaddr
@@ -1358,12 +1477,14 @@ this increment landed — the census has since settled it
 reply payload's copy-IN landed at increment 12 (step 3's section
 below), and `read` rides that same machinery as step 4's arm.
 
-### 10.13 What is planned — the plan's increment 8 (the reply payload and the file class), scoped
+### 10.13 What has landed — the plan's increment 8 (the reply payload and the file class) and the increments after it
 
-**Nothing in this section has landed.** It is written to increment 1's own
-discipline — the contracts before any mechanism (§10.5) — against the
-seams as they exist in the tree today, so the increment can be judged as
-a scope before a line of it exists. The two gaps §10.10 named — `read`'s
+**Every increment this section scoped has since landed**, and its run
+record is below. The scope text is kept as written, to increment 1's own
+discipline — the contracts before any mechanism (§10.5) — so each
+increment can still be judged against the contract it was planned under;
+where an increment diverged from that contract, its own record says so.
+The two gaps §10.10 named — `read`'s
 copy-IN and the fd class that stayed ENOSYS beside it — are one
 increment because they are one boundary: increment 5 taught the forward
 to carry bytes OUT of the child, and this increment makes the reply
@@ -1498,6 +1619,20 @@ it is small by construction:
   point to call — named, and unreachable from the census's single
   `fsync` row, which lands on `/tmp`.
 
+**These runs are not committed.** Every E3 boot this section quotes from step
+0 on — step 0's two, step 1's, step 2's three halves, step 3's and step 4's —
+was run through `e3_multi_env_boot_check.sh`, and none has a serial under
+`evidence/`. The one committed artifact from that harness is an earlier
+increment's run: `evidence/e7_e3_multi_env.log` holds four
+`[E7] probe: spawned` lines and three `num=000000DA ok` round trips with their
+`ENOSYS` refusals, and no `e7.linux.user.0` (or `e7.linux.cand.0`) line at all
+— it shows the flat probe, not a firstuser. Settling this section takes one
+committed serial per step, carrying what its block prints: the loader fix
+reaching `main` (step 1); `pxor` and `abort`'s tail (step 2's SSE half); the
+first `tkill` attributed with no `[FAULT]` and the two identical firstuser runs
+(step 2's signal half and its poll coda); the `oldact`/`oldset` payload
+crossing back (step 3); and step 4's run.
+
 **Step 0 — executed, and the diagnosis names the loader, not `mmap`.**
 The instrument (step 0.5) landed: `service`'s line now carries the
 child's own name — `[E7] linux: num=0000009E child=e7.linux.user.0
@@ -1560,7 +1695,7 @@ permissions. Host teeth: a new **E8a** section in
 segment sits 0x370 into its page and asserts the bytes at their linked
 vaddr, the page's leading bytes zero, the BSS tail zero, the flags
 intact and the shared-page refusal — it **FAILs three ways against the
-old mapper and passes with the fix** (403 checks now). Guard clause
+old mapper and passes with the fix** (403 checks in that run). Guard clause
 **O8**, teeth **t53/t54**.
 
 The measurement — E3 boot, `e3_multi_env_boot_check.sh` RC=0:
@@ -1638,17 +1773,17 @@ The vector-7 chain is nonetheless kept intact (`idt.c` → `isr7_stub` →
 handler is the same silent-triple-fault class the #UD diagnosis
 depended on avoiding.
 
-Host teeth: `tests/fpu_enable_host_test.c`, 40 checks, green — the bit
-arithmetic over 4000 seeded inputs plus the SDM's literal values; the
-enable's EMITTED order read back from `gcc -O0 -S` of the real
-`lazy_fpu.c` (CR4 write before CR0 before `fninit` before `ldmxcsr`,
+Host teeth: `tests/fpu_enable_host_test.c`, 40 checks in that run, green
+— the bit arithmetic over 4000 seeded inputs plus the SDM's literal
+values; the enable's EMITTED order read back from `gcc -O0 -S` of the
+real `lazy_fpu.c` (CR4 write before CR0 before `fninit` before `ldmxcsr`,
 the 8064 = 0x1F80 immediate present); and the wiring (the `kernel.c`
 call ahead of `syscall_gate_init`, the vector-7 chain end to end, the
 dormancy claim). Mutations bite: deleting the CR4-write assignment
 reddens the order check; moving OSFXSR to bit 8 reddens three checks;
 deleting `kernel.c`'s call reddens two. Guard clause **Q**, teeth
 **t70–t75** — numbered after P's reserved `t55+`, so the
-reply-payload family's reservation stands. Smoke 61/61.
+reply-payload family's reservation stands. Smoke 61/61 in that run.
 
 The measurement — same E3 harness, `e3_multi_env_boot_check.sh` RC=0:
 
@@ -1677,23 +1812,26 @@ Ten attributed traps — `rt_sigaction` (13) newly among them — and
 handler line as before, a different instruction. And it is reachable
 ONLY because nothing dies earlier: on a real system `abort`'s first
 `raise(SIGABRT)` terminates the task, so the whole tail is dead code.
-Here `tkill`/`rt_sigaction`/`rt_sigprocmask` all answer ENOSYS,
-`raise` returns, and `abort` walks to its guard instruction. The
-remaining wall is therefore exactly the signal seam this section
-already named as the next increment, now with a falsifiable shape:
-with SIGABRT delivery in place the firstuser dies at its FIRST `tkill`
-with **no `[FAULT]` line at all**, and `exited (code=134)` stops being
-the fault path's fixed `process_exit(134)` (`kernel/stubs.c`) and
-starts being an attribution. (The log's second FAULT —
+Here `tkill`/`rt_sigaction`/`rt_sigprocmask` all answered ENOSYS,
+`raise` returned, and `abort` walked to its guard instruction. The
+remaining wall was therefore exactly the signal seam this section
+already named as the next increment, with a falsifiable shape — and the
+shape was met. **Superseded since — see §10.13's step 2 and Appendix B:**
+increment 10 answers all three, signal frames and delivery landed at
+increments 26–35 (§10.16–§10.22), and the firstuser dies at its FIRST
+`tkill` with **no `[FAULT]` line at all**, `exited (code=134)` being an
+attribution rather than the fault path's fixed `process_exit(134)`
+(`kernel/stubs.c`). (The log's second FAULT —
 `rip=0x400000015067`, PID 104 — is `[irqtest] p4`'s own storm kill,
 byte-for-byte present in `boot_cap.log` from before this increment:
 pre-existing, not this gate's.)
 
 Suite after the change: `run_all` 127 passed / 0 failed / 2
-pre-existing skips (the new host test among them); personality guard
-all clauses hold including Q1–Q4; smoke 61/61;
+pre-existing skips in that run (the new host test among them; the glob
+holds 142 `*_host_test.c` files today); personality guard
+all clauses hold including Q1–Q4; smoke 61/61 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0.
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0.
 
 **Step 2's signal half — DONE, measured: `abort`'s first `raise(SIGABRT)`
 now KILLS the task inside the delivering syscall, and the run ends with
@@ -1749,7 +1887,8 @@ mismatch answered ESRCH. Guard clause **R** (R1–R6) with teeth
 deleted, the tkill arm renamed away, a default-terminate arm answering
 success (the silent lie of the whole clause set), the handler-install
 refusal answered 0, tkill's tid scope deleted, `rt_sigprocmask` out of
-the class table, the plan's host-test section deleted. Smoke **69/69**.
+the class table, the plan's host-test section deleted. Smoke **69/69** in
+that run.
 
 The measurement — same E3 harness, `e3_multi_env_boot_check.sh` RC=0,
 both of the boot's firstuser runs (the irqtest storm's kill of the
@@ -1776,11 +1915,12 @@ set, met at the first `tkill` with no `[FAULT]` line anywhere in the
 firstuser's run. What remains ENOSYS in that run is `poll` (7) alone
 (the line first annotated `munmap` here; corrected at increment 11
 below — Linux's number 7 is poll, and munmap never fires in the run).
-Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
-personality guard all 70 clauses hold; smoke 69/69;
+Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
+that run;
+personality guard held in that run (70 clauses); smoke 69/69 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0; the sidecar crate's tests
-11/11 on the new suite.
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
+11/11 in that run on the new suite.
 
 **Step 2's poll coda — DONE, measured: the run's last ENOSYS ANSWER
 retires, and the firstuser's first output crosses the fd class.** The
@@ -1869,11 +2009,12 @@ ENOSYS the task still sees is a first-trap refusal printed beside its
 trigger, and both triggers are one sentence — §10.10's copy-IN gap,
 whose landing (step 3's `linux_user_copy_in` and the reply payload) is
 now the single MEASURED wall between this run and the workload's own
-code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
-personality guard all 74 clauses hold; smoke 75/75;
+code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
+that run;
+personality guard held in that run (74 clauses); smoke 75/75 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
-234 files PASS; `make x86-iso-e3` RC=0; the sidecar crate's tests
-green (12 of them `linux::tests`).
+PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
+green in that run (12 of them `linux::tests`).
 
 **Step 3's reply payload — DONE, measured: the oldact/oldset refusals
 retire, and the SIGPIPE assert is gone from the run.** The copy-IN
@@ -1946,7 +2087,7 @@ truth of what this state records: handler word (DFL 0 / IGN 1),
 everything else ZERO — sa_flags/sa_restorer/sa_mask were never stored,
 and zero IS that fact rather than a default invented for the reply.
 
-Teeth: host test **131 checks** (+26: the reply plan's branches, the
+Teeth: host test **131 checks** in that run (+26: the reply plan's branches, the
 two-phase copy's bytes-unchanged refusals — read-only leaf, read-only
 mid-level, supervisor, absent, huge, and the cross-page case where the
 SECOND page refuses so the FIRST must be untouched — and the
@@ -1957,7 +2098,8 @@ the stage never staged, the consume deleted, the slot-reuse clear
 deleted, the clamp dropped from the shape gate, the writable check
 deleted, the sidecar bound inverted, the payload never sent, the
 host-test section deleted, and the retired ENOSYS re-added. Smoke
-**85/85**; the sidecar crate's `linux::` tests **12/12** (the oldact
+**85/85** in that run; the sidecar crate's `linux::` tests **12/12** in that
+run (41 `#[test]` functions in `linux.rs` today; the oldact
 and oldset twins rewritten to their payload shapes, the query branch,
 and the capture-before-mutation case).
 
@@ -1994,12 +2136,14 @@ increment owns is the seam behind it: 13/14 answer, payload crosses,
 refusals by name are nothing left in the run.
 
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
-pre-existing skips; personality guard all **81** clauses hold; smoke
-**85/85**; host test **131/131**; `stack_frame_budget_check` 234
-files PASS; `sidecar_stamp_check` PASS (archives repacked from these
+pre-existing skips in that run; personality guard held in that run (81
+clauses); smoke **85/85** in that run; host test **131/131** in that run;
+`stack_frame_budget_check` PASS at 234 files (238 today);
+`sidecar_stamp_check` PASS (archives repacked from these
 sources); `script_conventions_check` 0 violations; `make x86-iso-e3`
-RC=0; the sidecar crate's tests 12/12; and `tests/run_checks.sh`
-**45 PASS / 1 FAIL / 7 SKIP**. The one FAIL is
+RC=0; the sidecar crate's tests 12/12 in that run; and `tests/run_checks.sh`
+**45 PASS / 1 FAIL / 7 SKIP** in that run (75 `*_check.sh` guards
+exist today). The one FAIL is
 `linux_abi_census_check.sh` — environmental and pre-existing this
 increment, exactly as increment 11 recorded it: the census pins the
 Oct-17 aerobackup artifact's sha256, that binary was rebuilt Oct 19,
@@ -2013,18 +2157,22 @@ run. Every other guard in the set — `e3_multi_env_boot_check`,
 `script_conventions_check` — is green in that same run.
 
 **What this increment is NOT.** `read`'s ARM — the file class's
-copy-IN perform — is still step 4: the machinery it needs (the reply
-plan, the two-phase copy, the count-truth ret rule) is landed and
-host-tested here, but no fd number stages a payload yet, and the path
-class (`open`/`stat`/`unlink`/…) rides the OUT direction's plan as
-step 4's bridge. A user HANDLER is still refused ENOSYS by name —
+copy-IN perform — was still step 4 here: the machinery it needed (the
+reply plan, the two-phase copy, the count-truth ret rule) landed and was
+host-tested in this increment, but no fd number staged a payload yet, and
+the path class (`open`/`stat`/`unlink`/…) rode the OUT direction's plan as
+step 4's bridge. **Superseded since — see §10.13's step 4 and Appendix B:**
+increments 17–18 (`4fbe386`, `baf0469`) landed the path class and `read`'s
+arm. A user HANDLER was still refused ENOSYS by name here —
 this increment writes the old disposition BACK, it does not create
-signal frames (§10.13 step 2's rule stands). The waiting half of the input
-class now lands with increments 23–24: a read with no buffered input parks,
-and a timed poll parks against readiness with a real deadline (clause S).
+signal frames (§10.13 step 2's rule stands); the frames landed at
+increment 26 and delivery at 27–35 (§10.16–§10.22). The waiting half of the
+input class has since landed with increments 23–24: a read with no buffered
+input parks, and a timed poll parks against readiness with a real deadline
+(clause S).
 And the payload bound is exact — the deliver's clamp and service()'s
 `len != want` arm refuse every size a first trap did not allow;
-`FD_PAYLOAD_CAP`'s widening (read's count) is step 4's decision to
+`FD_PAYLOAD_CAP`'s widening (read's count) was step 4's decision to
 make with both recv buffers, never a quiet edit.
 
 **Step 4's first diagnosis question — ANSWERED, and the wall it named
@@ -2092,8 +2240,8 @@ untouched, the capture's snapshot, the two-by-two re-stamp counts,
 the struct field, the host pins; smoke **85 → 91** (t100–t105:
 restore deleted, capture read deleted, re-stamp load deleted, struct
 field dropped, layout pins deleted, a restore written through `rax`);
-the cap_create host test **407 checks** (+4, the P1 layout pins);
-`stack_frame_budget_check` **234 files PASS**.
+the cap_create host test **407 checks in that run** (+4, the P1 layout pins);
+`stack_frame_budget_check` **PASS at 234 files (238 today)**.
 
 The measurement — E3 harness RC=0 (`e3_multi_env_boot_check.sh`, both
 tenant environments, done-marker seen), the firstuser's run on the
@@ -2172,13 +2320,13 @@ that identifies the signal; `R7` pins both call sites and tooth
 t106 hardcodes zero in each (the exact regression: a line that
 prints `sig=0` forever reads as an identity).
 
-**Suite for this increment.** guard all **88 clauses** hold (R4's
-greps track the new variant shapes, R7 new); smoke **92/92** (t106;
+**Suite for this increment.** guard all **88 clauses** held in that run (R4's
+greps track the new variant shapes, R7 new); smoke **92/92** in that run (t106;
 t79's sed updated so its mutation still lands); the sidecar crate's
-`linux::` tests **12/12** (the two `SignalKill(6)` pins);
+`linux::` tests **12/12** in that run (the two `SignalKill(6)` pins);
 `make selfhost-bootimage` and `make x86-iso-e3` RC=0 (user/ changed,
 archives repacked); E3 harness OK on the final binaries;
-`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** (the same
+`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run (the same
 environmental census FAIL and cluster SKIPs, `script_conventions`
 and `sidecar_stamp` green inside it).`run_all` was not re-run — this increment changes no C — last green at
 127/0/2 in increment 13.
@@ -2231,19 +2379,23 @@ lines richer — clause **R8** (89 total) pins both halves and tooth
 t107 strips them (excerpt clamped to zero, request dropped from the
 refusal).
 
-**Suite for this increment.** guard **89 clauses**; smoke **93/93**;
-the sidecar crate's `linux::` tests **12/12**; `selfhost-bootimage`
-and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
+**Suite for this increment.** guard **89 clauses** in that run; smoke
+**93/93** in that run; the sidecar crate's `linux::` tests **12/12** in
+that run; `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed,
+archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
-**45 PASS / 1 FAIL / 7 SKIP** — the environmental census FAIL and
+**45 PASS / 1 FAIL / 7 SKIP** in that run — the environmental census
+FAIL and
 the cluster SKIPs, every boot guard green inside it (personality at
 its 89 clauses, E3, stamps, conventions, frame budget, unified
 boot).
 
-**What this increment is NOT.** No signal frames: a user handler is
-still refused ENOSYS by name, and this increment changes no arm — it
-makes the registers SURVIVE, which is why the run can now reach its
-own handler code and be refused there honestly. The in-repo SLS asm
+**What this increment is NOT.** No signal frames at this increment: a
+user handler was still refused ENOSYS by name, and this increment changes
+no arm — it makes the registers SURVIVE, which is why the run could reach
+its own handler code and be refused there honestly. **Superseded since —
+see §10.16–§10.22:** the frame landed at increment 26, delivery at 27,
+and §10.19's live run is a handler executing in ring 3. The in-repo SLS asm
 clobber lists are untouched — they remain the correct declaration of
 the mid-syscall window. `rax`/`rcx`/`r11` are unchanged by design
 (the Linux rule itself). The `syscall_regs[8]` offsets stay frozen;
@@ -2253,13 +2405,15 @@ are untouched.
 
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
 pre-existing skips (the three tests that `#include process.c` back to
-green under the constraint fix); personality guard all **87 clauses**
-hold; smoke **91/91**; the cap_create host test **407 checks** (+4);
-`stack_frame_budget_check` 234 files PASS; `sidecar_stamp_check` PASS
+green under the constraint fix); personality guard held in that run (87 clauses);
+smoke **91/91** in that run; the cap_create host test
+**407 checks in that run** (+4);
+`stack_frame_budget_check` PASS at 234 files (238 today);
+`sidecar_stamp_check` PASS
 (archives repacked — `sls.h` is in the pack's source set);
 `script_conventions_check` 0 violations; `make selfhost-bootimage`
 and `make x86-iso-e3` RC=0; the E3 harness OK on the final binaries;
-and `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** — the one
+and `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run — the one
 FAIL being the environmental `linux_abi_census_check` staleness that
 increments 11 and 12 both recorded (the census pins the Oct-17
 aerobackup artifact's sha256, that binary was rebuilt Oct 19, and the
@@ -2268,6 +2422,14 @@ runtime cluster guards. Two earlier reds were this host's transient
 OOM under a build running alongside — the smoke's t16/t17 seed copies
 beside `make`, and those three `process.c` compiles beside parallel
 qemu+gcc — green on rerun with the machine's RAM to themselves.
+
+**On the 87-clause figure.** It is this increment's own run, not a total
+later than the 88 and 89 records above it: the guard only grows, and
+87 clauses with smoke 91/91 is the set-U increment's pair (81 → 87
+clauses, smoke 85 → 91), listed here after the two later increments.
+History cannot check it either way — increments 1–16 land in one
+commit, so no revision of `tests/linux_personality_check.sh` holds 87
+clauses to count.
 
 **The anonymous-map gap closes (increment 16).** §10.10's last
 anonymous wall: the two `mmap` requests that killed the firstuser's
@@ -2317,19 +2479,25 @@ the mechanism — exactly where brk's was (§5.4):
   honest failure shape — the kernel does not keep a shadow of the
   mappings it destroyed.
 
-**What this increment is NOT.** `munmap` stays refused by name —
-frames still return through the partition at the task's teardown
+**What this increment is NOT.** `munmap` stayed refused by name here —
+frames returned through the partition at the task's teardown
 (the mechanism §10.11 already measured for brk) and unmapping
-through the channel is its own seam. File-backed and shared
-mappings are the file class's own half of the path plan.
-`mprotect`'s real permission changes stay ENOSYS by name — the PTE
+through the channel was its own seam. **Superseded since — see §10.13:**
+increment 25 answers `munmap` (11) through the same first-trap/verdict
+discipline, freeing every present USER leaf back to the partition
+(`evidence/e7_munmap_live.log`). File-backed and shared
+mappings are still the file class's own half of the path plan.
+`mprotect`'s real permission changes stayed ENOSYS by name here — the PTE
 rewrite is the sidecar-invisible half this increment deliberately
-does not widen. The cursor-vs-FIXED overlap resolves the way Linux
+did not widen; **Superseded since — see §10.15:** soft-protected pages
+landed with their own live check (`evidence/e7_firstuser_guard_live.log`).
+The cursor-vs-FIXED overlap resolves the way Linux
 itself resolves it — last map wins — and only when the span is
 nearly consumed; the exhaustion case is the budget refusal either
-way. Executable anonymous memory, `PROT_GROWSDOWN`-class bits, the
-time seam, the handler class, threads and the path plan are
-untouched.
+way. Executable anonymous memory and `PROT_GROWSDOWN`-class bits were
+untouched here, and the time seam, the handler class, threads and the
+path plan have since landed (§10.14 increment 19, §10.16–§10.22,
+§10.31/§10.32, increments 17–18).
 
 Clause set **V** with teeth **t108+** in
 `tests/linux_personality_check.sh`/`_smoke.sh`: the first-trap
@@ -2411,16 +2579,16 @@ The compiler cannot catch that class (both forms are valid C), so
 V2 now pins the else's LEVEL as a whole line and tooth t120
 reproduces the mis-hang.
 
-**Suite for this increment.** guard **98 clauses** (V, 9 new);
-smoke **106/106** (t108–t120); the sidecar crate's `linux::` tests
-**17/17** (+5: the cursor's descent, the FIXED echo, the word-shape
+**Suite for this increment.** guard **98 clauses** in that run (V, 9 new);
+smoke **106/106** in that run (t108–t120); the sidecar crate's `linux::` tests
+**17/17** in that run (+5: the cursor's descent, the FIXED echo, the word-shape
 ladder, both cursors against each other, the hex instrument);
-`linux_personality_host_test` **161 checks** (+56: the ladder's
+`linux_personality_host_test` **161 checks** in that run (+56: the ladder's
 totality, every forged-grant arm of the verdict, the brk cap);
-`run_all` **127 passed / 0 failed / 2 pre-existing skips**;
+`run_all` **127 passed / 0 failed / 2 pre-existing skips in that run**;
 `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed, archives
 repacked); E3 harness OK on the final binaries (both traces above);
-`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** — the
+`tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** in that run — the
 environmental census FAIL (the Oct-17 artifact's sha256, unchanged
 since increment 11) and the seven cluster/runtime SKIPs, every boot
 guard green inside it (personality at its 98 clauses, E3, stamps,
@@ -2486,20 +2654,24 @@ paragraph that stood here about `poll`'s waiting half is retired:
 increment 24 landed the rewritten array, console readiness and the
 timed park, so a poll that blocks is answered by readiness or its own
 deadline, not refused.)
-`clock_gettime` — the time seam named above. File-backed `mmap`.
+`clock_gettime` — the time seam named above, since landed at increment 19
+(§10.14). File-backed `mmap`.
 Permissions reported but never enforced — mode comes from the VFS's
 own metadata, and the first refusal a real workload meets is where
 enforcement gets scoped, with its trigger. Symlinks — neither
 filesystem has them. `chmod`/`chown`/`utimens`/`flock`/`dup`/`pipe` —
 ENOSYS, and absent from the census, which is the census's own
 discipline for staying out. Sockets — `devfs`'s refusal unchanged.
-brk shrink — still §10.11's refusal. Threads, signal delivery and the
-checkpoint half of the gate keep their named destinations (Appendix
-B). §11's Q2, Q4 and Q5 are untouched here.
+brk shrink — still §10.11's refusal. Threads (TG-1 I1–I5, §10.31/§10.32),
+signal delivery (§10.16–§10.22) and the checkpoint half (§10.14) have since
+landed, each with its own Appendix B row; Appendix B's OPEN rows are the
+tracked list of what remains, and the two this paragraph's subjects leave
+are §10.31's six shared flags and `clone3`'s `set_tid`.
+§11's Q2, Q4 and Q5 are untouched here.
 
 ---
 
-### 10.14 What is planned — the E7 gate run, scoped
+### 10.14 What has landed — the E7 gate run (increments 19–22) and its four arms
 
 **This section began as a contract for increments 19–22 and is now a record of
 them.** All four have their run records below: 19 the work half, 20 the
@@ -2508,9 +2680,12 @@ capture, 21 the replay that resumes the tenant at its captured `rip`/`rsp`, and
 that turn its failure side from an assumption into an observation. The gate's
 two halves have each now been observed on the real machine (19 the work, 21 the
 work continuing through a cycle) and 22 makes that observation re-runnable from
-one command; what it is not is automated: only the harness's source clauses run
-on a push, the boots are manual invocations, and the `fs_base` break is still
-unarmed. The contract it was scoped against is kept as written. It takes as
+one command; and the LIVE run is automated as well — `--live`, `--teeth` and
+`--selfkill` are each their own step in `kernel-guards`
+(`.github/workflows/ci.yml`), each building its own image (§8). The harness's source clauses and the committed recording's
+replay now run on every guard sweep (§10.14's check-harness paragraph), while
+the `fs_base` break is armed only by the teeth profile, never by the default
+image. The contract it was scoped against is kept as written. It takes as
 given the file class landed at increments 17–18 (`4fbe386`, `baf0469`) — the
 thirteen census numbers crossing through the VFS, the flag contract measured
 from the real opens, the reply payload's STAT/DENTS kinds (§10.13's plan text
@@ -2849,11 +3024,28 @@ with no payload" and refused `-EPROTO` (the copy died on its last read);
 `linux_reply_zero_ok` now names the two count-truth numbers whose zero IS
 the answer — read and getdents64 — and the host test pins read as one and
 stat/clock as not. The tenant's environment console has no reader in this
-run, so the gate profile mirrors the child's bytes to the serial log;
-without that, the workload's lines are buffered and the run looks silent.
-And a MEM marker cap is refused as an overlap with the tenant's budget
-object, so the profile rides the manifest flags bit into the BIB instead —
-no authority added, no overlapping object.
+run, so the gate profile mirrors the child's bytes to the serial log (its
+mirror lives in the Linux write arm, `user/sidecar/src/linux.rs`); without
+that, the workload's lines are buffered and the run looks silent. And a MEM
+marker cap is refused as an overlap with the tenant's budget object, so the
+profile rides the manifest flags bit into the BIB instead — no authority
+added, no overlapping object.
+
+**The console-mirror rule, and why the plain drain is narrower (2026-12-05).**
+A plain (non-gate) environment's console is mirrored to the serial log only
+when the sidecar carries an identity (`caps.identity.is_some()`) — that is,
+only for a tenant, whose console is the environment's own and has no other
+reader. The mirror sits in the sidecar's console drain, ahead of the send
+into the environment's console channel, so the serial order matches the
+attach order. A *system* POSIX sidecar (`aerosls.posix.0`, identity absent)
+is not mirrored: its console already reaches the kernel's own serial
+transcript, so mirroring it at the drain would print every byte twice in
+the boot shapes that run one. The gate profile is unchanged: its mirror was
+never in the drain — it stays in the Linux write arm — and the gate branch
+of the drain still prints only the identity line. `tests/e7_gate_check.sh`
+clause G11 pins both halves (the identity guard, a single mirror placed
+before the channel send, and a gate branch free of mirrors); the gate's own
+live run passes all 20 clauses with the clause in place.
 
 This is the work half only: no checkpoint, restore or byte comparison was
 attempted, and increments 20–22 remain the owners of the cycle and the
@@ -2924,8 +3116,9 @@ The acceptance was "a running gate environment checkpoints with `tasks=3`;
 the payload's third task has the expected page count and permission kinds; a
 host round-trip restores its bytes; the sidecar-only path is unchanged."
 The two capture lines above prove the first two live; `tests/env_payload_host_test.c`
-(61 checks) proves the round trip, the permission refusal and the parked-form
-refusal against the real file; `tests/env_ckpt_host_test.c` (116 checks)
+(146 `CHECK` sites) proves the round trip, the permission refusal and the
+parked-form refusal against the real file;
+`tests/env_ckpt_host_test.c` (145 `CHECK` sites)
 proves the stamp and the three-task identity; and
 `tests/linux_personality_check.sh`'s W1–W6 clauses pin the wiring. The serial
 capture is `evidence/e7_gate_capture.log`. Increment 21 owns the resume;
@@ -3059,7 +3252,8 @@ pour is untouched — it still checks the posture once, in its straight line,
 and still refuses by name when it is not there, so none of this makes a wrong
 capture look right.
 
-`tests/env_payload_host_test.c` (81 checks) pins the three outcomes: a task
+`tests/env_payload_host_test.c` (146 `CHECK` sites) pins the three
+outcomes: a task
 still being scheduled past the old bound is waited for until it parks and the
 pour lands; one that stops being scheduled ends at the stall window; one that
 never stops being scheduled is answered at the ceiling. The re-run above
@@ -3088,16 +3282,27 @@ with a sidecar RUNNING, the wait never answered, and the pour still landed.
 Boot 2 of the run:
 
 ```
-[E7-GATE] stretch-start 0000AFC8 Miters      (45G iterations)
-[ENV_PAYLOAD] wait: outlived the fixed bound (partition=1 index=1): 3005 ticks
+[E7-GATE] stretch-start0000AFC8 Miters
+[ENV_PAYLOAD] wait: outlived the fixed bound (partition=1 index=1): 3003 ticks
               elapsed, quiet 0, announced=0, running=1/2 -- still being
               scheduled, so the window was extended, not expired
-[E7-GATE] stretch-done  0000AFC8 Miters
+[E7-GATE] stretch-done0000AFC8 Miters
 [ENV_PAYLOAD] restored partition=1 index=1 env=1 pages=1854 console=25 bytes
 ```
 
-At 3,005 ticks the old fixed bound would have answered, and the pour would
-have refused by name — the exact failure the hardening exists to prevent:
+**That block is quoted from the capture this paragraph names.** An earlier
+draft had it say `3005` ticks and added a `(45G iterations)` annotation; the
+committed log prints `3003` ticks
+(`evidence/e7_gate_stall_drill.log:7220`) and `stretch-start0000AFC8 Miters`
+with no annotation (`:6876`), and the block above now matches it. The other
+committed boot of this shape, the adaptive drill, fired at `3001`
+(`evidence/e7_gate_drill_adaptive/boot2.log:653`) — which is why the figure is
+read from the log rather than remembered. The burst end below (`~6,300 ticks`)
+remains this run's account: no committed line states a total tick count.
+
+At the 3,003 ticks the log records, the old fixed bound would have
+answered, and the pour would have refused by name — the exact failure the
+hardening exists to prevent:
 `aerosls.posix.1` was **RUNNING**, not parked (`running=1/2`), still booting,
 and `quiet 0` is the wait's progress ledger printing the truth — it had been
 switched in on the tick the old deadline would have fired. The wait ran on to
@@ -3298,7 +3503,7 @@ not a separate arm: `descriptor` produces a restart as its consequence and
 B3/B4 are asserted on it. The fifth is `fs_base`, armed below.
 
 **The gate's check harness has five modes, so the gate is checked even where
-QEMU is not.** Its default mode is the G1–G6 source clauses — the drill is a
+QEMU is not.** Its default mode is the G1–G7 source clauses — the drill is a
 build-time feature inside the gate branch; the wait's two bounds and the
 switch-in ledger; the outlived line gated on an open window and naming the
 running posture; the designated tenant, staged image and continuation; the
@@ -3313,6 +3518,21 @@ live arm ends with, over a recording, and that function has teeth: a recording w
 deleted reddens D1, one with a `wait ended` line injected reddens D2, and a
 tooth recording is judged against the tooth it names — each with its own
 message and a non-zero exit, not a generic failure.
+
+**The committed recording is replay-checked on every push.**
+`tests/e7_gate_evidence_check.sh` is a source-only guard over
+`evidence/e7_gate_drill_adaptive/`: it invokes the harness's `--replay` and
+requires the GREEN verdict line, not merely exit 0, because a tooth recording
+is a legitimate exit-0 outcome with expected reds. It is picked up by the same
+`tests/*_check.sh` sweep as the harness, so the adaptive wait's D1–D2 evidence
+and the gate's B1–B7 assertions are re-derived from the committed boot logs and
+`facts` on every guard run. The live boots remain manual; what this closes is
+the gap between "the recording passed once" and "the committed recording is
+still what the clauses accept." The guard's failure side is exercised on EVERY
+run: it copies the committed recording, flips `payloads=1` to `0`, and
+requires B1 to redden — a guard that accepts an empty replay cannot pass by
+doing nothing. `E7_EVIDENCE_DIR` remains the path override for an external
+check.
 
 The wait's own line is part of the change, not just the drill: a wait that
 crosses 30 s while still being scheduled now says so once, because the
@@ -3409,12 +3629,14 @@ console descriptor drains bytes that loop has already pushed from the
 kernel's console channel. An empty buffer is still `EAGAIN`; a closed
 channel is EOF; `read(fd, buf, 0)` succeeds without consuming anything. The
 arm is deliberately non-waiting — it never holds the sidecar's single
-service thread — so `poll` with a timeout, and a blocking read, still refuse
-by name at both ends. The kernel already stages fd reads and copies the
-reply payload under its first-trap clamp, so this is a sidecar-only
-increment. The new unit test drives buffered bytes, empty/EAGAIN, zero-length
-success and close/EOF. It has not yet been exercised by a live boot; the
-gate's console writers are unaffected.
+service thread — so `poll` with a timeout, and a blocking read, were refused
+by name at both ends. **Superseded since — see §10.13's poll coda:**
+increment 24 landed the timed park and the pending read, guard clause S.
+The kernel already stages fd reads and copies the reply payload under its
+first-trap clamp, so this is a sidecar-only increment. The new unit test
+drives buffered bytes, empty/EAGAIN, zero-length success and close/EOF. It
+has not yet been exercised by a live boot; the gate's console writers are
+unaffected.
 
 **Increment 25 — `munmap`, the memory class's last seam (2026-11-08).**
 `munmap` (11) now crosses the same channel brk and mmap use. The kernel's
@@ -3484,6 +3706,1819 @@ same recording passed all clauses. Evidence:
 
 ---
 
+### 10.15 Implementation — soft-protected pages for real `mprotect`
+
+**Status.** The representation, checkpoint v3, first-trap/apply path and
+sidecar arm below are implemented and built. Before this increment the tree
+answered every non-W|X `mprotect` with `ENOSYS` (and W|X with `EPERM`); it now
+performs the transition. The live probe has RUN (2026-11-09): the flat probe
+and the ELF candidate each mprotected a present brk page to `PROT_NONE`,
+wrote `E7MEM-SOFT-OK`, and then took a Ring-3 #PF at that same address with
+`error=0x5`. The kernel's line names `1 page(s) soft-protected (P=1 U=0)`;
+the task's `exited (code=139)` is the observation, because this shim has no
+signal frames to return to. Neither MARKER 405 (mprotect refused) nor 406
+(the read succeeded) appeared. The transcript excerpt is
+`evidence/e7_soft_mprotect_live.log`. That transcript's firstuser did not
+reach its own guard-page call; the dedicated live check now does
+(`tests/e7_firstuser_guard_check.sh`, 2026-11-09, exit 0): the real
+`aerobackup.musl.elf` issues `sigaltstack(NULL, &old)` (131 answered with
+`SS_DISABLE`), so Rust std falls through to its guard-page `mmap` +
+`mprotect(page, 4096, PROT_NONE)`, and the kernel soft-protects the page. The
+ordered serial lines are `num=00000083 … ok + payload` → `mmap ->
+0x00004000000e8000 len=12288 prot=3` → `num=0000000A … ok` → `mprotect
+addr=0x4000000e8000 len=4096 prot=0x0: 1 page(s) soft-protected (P=1 U=0)`,
+with no firstuser `mprotect … -> ENOSYS`; the mmap line carries the
+request's own three-page RW shape before the one-page carve-out, and the
+transcript is `evidence/e7_firstuser_guard_live.log`.
+
+The first live run also exposed a second wall on the same path:
+`arch/x86/syscall.asm`'s number chain routed rax=131 to `.do_sls_svc_crash`
+BEFORE `do_syscall`'s personality branch, so the query became `svc crash:
+Service '(null)' not found`, the old `stack_t` stayed zeroed, and std returned
+early. 131 is now absent from that chain; SLS still reaches the same handler
+through `do_syscall`'s `SYS_SLS_SVC_CRASH` arm, and clause set **R9** keeps it
+that way. The live check's own mutation test
+(`tests/e7_firstuser_guard_check_smoke.sh`) replays the committed transcript,
+a CRLF-serialized copy of it (pinning the serial-line strip), and twenty-one
+mutants: one whose firstuser 131 line is `-> ENOSYS` with the guard
+mmap+mprotect removed; one where 131 is answered but the guard `mprotect(0xA)`
+line is `-> ENOSYS`; one where the mprotect is granted but the kernel's
+`soft-protected` apply line is removed; one where the mprotect grant line is
+moved before its 131 query, so every line succeeds but the causal order is
+wrong; one where the apply line names a different page from the guard mmap
+base, so every request succeeds but the page protected is not the page the
+mmap reserved; one where the apply names the right page but covers only half
+of it; one where the apply protects the page writable (`prot=0x2`) instead of
+PROT_NONE; one where the apply omits its `prot` field entirely; one where the
+apply keeps addr/len/prot but drops the kernel's
+`soft-protected (P=1 U=0)` claim; one where the apply omits its `len` field
+entirely; one where the apply carries a non-hex address and must be rejected
+as unparseable; one where the firstuser's guard mmap base line is removed,
+leaving the apply with no base to match; one where the mmap base carries a
+non-hex digit and must be rejected as unparseable; and one where the guard's
+mprotect grant line is removed, leaving the apply without a preceding grant; one where both firstuser 131
+lines are removed, so the grant and apply remain but the query that must
+precede them is gone; one where that same missing-query transcript is
+serialized with CRLF, so the named failure must survive both conditions
+together; and one where a probe's soft-protect line follows the firstuser
+grant and the firstuser apply is gone, so the address assertion must reject
+the foreign page; one where the guard mmap is two pages (`len=8192`);
+one where it is read-only (`prot=1`); one where the grant line omits its
+`len` field; and one where it omits its `prot` field. The checker must fail
+each by name, so the assertions cannot rot into "any transcript passes."
+
+**The representation is a present, supervisor-only leaf.** A page made
+inaccessible with `mprotect(PROT_NONE)` keeps its frame and its present PTE,
+clears the user bit, and sets one of the PTE's software-available bits:
+
+| PTE field | normal user page | soft-protected page |
+|---|---|---|
+| bit 0 `P` | 1 | 1 |
+| bit 1 `W` | from `PROT_WRITE` | 0 |
+| bit 2 `U/S` | 1 | 0 |
+| bits 3–4 `PWT/PCD` | preserved | preserved |
+| bits 5–6 `A/D` | preserved | preserved |
+| bit 7 `PS` | 0 (4 KiB leaf) | 0 (4 KiB leaf) |
+| bit 9 `SOFT_NONE` | 0 | 1 |
+| bits 12–51 | frame | the **same** frame |
+| bit 63 `NX` | `!PROT_EXEC` | 1 |
+
+The new constant is `USER_PTE_SOFT_NONE = (1ULL << 9)`; bits 9–11 are
+documented as software-available for 4 KiB PTEs, and bit 9 is the one this
+design claims. `SOFT_NONE` is a state bit, not a frame bit: the frame mask
+never sees it.
+
+**Why this state, and why not the obvious alternatives.** Clearing `P` would
+make the frame invisible to the three walks that must still find it:
+`env_payload`'s capture (`ep_resolve_ex`), `user_destroy_page_table`'s
+teardown, and the `linux_user_page_frame` read-back used by `munmap` and
+the brk/mmap unwinds. A side table of protected frames would duplicate page
+table state, need its own capture/restore format and teardown path, and
+could drift from the PTE. Keeping `P=1` and clearing `U` is the x86
+mechanism that denies every Ring-3 access while leaving the frame owned and
+walkable by the kernel. There is no read-disable bit on x86, so `U=0` is
+also the only honest representation of `PROT_NONE`; `W=0` and `NX=1` make
+the state explicit rather than relying on the fault path to infer it.
+
+**Invariants.**
+
+1. A soft leaf is `P=1`, `U=0`, `W=0`, `NX=1`, `SOFT_NONE=1`, `PS=0`.
+2. A normal user leaf is `P=1`, `U=1`, `SOFT_NONE=0`; `W` and `NX` are the
+   requested protection.
+3. `SOFT_NONE` appears only on a 4 KiB leaf, never on an intermediate table.
+4. The leaf's frame is unchanged across every `mprotect`; no frame is
+   allocated, freed, zeroed, or re-owned by the transition.
+5. `USER` and `SOFT_NONE` are mutually exclusive on a captured page.
+6. A transition validates the whole range before changing the first PTE; a
+   missing, huge, or foreign page leaves every byte of the range unchanged.
+7. `mmap(PROT_NONE)`'s no-frame reservation is **not** a soft page. It has no
+   PTE, and a later `mprotect` over it returns `ENOMEM` in v1 rather than
+   inventing frames the reservation never owned.
+
+**Transitions.** `mprotect` is a page-table transition, not a mapping. The
+valid `prot` words map as follows (bits outside 0x7 are `EINVAL`):
+
+| `prot` | leaf after the change |
+|---|---|
+| `0` (`PROT_NONE`) | soft leaf: `U=0`, `W=0`, `NX=1`, `SOFT_NONE=1` |
+| `1` (`R`) | `U=1`, `W=0`, `NX=1` |
+| `2` (`W`) | `U=1`, `W=1`, `NX=1` (x86 makes it readable) |
+| `3` (read+write) | `U=1`, `W=1`, `NX=1` |
+| `4` (`X`) | `U=1`, `W=0`, `NX=0` |
+| `5` (read+execute) | `U=1`, `W=0`, `NX=0` |
+| `6`/`7` (write+execute) | refused `-EPERM` at the first trap, both ends |
+
+The soft→normal transition clears `SOFT_NONE`, sets `U`, and installs the
+requested `W`/`NX` bits; the frame returns unchanged. Normal→soft preserves
+the frame and contents, so a later `mprotect(R)` is not a remap and does not
+lose data. Each changed page gets one `user_invlpg`; the task is parked in
+this trap on this CPU with its CR3 loaded, the same single-CPU posture the
+MAP_FIXED replace already relies on.
+
+**Ownership walks.** Three existing readers must learn the new state without
+loosening the two copy walks:
+
+- `user_destroy_page_table`'s leaf test becomes `USER || SOFT_NONE` for a
+  present leaf; intermediate tables keep their existing user-bit test. The
+  soft frame is freed exactly once, by the same `user_frame_refused` and
+  frame-owner checks as any other leaf.
+- `linux_user_page_frame` (and the brk/mmap unwind's read-back) must accept a
+  soft leaf: it is the ownership read, not a copy. It should use a dedicated
+  owner walk, or an `accept_soft` parameter, and never become the walk the
+  copy plans use.
+- `linux_user_copy_out`/`linux_user_copy_in` and `linux_path_measure` keep
+  their `U=1` requirement at every level. A soft page is not a buffer the
+  sidecar may read or the kernel may write; `U=0` is the security boundary,
+  and loosening the copy walk would turn `PROT_NONE` into a decorative bit.
+
+**The page-table helper.** The transition is
+`int user_protect_page(uint64_t* pml4, uint64_t va, uint64_t flags)`: a
+present-child walk, no allocation, 4 KiB leaves only, returning 0 after
+changing one leaf and -1 for a missing or huge page. The caller walks the
+whole range once to validate and again to apply, then `user_invlpg`s every
+changed page. The helper is deliberately separate from `user_map_page`:
+`user_map_page` may allocate intermediate tables from a tenant-supplied
+address, while this path must never turn a permission check into a memory
+lever.
+
+**The syscall split.** The first trap validates the request words and stages
+`addr`, `len`, and `prot` in the existing `mem_stage_*` fields; no new
+request struct is needed. It refuses zero/overflowing lengths, an unaligned
+address, unknown prot bits, and W|X before any post. The sidecar's 10 arm
+repeats the shape and W|X policy and answers success for a valid transition;
+it does not choose an address, allocate a frame, or move `MemBrk.cur` or
+`MemBrk.mtop`. Unlike mmap, there is no address choice to delegate: the
+kernel's page tables are the only truth about which pages exist, so the
+reply's apply walks them, requires every page to be a present 4 KiB page in
+the task's image, stack, or heap window, and refuses with `ENOMEM` before
+mutating anything if one is absent or outside those windows. A negative
+sidecar reply passes through unchanged. The sidecar therefore remains the
+policy half for W|X and prot shape, while the page-table walk is the
+mechanism half; neither end alone can grant a page the other would refuse.
+
+**Checkpoint and restore.** The page-permission word grows one bit:
+`EP_PAGE_PERM_SOFT = 0x8`, with `EP_PAGE_PERM_MASK = 0xf`. `ep_perm_of`
+records `SOFT` from the leaf and records `USER` only when `U=1`;
+`ep_resolve_ex` accepts a present leaf whose leaf is `USER` **or** `SOFT`.
+The capture therefore includes a soft page's bytes and records `0x8`
+(no `USER`, no `WRITE`, no `EXEC`). The restore's missing-page mapping
+sets `USER_PTE_SOFT_NONE` and does not set `USER` when the bit is present;
+a blob that sets `SOFT` together with `USER`, `WRITE`, or `EXEC` is a format
+refusal, and the live-permission comparison includes `SOFT`, so a replay
+cannot silently turn a protected page back into a normal one.
+
+The blob version becomes **3**. The writer emits 3; the reader accepts 2
+and 3, because a v2 environment has no soft pages and its existing
+permission words remain valid. A v2 reader then refuses a v3 blob by
+version rather than misreading it. The directory header and the blob head
+must be bumped together, and the existing gate evidence (v2) must still
+replay.
+
+**Tests the design requires before it is called landed.**
+
+- Host tests over the pure transition table: every `prot` 0–7, W|X, unknown
+  bits, zero/overflow lengths, unaligned addresses, and the soft→normal and
+  normal→soft directions with the frame unchanged.
+- Fake-page-table tests for `user_protect_page`: present leaf changed,
+  missing leaf refused without allocation, huge page refused, soft leaf
+  found by the owner walk, and the copy walkers still refusing `U=0`.
+- A teardown test that creates a soft leaf and proves its frame is freed
+  once; a second teardown of a normal page must be unchanged.
+- Capture/restore tests for `EP_PAGE_PERM_SOFT`: v3 round trip, v2 replay,
+  soft page mapped `U=0` on a fresh page table, a soft+W/X or soft+USER blob
+  refused by format, and a live permission mismatch refused by name.
+- Sidecar unit tests for the 10 arm: valid non-W|X grant with no cursor
+  movement, W|X EPERM, unknown prot EINVAL, and malformed range EINVAL.
+- A live probe task that `mprotect`s a mapped page `PROT_NONE`, observes
+  success, and proves a subsequent access faults rather than reading. **Done
+  (2026-11-09):** both the flat probe and the ELF candidate wrote
+  `E7MEM-SOFT-OK` after the transition and then took a Ring-3 #PF at the
+  same address with `error=0x5`; the kernel logged the soft state by name.
+  The probe is disposable: this shim has no signal frames, so the task's
+  death is the observation, not a handler invocation. **The real firstuser's
+  guard call is observed separately** (`tests/e7_firstuser_guard_check.sh`,
+  2026-11-09, exit 0): its 131 query and install are answered, its guard-page
+  `mprotect(PROT_NONE)` is granted, and the kernel soft-protects the page;
+  `evidence/e7_firstuser_guard_live.log`. Source clause set **Y** in
+  `tests/linux_personality_check.sh` (and its three smoke teeth) names the
+  soft state in the source, and the live transcript names it in the kernel
+  line — not merely "mprotect returned 0."
+
+**Implementation order.** (1) the PTE bit, `user_protect_page`, and the owner
+walk; (2) teardown and the copy-walk regression tests; (3) the v3 checkpoint
+permission bit and restore mapping, with v2 compatibility; (4) the mprotect
+first-trap plan, sidecar arm, reply apply, and `invlpg`; (5) the probe, source
+clause set Y, and the live evidence. No step is safely reordered: the checkpoint
+and teardown must understand the state before the syscall can create it,
+or a crash after a real `mprotect` would leak the frame it is supposed to
+preserve.
+
+**Coverage added with this implementation.** `tests/user_map_identity_host_test.c`
+drives `user_protect_page` in both directions, proves the frame is unchanged,
+and refuses a missing leaf without allocation. `tests/env_payload_host_test.c`
+captures a soft heap page and restores it after removing its leaf, proving the
+pour allocates a frame and installs `P|NX|SOFT_NONE` rather than `USER`. The
+sidecar's `mprotect` arm has shape, W|X and no-cursor-movement tests, and the
+same host test proves teardown frees a soft leaf's frame exactly once. The checkpoint host test now covers a soft-free v2 replay, a v2 blob claiming the
+v3-only soft bit, and soft+USER / soft+W|X permission words with a valid index
+CRC. `tests/linux_personality_check.sh` clause set **Y** now pins the contract,
+the first trap, the all-pages prewalk/apply, the page-table helper, the sidecar
+twin, both host tests and the probe's marker/fault pair; its three new teeth
+remove the positive marker, the success-path jump to the soft case, and the
+`user_protect_page` call. The live probe has run (transcript above), and the
+real firstuser's own guard-page call is verified by its dedicated boot
+(`tests/e7_firstuser_guard_check.sh`, exit 0,
+`evidence/e7_firstuser_guard_live.log`); clause set **R9** keeps 131 out of
+the asm number chain that had been deciding it before the personality branch.
+
+---
+
+### 10.16 What has landed — increment 26 (the signal frame, P1-C's first half)
+
+Increment 10's seam recorded dispositions and refused to run them, because
+there was no frame to run a handler in. Increment 26 lands the frame itself as
+a **pure function**, and nothing else — the split is deliberate, because the
+layout is the one artifact a guest's libc reads unaided and a wrong number in
+it fails in the handler rather than here.
+
+- **The contract** (`kernel/linux_abi.h`): `LINUX_RT_SIGRETURN` 15 (named, not
+  yet classified), the 440-byte `rt_sigframe` at the kernel's own offsets
+  (pretcode 0, ucontext 8, sigcontext 48, sigset 304, siginfo 312), the
+  sigcontext's internal offsets (rip at 128, eflags at 136, cs at 144, fpstate
+  at 184, reserved1 192..256), and four decisions: `linux_sig_frame_build`,
+  `linux_sig_frame_restore`, `linux_sig_default_action` (Linux's action table,
+  0..64 total), `linux_sig_delivery_needed` and `linux_sig_park_is_eintr` —
+  Linux's EINTR rule (install, not blocked, no `SA_RESTART`) as a predicate
+  rather than an inline condition, so increment 27's park flag and the
+  sidecar's answer have one named rule to agree on.
+- **The mechanism** (`kernel/linux_abi.c`): the builder applies Linux's own
+  `align_sigframe` arithmetic (`rsp % 16 == 8` at handler entry), picks the
+  alternate stack only for a usable, enabled one under `SA_ONSTACK` (and
+  records `SS_ONSTACK`), composes the handler's mask as
+  `blocked | sa_mask | the signal` minus `SA_NODEFER`, writes `cs = 0x33`,
+  and fills `siginfo`'s `si_signo`/`si_code`/`si_addr` (a real crash reporter's
+  three fields). It refuses — `-EINVAL`, before any write — a short buffer, a
+  signal outside 1..64, a `SIG_DFL`/`SIG_IGN` handler, a zero restorer (a
+  handler that cannot return), and a stack with no room. Restore refuses a
+  short frame and one whose `cs` is not `0x33` — the one field a forged frame
+  cannot pick correctly.
+- **The layout is pinned by the compiler, twice**: a mirror of `sigcontext`,
+  `ucontext` and `rt_sigframe` in the .c plus twelve `_Static_assert`s tying
+  each field to the published offset. That is not ceremony: the sigset has
+  two live numbers and the tree keeps them apart by name — the frame's is
+  `LINUX_SIGFRAME_SIGMASK 304u` (pretcode 0, ucontext 8, sigcontext 48, its
+  256 bytes, then the sigset), while the assert *inside* the ucontext reads
+  `offsetof(struct LinuxUContextMirror, uc_sigmask) == 296` in
+  `kernel/linux_abi.c` — 304 − 8, the ucontext's own offset. Tooth **t132**
+  is that distinction as a guard: it edits the frame literal 304 → 296 and
+  demands clause **P** redden (`tests/linux_personality_check_smoke.sh`).
+  What the tree does not carry is the build log behind the recollection that
+  increment 26's *first* build failed on this assert: the assert's text, both
+  numbers and the tooth are checkable, the order of events is not, and
+  establishing it would need that revision's compile output committed under
+  `evidence/`.
+- **Named limits, in the header where they cannot be missed**: no `fpstate`
+  (pointer NULL, sigreturn does not touch the FPU — so a handler that clobbers
+  xmm keeps the clobbering, and P1-D's async preemption needs the real one),
+  and **no delivery** — nothing writes a user stack, touches CR2 or hooks
+  return-to-user, and `rt_sigreturn`'s table row stays absent until a real
+  census run (increment 27) rather than being added on belief.
+- **Evidence**: `tests/linux_sigframe_host_test.c` (65 `CHECK` sites: offsets as
+  literals, the entry shape, `cs` both ways, altstack plus its disabled/tiny
+  fallbacks, the mask with and without `SA_NODEFER`, the build/restore round
+  trip, the EINTR/`SA_RESTART` split, and the deliberate-absence assertion);
+  `tests/linux_personality_check.sh` clauses **P–P4**; four new teeth in
+  `tests/linux_personality_check_smoke.sh` (offset edited, rip assert dropped,
+  entry-align case removed, dispatch smuggled in) — 139 teeth in that run, all
+  biting. `make x86-iso` still builds.
+
+**What increment 27 needs before a live arm is worth wiring**: the
+return-to-user delivery hook (frame write through the validated copy path, RIP
+handed to the handler), the `rt_sigreturn` row *with* its census trace, the
+sidecar's `-EINTR` answer on the parked forward, and `CR2` for `SIGSEGV`.
+Until those land, clause **P4** refuses the increment being read as delivery.
+
+---
+
+### 10.17 What has landed — increment 27 (the delivery's mechanism)
+
+Increment 26 built the frame; this one gives it somewhere to go, and gives
+the park a way to end. Four pieces, all of them mechanism, none of them a
+claim that the live arm works:
+
+- **The request** (`struct LinuxSigDeliverReq`, 80 bytes): the sidecar's act
+  words — signo, code, addr, handler, restorer, flags, mask, the thread's
+  blocked set, the altstack — decoded from a fixed reply payload by
+  `linux_sig_deliver_req_parse`. Exactly 80 bytes: 79 is truncated and 81 is
+  a different message, and neither is repaired. The struct's size is pinned
+  to the wire length by a `_Static_assert`, and the decoder refuses a signo
+  outside 1..=64, a `SIG_DFL`/`SIG_IGN` handler and a zero restorer before the
+  write path exists to be reached.
+- **si_addr from the fault, not from habit** (`linux_sig_si_addr`): CR2 for
+  SIGSEGV and SIGBUS, RIP for SIGFPE and SIGILL (CR2 is stale on those), the
+  sidecar's own address for a software-sent signal, and — the case that makes
+  the function worth having — `cr2 == 0` for a NULL deref is returned as an
+  *answer*, not mistaken for "no address".
+- **The hook's core** (`linux_sig_deliver`): build the frame from the
+  interrupted context plus the request, then write those 440 bytes through
+  `linux_user_copy_in` against the task's own cr3, returning the handler's
+  entry context (RIP = handler, rsp = frame, RDI = signo) and the mask to
+  install. The copy is two-phase, so a read-only or unmapped stack is
+  `-EFAULT` with the guest's bytes untouched — asserted by sentinel in the
+  host test. **Registers are not applied here**: the return-to-user caller
+  owns that, which is what keeps this half host-testable against fake tables.
+- **The park's wake** (sidecar): `park_interrupt` — arrived-and-unblocked, a
+  `DISPO_HANDLER`, and no `SA_RESTART` — answers a parked console read or
+  poll with `-EINTR` and clears the pending bit. A restartable handler leaves
+  the park alone (Linux restarts the syscall). Its code is `CAP_EINTR (-33)`,
+(-21..-32 are M1's network frontier, so the family moved past it),
+  mapped to `-EINTR` through §5.7 like every other code: it is *not* EAGAIN's,
+  because a caller retries an EINTR and must not retry a would-block.
+
+**What this is still missing, and it is the load-bearing part of "live":**
+nothing calls `linux_sig_deliver` yet. The reply that would carry the 80-byte
+request has no shape in `chan.c`'s deliver (a tkill stages no payload, so the
+bound would refuse it), the sidecar's tkill arm still answers `E_NOSYS` to a
+handler instead of emitting the request, and the dispatcher's reply-apply has
+no arm that installs the returned entry context into the task. Until those
+three land, a handler still does not run — and the guard says so: **P4** pins
+that the only writer is the validated copy, **P5** that the EINTR rule is one
+rule in two languages, and `rt_sigreturn` remains `LSC_UNKNOWN` with no
+dispatcher mention (clauses P2, P4), which is the one thing this increment is
+not allowed to fake.
+
+**Evidence**: `tests/linux_sigdeliver_host_test.c` (32 checks in that
+run — the decoder's three refusals, six si_addr cases, and a real delivery
+through fake page tables: entry shape, pretcode, sigcontext, `cs = 0x33`,
+the composed mask `0x406` with and without `SA_NODEFER`, `-EFAULT` on a
+read-only and on an unmapped stack with the sentinel untouched); the sidecar's
+`a_parked_forward_is_woken_only_by_a_handler_without_sa_restart` (six cases,
+one per branch of the rule); guard clauses **P4–P8**; teeth t143–t148
+(EAGAIN code, map row deleted, si_addr case nudged, length refusal loosened,
+second writer, sentinel assertion removed).
+
+---
+
+### 10.18 What has landed — increment 28 (the delivery, wired)
+
+Increment 27 built the mechanism and said plainly that nothing called it.
+This one connects the three ends, and a handler is now entered by the same
+reply channel the rest of the shim already uses — no new protocol, no
+second queue:
+
+- **The plan** (`linux_fd_reply_plan`): tkill stages `LINUX_STAGE_SIGFRAME`
+  with **no user destination** (dst 0) and a bound of exactly 80 bytes — the
+  bytes are the kernel's instruction, not something owed to a pointer — and
+  `linux_reply_shape_ok` demands `ret == 0 && n == 80` for that number, so a
+  short or padded answer is refused before anything is built.
+- **The sidecar** (`LINUX_TKILL`'s handler arm): instead of the old
+  record-only `E_NOSYS`, it answers `Answer::SignalFrame` with the 80-byte
+  request, moving its own mask to `blocked | sa_mask | the signal` (minus the
+  signal under `SA_NODEFER`) *before* the reply, and sending it through
+  `reply_bytes` so the kernel sees 72 + 80 with a zero status and an echoing
+  num. The old contract's test is retired and replaced by two: the request's
+  field-by-field contents, and "a handler never falls back to its default".
+- **The kernel's arm** (`chan.c`): the SIGFRAME branch bypasses the pointer
+  copy path entirely and calls `linux_sig_reply_apply`, which decodes the
+  request, reads the interrupted context out of the park context, calls
+  `linux_sig_deliver` (frame built, written through the validated copy), and
+  installs the entry context back into the park context. **A second writer
+  still does not exist**: the only store into a user page is
+  `linux_user_copy_in`.
+- **The entry** (`cap_resume_linux_sig`): the return path rebuilds its frame
+  from `park_ctx`, so installing RIP at word 1, the frame's rsp at word 8 and
+  the signo at word 9 *is* the jump into the handler. It is
+  `cap_sysret_resume`'s push-and-sysret — the code the boots already
+  validated — with `do_syscall` removed (the syscall has been answered) and
+  **no `swapgs`**: this runs inside `do_syscall`, already in the kernel view.
+  `CapParkCtx`'s size is asserted at 120 bytes where the layout is defined.
+  Every refusal (bad request, builder refusal, `-EFAULT`, failed install)
+  returns an errno with the task's memory untouched and the park intact.
+
+**What a live arm will and will not do**: a task that raises a
+handler-disposed signal will now *enter* its handler. It will not get out of
+it — the handler returns through the restorer, which issues `rt_sigreturn`,
+and that number is still `LSC_UNKNOWN` (clauses P2/P4): the sidecar answers
+`-ENOSYS` and the return path breaks there. That row needs a real census
+trace, not a belief, and it is the next increment's whole subject. Two
+smaller named gaps: `linux_cr2` is not yet captured by the page-fault path,
+so a `SIGSEGV` delivery names the request's address (a software-sent signal
+is exact; a fault-derived one is not yet), and the *reveal* path —
+`rt_sigprocmask` unblocking a pending handler-disposed signal — still refuses
+by name rather than delivering from inside that syscall.
+
+**Evidence**: `tests/linux_sigdeliver_host_test.c` now 49 checks (the park
+bridge's read/install round trip, both short-context refusals, and the
+install-by-offset assertions); sidecar 77 tests; guard clauses **P9–P11**
+(the wire's three ends agreeing on one length, the install's offsets and the
+resume's absent `swapgs`, and one mask in two languages with the resume
+reachable only after a successful install); teeth t149–t152 (plan bound
+narrowed, sidecar back to record-only, install word nudged, chan.c's branch
+deleted). `make selfhost-bootimage` and `make x86-iso` both exit 0.
+
+---
+
+### 10.19 The live proof — a handler actually runs in ring 3
+
+Increment 28's wiring was asserted from source: host tests, a guard clause
+and teeth, with the honest note that no boot had entered a handler. This is
+the boot.
+
+The fixture is the probe that already ran at every boot
+(`fixtures/e7_linux_probe.S`, spawned by `entry.rs` through the real
+`create`), extended at the end of its flow rather than beside it. The
+cheapness is the point: no new fixture, no new spawn hook, no new archive
+variant, no new QEMU recipe — the existing probe now also measures the
+delivery.
+
+- **Order, and why it is this order.** The probe's last step was already
+  terminal: it soft-`mprotect`s a page to `PROT_NONE`, writes its marker and
+  then *reads* the page, which must `#PF` and kill the task (that death is
+  the mprotect's proof). A handler that cannot yet return is equally
+  terminal, so the two compose: the probe arms the soft page, installs
+  `SIGUSR1 -> .Lhandler`, raises it with `tkill`, and **the handler** writes
+  `SIGHAND-OK` and then performs the soft case's marker write and its
+  fault. Nothing the probe proved before was dropped, and the fault at the
+  end now happens in ring-3 code the kernel jumped to.
+- **What the boot shows** (`tests/linux_signal_probe_check.sh`, which copies
+  its serial log to `/tmp/e7_signal_probe_boot.log` on every run; that copy
+  is machine-local and uncommitted, and `evidence/` holds none, so the lines
+  below record the increment's boot rather than a committed transcript — a
+  copy of that log under `evidence/` is what would commit them):
+
+  ```
+  [E7] sig 10 (code 0) -> handler 400000000427, frame 400000004c98, mask 200
+  [E7] linux: num=00000001 child=e7.linux.probe.0 write ok len=11 |SIGHAND-OK.|
+  ```
+
+  The first line is the kernel's own — a frame was built at
+  `0x400000004c98` and the handler's mask is `0x200`, which is bit 9:
+  SIGUSR1's own bit, the number the sidecar computed and the kernel
+  installed. The second is the fd class logging the **handler's** write,
+  attributed to the probe's task (`e7.linux.probe.0`) — the bytes
+  `SIGHAND-OK` are only in `.Lhandler`, so the code that ran is the code
+  the kernel jumped to. Markers 409 (the `tkill` returned), 410 (the install
+  refused) and 411 (a handler returned into the restorer) were all absent,
+  and the probe's earlier markers were all present in the same run.
+- **What it still does not show, by construction**: the handler finishes the
+  soft case and dies instead of returning — `rt_sigreturn` still has no
+  table row, so a handler that returned would forward 15 and come back
+  `-ENOSYS`. Marker 411 exists to make that failure loud if anyone changes
+  the handler's tail before the row lands.
+
+### 10.20 The return trip — a handler that comes back, and the row's trace
+
+Increment 29 closes the gap 10.19 named. Two things had to be true first: the
+number had to be *measured* rather than assumed, and the frame had to hold the
+right mask.
+
+- **The census.** §5.6's rule is that a table row is built from a measured
+  trace. The candidate's own artifact (`tools/linux_syscall_census.txt`) was
+  the wrong instrument here: the backup operation never returns from a
+  handler, so 15 never appears in it. `tools/linux_rt_sigreturn_census.sh`
+  measures the flow the row exists for — a two-function program that installs
+  a handler, raises it, and lets it return, traced with `strace -f`,
+  entry-counted, in the same columns and with the same provenance block
+  (method, binary sha256, host, date) as the candidate artifact. Result:
+  `tools/linux_rt_sigreturn_census.txt`, one row — `15 rt_sigreturn 1` — and
+  the program exits 0, which is the return landing. The table cites the
+  artifact by path; guard clause P13 asserts the row, its provenance columns
+  and its presence in both the table and the host test, and tooth t154
+deletes the row to prove the clause reddens.
+- **The mask the frame had to carry.** Increment 26's builder stored the
+  *handler's* mask (`blocked | sa_mask | the signal`) at `uc_sigmask`
+  (offset 304). That is the wrong field: Linux's frame setup copies
+  `current->blocked` there *before* adding `sa_mask` and the signal, and
+  `rt_sigreturn` restores from it. A frame storing the handler's mask leaves
+  the signal blocked forever after one return — the exact defect the P11
+  test could not see, because both ends agreed on the wrong number. The
+  builder now writes `spec->blocked`, the host test asserts that the frame's
+  mask and the entry mask are *different numbers* (`0x2` vs `0x406`), and the
+  boot below shows the restored mask as `0`.
+- **The restore, split by what each side owns.** The handler's restorer is
+  its own guest code (`mov $15, %eax; syscall`). The number is classified
+  `LSC_SIG` and forwarded like the rest of the sig class — the sidecar owns
+  the mask, so it puts back the `saved_mask` it captured when the delivery
+  happened, and refuses a 15 with no handler entered (`-EINVAL`, nothing
+  mutated). The frame is *not* the sidecar's: only the kernel can walk the
+  task's page tables, and the frame address is whatever `rsp` the handler was
+  entered with (`park_ctx.user_rsp`). So `linux_sig_return_apply()` reads 440
+  bytes through `linux_user_copy_out` against the task's own cr3 (a frame the
+  task unmapped is `-EFAULT`, never a ring-0 fault, and a forged `cs != 0x33`
+  is refused by name), restores the registers and the mask, clears
+  `linux_sig_active`, and resumes into the interrupted context.
+- **RAX had to join the context.** `cap_resume_linux_sig` hardcoded
+  `xor %eax, %eax` — correct for a delivery (nothing was returned) and wrong
+  for a return (the interrupted syscall owes its caller the value it had).
+  The park bridge gained word 15 (`CapParkCtx` is 128 bytes, asserted where
+  it is defined), the resume loads `120(%1)`, and a delivery installs 0 there.
+  Guard P15 and tooth t156 pin it.
+- **The boot** (`tests/linux_signal_probe_check.sh`, whose
+  `/tmp/e7_signal_probe_boot.log` copy is the same uncommitted one §10.19
+  names; `evidence/` holds none). The probe's handler now ends by jumping
+  to its restorer instead of into the soft case's death, and the code after
+  the `tkill` is where the return lands:
+
+  ```
+  [E7] sig 10 (code 0) -> handler 400000000441, frame 400000004c98, mask 200
+  [E7] linux: num=00000001 child=e7.linux.probe.0 write ok len=11 |SIGHAND-OK.|
+  [E7] rt_sigreturn: restored rip 400000000415 rsp 400000004e60 rax 0 mask 0
+  [E7] linux: num=00000001 child=e7.linux.probe.0 write ok len=10 |SIGRET-OK.|
+  ```
+
+  Four lines, four different authors: the kernel's delivery (frame at
+  `…4c98`, handler mask `0x200`), the handler's own bytes from ring 3, the
+  kernel's restore (`rip 0x415` is the instruction after the `tkill`, `rsp`
+  back at `0x4e60`, mask `0` = the pre-handler set), and finally the probe's
+  `SIGRET-OK`, written by code that only runs if the interrupted context came
+  back. Markers 409/410/411 stay absent; the probe still ends in the soft
+  `PROT_NONE` death, which is now the flow *after* a completed return.
+- **Named remainders.** The alternative stack (`sa_restorer` on the guest's
+  own `SA_ONSTACK` stack) is still the kernel's synthetic frame, not the
+  guest's trampoline; `rdx`-carried `ucontext` details beyond `uc_sigmask`
+  are not restored; and a signal delivered *during* a restorer's single
+  instruction window is still not restartable. None of them are reachable
+  from the flows measured so far.
+
+### 10.21 What has landed — increment 29b (the return trip's gate)
+
+Increment 29 split the return trip by ownership — the sidecar restores its
+mask, the kernel restores the frame — and then gated the kernel's half on the
+wrong question: `chan.c` restored unless the apply had answered `-EPROTO`. But
+`-EPROTO` is "the reply was not the request struct", not "the sidecar said
+yes"; the sidecar's own refusal of a 15 with no handler entered (`-EINVAL`,
+nothing mutated) passes that test and was therefore *restored anyway*, with its
+errno discarded. Two effects, both silent: the task resumes into a frame whose
+mask the sidecar never unwound, and the caller is handed a context instead of
+the error Linux would have faulted on.
+
+The gate is now the sidecar's answer, named once:
+
+- **The contract** (`kernel/linux_abi.h`, `linux_abi.c`):
+  `linux_sig_return_reply_ok(num, rax, status)` — pure, and deliberately three
+  questions rather than one. `num == 15` because the gate belongs to
+  rt_sigreturn, not the sig class (a successful `rt_sigprocmask` must not
+  resume through a frame nobody pushed); `rax != -EPROTO` because a reply that
+  never applied leaves `status` at `describe`'s zero, which is *not* the
+  sidecar's; and only then `status == 0`, which is the one status its 15 arm
+  sends after putting `saved_mask` back.
+- **The mechanism** (`kernel/chan.c`): the branch is `if (15) { if (!gate)
+  return rax; …restore }` — a refusal falls through to the rax the §5.7 map
+  already produced, so the task hears `-EINVAL` with its frame untouched. The
+  old `rax != (uint64_t)(int64_t)(-LINUX_EPROTO)` shape is gone by name, and
+  clause P16 fails if it comes back.
+- **The checks.** The host test drives all four answers (open, sidecar
+  refusal, never-applied, wrong number) before it drives the restore itself;
+  clause P16 pins the predicate's three lines, the call site and the removal
+  of the old condition; tooth `t158` rewrites the gate to `0 && …`, which
+  restores on any applied reply — the exact defect — and reddens P16.
+
+What this does *not* change: the boot's success path. `status == 0` was already
+the only reply the 15 arm sent on a real return, so the live flow still ends in
+`[E7] rt_sigreturn: restored …` and `SIGRET-OK`; what is new is that the
+refusal branch now has a named condition, a host test and a tooth instead of
+riding on a negative.
+
+### 10.22 What has landed — increment 29c (the refusal, on a boot)
+
+29b's refusal branch was proven only where the tree can see it: the host test
+drove all four gate answers and tooth `t158` reddened P16 when the gate was
+rewritten to restore anything. Neither shows what a boot shows — that a real
+ring-3 task issuing 15 with no handler entered hears `-EINVAL`, keeps running,
+and sees no restore.
+
+The probe now measures it, in the same boot as the return trip. Before it
+installs SIGUSR1 (the new head of `.Lsig_try` in
+`user/sidecar/fixtures/e7_linux_probe.S`), it issues `rt_sigreturn(15)` with
+nothing delivered: the install is later in the same flow, so "no handler
+entered" is a property of the program's order rather than a claim. The
+sidecar's 15 arm refuses by name (`E_INVAL`, nothing mutated), the gate
+declines to restore, and `chan.c` falls through to the rax the §5.7 map
+produced — so the task must see exactly `-22` (`-EINVAL`). It then writes
+`SIGRET-NOHAND-OK` through increment 5's fd seam, a marker that can only
+appear if the syscall returned as an errno and the task continued at the
+instruction after it, and goes on to arm the soft page and run the delivery
+and return trip that end the boot.
+
+What the check asserts (`tests/linux_signal_probe_check.sh`): the marker is
+present; the boot carries **exactly one** `[E7] rt_sigreturn: restored …`
+line — the handler's own return — so a second one can only be the refused 15
+restoring anyway; the marker precedes that line; and MARKER 412 (the refusal
+answered with anything but `-EINVAL`) is absent. Clause P17 pins both halves
+of that binding, and tooth `t159` widens the expected errno to `-1`, which
+leaves the boot silent but reddens P17 — the check names the number, so the
+number cannot drift unnoticed.
+
+What this does *not* prove: that a 15 carrying a *forged* frame in a task
+that never had a delivery is refused by the kernel too. The kernel's own
+`linux_sig_active` guard in `linux_sig_return_apply` refuses that shape after
+the gate, and this boot's refusal never reaches it because the sidecar answers
+first. This section rests on the same uncommitted boot: the check leaves
+`/tmp/e7_signal_probe_boot.log` (§10.19) and `evidence/` holds no copy, so
+the one-restore-line and marker-order claims are the increment's record of
+that run; a committed copy of the log would evidence them.
+
+### 10.23 What has landed — increment 30 (the thread-exit glue)
+
+The thread group could create a sibling and let it exit, but nothing observed
+the exit the way a pthread does: `CLONE_CHILD_CLEARTID` was *deliberately
+absent* from the clone allowlist, `set_tid_address` was "stored and ignored",
+and `set_robust_list` did not exist. So `pthread_join` could only hang and a
+robust mutex could only lie, however correct the group substrate was.
+
+This increment adds Linux's two exit duties, both kernel-local for the same
+reason futex is (the word lives in the group's page table, which the sidecar
+does not have, and the waiter is a descriptor this scheduler parks):
+
+- **The contract** (`kernel/linux_thread.h`): `LINUX_CLONE_CHILD_CLEARTID` in
+the allowlist with the plan carrying its word; `LINUX_SET_ROBUST_LIST` (273),
+the 24-byte head, Linux's 2048-entry walk bound, `FUTEX_OWNER_DIED|tid` and the
+tid mask; and three pure decisions — `linux_ctid_ok`,
+`linux_robust_list_ok`, `linux_robust_died_word`, `linux_robust_word_addr`
+(incl. the negative-offset-underflow and canonicality refusals).
+- **The mechanism** (`kernel/process.c`): `linux_thread_exit_glue(pd)`, called
+once at the top of a thread's own exit while the group's root is alive. It
+writes 0 into the clear-TID word through `linux_user_copy_in` and wakes that
+futex; then reads the robust head, walks entries (bounded, stopping at the head
+or the first unreadable entry), and for every word the dead thread still owns
+writes `FUTEX_OWNER_DIED|tid` and wakes one waiter. A word it does not own is
+left alone; the next pointer is read before the word is touched.
+- **The seam** (`kernel/syscall_dispatch.c`): clone passes `args[3]` into the
+plan; `set_tid_address` (218) is still answered by the sidecar (that arm is
+where `tkill`'s tid echo is recorded), but the kernel captures the word at the
+first trap; `set_robust_list` (273) is answered wholly in the kernel and
+refuses anything but the 24-byte canonical head.
+- **The census.** 273's row is not belief: `tools/linux_robust_list_census.txt`
+is a strace trace whose count is **2** for a one-call program — glibc registers
+its own robust head at start-up before `main`, then the program registers its
+own. That is the measured version of §6.1's claim that a libc asks for this
+before any application code runs.
+
+What is deliberately not promised, and named: `CLONE_PARENT_SETTID` and
+`CLONE_CHILD_SETTID` stay refused (a parent's write is a different promise), a
+mutex being locked at the instant of death (`list_op_pending`) is not marked,
+and the `exit_group` path runs no per-thread clear (a whole-group exit leaves
+nobody to join).
+
+**The checks.** `tests/linux_clone_host_test.c` grew from 34 to 44 checks — the
+flag accepted, its word carried, a non-canonical word refused *before* the
+child exists, the owner/mark arithmetic, both offset directions and the two
+refusals. `tests/linux_syscall_table_host_test.c` gained 273 (54 checks). The
+increment also reports one thing it walked into: increment 29 added the 15 row
+to the table but not to that test's `want[]`, so the length clause —
+`linux_syscall_table_len == sizeof(want) / sizeof(want[0])`, still the clause
+at that test's end — would have reddened on any run between the two. The
+mechanism is checkable and checked; the history is not. Today both sides are
+48 and the 15 row is in `want[]`, and this repository's E7 work lands as one
+squashed commit (`cf73abd`), so no revision of the test records the red. The
+"since then" is the increment's account; a pre-fix run of that host test is
+what would settle it. Clause **Z6** pins every half above and tooth
+**t160** drops the owner check, which would mark a live sibling's mutex dead.
+
+**The live arm** is the existing two-thread probe, now pthread-shaped at
+syscall level: clone carries `CLONE_CHILD_CLEARTID` with the shared tid word,
+the parent stores the child's tid there and parks on it, and the child
+registers a robust list owning one word and exits with `exit(60)`. The parent
+then reads back `0` and `FUTEX_OWNER_DIED|tid` and prints `E7TG-CTID-OK` /
+`E7TG-ROBUST-OK` — markers only the joiner can write after the words changed —
+and the check reads the kernel's own `[E7] clear-TID:` and
+`[E7] robust list: TID … walked 1 entries, released 1` lines beside them.
+The join accepts a wake (rax 0) or an already-cleared word (`-EAGAIN`) because
+a preemptible probe can lose the wake to the timer between releasing the child
+and parking; the state it verifies is the same either way.
+
+The pass is unrecorded: no serial under `evidence/` carries `E7TG-CTID-OK`,
+`E7TG-ROBUST-OK`, a `[E7] clear-TID:` line or a robust walk, and
+`tests/linux_thread_probe_check.sh` keeps its log only on failure (`:219`).
+A committed transcript of a green run — both markers beside the kernel's
+clear line and its one-entry walk — is what would evidence the arm; the
+tree holds none.
+
+### 10.24 What has landed — increment 30b (the clear on every death)
+
+30's glue ran from `linux_thread_exit()` alone, which is `exit(60)`'s path. A
+thread that died any other way — a fault, a kill, `exit_group` — never cleared
+its TID word, so a joiner parked on it would wait forever, and the robust list
+it still held stayed owned by a dead thread. Linux clears in `do_exit`, on
+every path.
+
+The hook moved to the three sites every Linux death actually passes through:
+
+- **`linux_descriptor_release()`** — the descriptor-level death: `exit(60)` and
+the deferred-kill sweep. The call is placed *before*
+`proc_clear_resume_state()`, which is what zeroes the very words being
+honoured; `linux_thread_exit()` keeps no call of its own.
+- **`process_exit()`** — the fault path's own call: the glue runs here before
+`proc_clear_resume_state()`, which would otherwise zero the words it honours,
+so a #PF death does not reach the group teardown with nothing left to take.
+The comment at the call records the measured bug: a #PF'd thread's joiner
+stayed parked because the teardown found nothing to clear.
+- **`linux_group_release_all()`** — the group-fatal teardown behind
+`exit_group`, a kill, and a sibling's fault: every member runs the glue while
+`g->cr3` is still alive, before `linux_group_destroy()`. The wakes there are
+no-ops by construction (a private futex is keyed by group and no member
+survives), so the state change is what the path owes.
+
+The sites overlap — a faulted thread runs `process_exit`'s own call and then
+the group teardown in the same function, and the last thread of a group runs
+the descriptor funnel and then the group funnel — so the promise is made
+idempotent structurally: `linux_thread_take_exit_words()` hands the two words
+out once and clears them,
+and the glue returns early when it is owed nothing. `tests/linux_clone_host_test.c`
+drives that directly (66 `CHECK` sites): both words taken once, the **second call
+takes nothing**, one-word-only still counts as work, a thread that registered
+neither owes nothing, a NULL descriptor is not a fault, and the call leaves
+the tid/cr3/pid alone so a dying thread stays resolvable.
+
+Clause **Z7** pins the shape by site rather than by hope: three glue calls
+in `process.c` — the descriptor funnel's, the fault path's own in
+`process_exit` (before the clear that would drop the words), and the group
+funnel's member loop — the first two above their `proc_clear_resume_state`
+calls, and none left in `linux_thread_exit`; tooth
+**t161** deletes the group-teardown call, which leaves the fault and
+`exit_group` paths silent again — precisely the defect this increment fixes.
+The `exit(60)` live arm from §10.23, `tests/linux_thread_probe_check.sh`,
+keeps its I5 half: the parent writes `E7TG-CTID-OK` / `E7TG-ROBUST-OK` only
+after reading back the cleared word and the `FUTEX_OWNER_DIED` mark, and the
+check also reads the kernel's own `[E7] clear-TID: TID <tid> word 0x…`
+line and its one-entry robust walk. `a110bec` did edit this file, but only
+to add the P1-A forward marker (+16 lines, no I5 assertion touched). A boot
+cannot say which call site the glue reached, though:
+`linux_thread_exit_glue()` prints the clear line itself
+(`kernel/process.c:1359`), so every caller writes the same line, and only
+Z7's source pins tell the funnels apart. The pass is unrecorded —
+`evidence/` holds no serial log from this arm, and the check keeps its log
+only when a check fails (`tests/linux_thread_probe_check.sh:219`). A
+committed transcript of a green run (both markers, the clear line, the
+robust walk) is what would evidence it; nothing in the tree does.
+
+### 10.25 What has landed — increment 30c (the joiner those paths wake)
+
+Calling the glue on the fault and `exit_group` paths was necessary but not
+sufficient. `linux_group_release_all()` ran `linux_futex_forget_group()`
+*before* its member pass, so on exactly those two paths the clear wrote 0 and
+its futex wake found nobody: the word went away but no joiner was released,
+and a `[E7] clear-TID … joiner woken` line would have claimed otherwise. The
+teardown now runs, in order:
+
+1. **every member's glue** — while the root is alive *and* the group's waiters
+   are still registered, the order Linux's `do_exit` gives (clear, wake, then
+   the rest of the group);
+2. `linux_futex_forget_group()` — after the wakes, before any descriptor is
+   released, so no descriptor is ZOMBIE with a live waiter and no tick between
+   here and the destroy can resume one whose stack is about to be freed;
+3. the release pass (reports, resume state, syscall stacks, ZOMBIE) and the
+   one destroy.
+
+Nothing is scheduled between 1 and 3 — the whole teardown runs inside the
+fault/kill/exit dispatch with IF=0 — so a woken member cannot execute before
+it is released. The clear line now reports what it did (`… cleared, joiner
+woken (n=%u)`): a boot can tell a real wake from a silent one, and the count
+is what the live arm asserts.
+
+**Two live arms** (`tests/linux_thread_death_check.sh`), both spawned by
+`e7_thread_death.rs` through the real create path:
+
+- `e7.tdeath.fault.0` (`fixtures/e7_thread_fault_probe.S`) — one cloned thread
+  registers a robust list owning one word, a second cloned thread parks on the
+  first one's CLEARTID word, and the first dies by reading a `PROT_NONE` page
+  (Ring-3 #PF, no handler). Required lines: the #PF, the clear of `0x…78` with
+  `n≥1`, the same word's `futex wake … woken=1`, `walked 1 entries, released
+  1`, one group teardown *after* the clear, and **no** `thread exit: TID n`
+  line — the thread never took exit(60).
+- `e7.tdeath.group.0` (`fixtures/e7_thread_groupexit_probe.S`) — the same two
+  words owed, but the leader calls `exit_group` (231) with both threads alive;
+  the same five lines are required for its `0x…58` word, with the exit_group
+  request line present.
+
+The two arms use different word offsets (`0x78` / `0x58`) so a boot log
+identifies which path produced a clear without guessing from ordering alone.
+
+Building the arms found three more real defects, all fixed here:
+
+- **The fault path dropped its own words before the glue.** `process_exit()`
+  calls `proc_clear_resume_state()` — which zeroes `linux_clear_tid` and
+  `linux_robust_list` — before the group teardown. A thread killed by a #PF
+  therefore had nothing left to clear: the boot showed the #PF, the group's
+  one teardown and no `clear-TID` line at all. The glue now runs in
+  `process_exit()` immediately above that call, while the pages are mapped;
+  the teardown that follows is the no-op the consumption rule buys.
+- **The arms had to be created from the event loop, not at boot.** A
+  synchronous create at boot answers `-EAGAIN` ("group cap or resources
+  exhausted"): `PROC_MAX` is 16 and the probe fleet already holds every slot,
+  while each arm needs three descriptors. They are now created from the
+  sidecar's loop, retrying every few passes until the same real create path
+  succeeds, and each fixture retries an `EAGAIN` clone the way glibc does.
+- **The fault's own delay was too short to arm the wake.** With the faulting
+  thread driving a 20 ms window, the joiner was cloned but never scheduled
+  inside it, so the clear woke nobody (`n=0`) and the arm failed for a
+  scheduling reason instead of testing its claim. The leader now waits for
+  both children's flags, settles for 200 ms and only then releases the fault,
+  so the wake always has a parked waiter to find.
+
+Those three observations are the increment's account: each came from an
+intermediate boot of uncommitted work, and `evidence/` holds no log from
+any of them; `tests/linux_thread_death_check.sh` copies its boot log only
+on failure (line 226), to `${E7TD_LOG:-/tmp/linux_thread_death_boot.log}`,
+so a green run leaves nothing behind. What the tree does show is the
+corrected shape each account names: the glue in `process_exit()` above the
+clear (`kernel/process.c:1595`, the clear at 1601), the create loop that
+retries every fourth pass with its `-EAGAIN` rationale in the comment
+(`user/sidecar/src/entry.rs:1090`), and the 200 ms settle in the fixture
+(`user/sidecar/fixtures/e7_thread_fault_probe.S:138`). A committed pre-fix
+boot log — the #PF, the group teardown, no `clear-TID` line — is what
+would settle the first, and a boot-time `-EAGAIN` line plus an `n=0` clear
+the others; nothing in the tree records any of the three.
+
+Clause **Z8** pins the ordering (glue loop < forget < release pass), the wake
+count in the line, both fixtures, the module, both spawn sites and the live
+check; tooth **t162** re-inserts a `forget_group` call *before* the glue loop,
+which leaves every word cleared and every joiner parked — the exact silent
+shape this ordering removes, and invisible to Z7.
+
+### 10.26 What has landed — increment 31 (P1-C: the fault's own delivery)
+
+A ring-3 fault was the last signal source with no delivery. `tkill` reaches the
+sidecar and comes back as an 80-byte request the kernel turns into a frame; a
+`#PF` has no syscall behind it and cannot be parked, so it killed the thread
+whatever its disposition said. Worse, `pd->linux_cr2` — the value every
+delivery's `si_addr` is computed from — was declared and read but never
+assigned, so even a delivered `SIGSEGV` would have named address 0.
+
+**What landed.**
+
+- **A kernel copy of the four fault signals' actions.** `struct LinuxFaultAct`
+  (`handler`, `flags`, `mask`, `restorer`) for `SIGILL`(4), `SIGBUS`(7),
+  `SIGFPE`(8) and `SIGSEGV`(11), recorded at `rt_sigaction`'s first trap from
+  the same 32 bytes the forward already carries, through the same validated
+  walker. It is per descriptor and cleared with the rest of the slot state, so
+  a reused slot cannot run its predecessor's handler.
+- **A pure planner.** `linux_fault_sig_plan()` answers `0` for every "no frame"
+  case (`SIG_DFL`, `SIG_IGN`, a blocked signal, no restorer — this path has no
+  pending queue), `1` with the built frame, the handler's entry context and the
+  mask to install, and `-EINVAL` for a builder refusal (a stack with no room).
+  `si_addr` comes from the existing `linux_sig_si_addr`, so `SIGSEGV`/`SIGBUS`
+  name CR2 and `SIGFPE`/`SIGILL` name the faulting instruction. The `#PF` error
+  code's P bit picks `si_code`: `SEGV_MAPERR` for an unmapped page,
+  `SEGV_ACCERR` for one protection refused.
+- **The capture site.** `handle_page_fault()` writes
+  `fcur->linux_cr2 = faulting_address` before any decision, so both the
+  delivered frame and the kill line carry the real address.
+- **A full-register trap frame.** `isr14_stub` now saves all 15 GPRs above the
+  user's `rbp`; the C struct that reads them and the push order that writes them
+  are one decision, pinned against each other by clause **AA**.
+- **The redirect.** A delivery copies the frame through `linux_user_copy_in`,
+  sets `linux_sig_mask`/`linux_sig_active`, and rewrites the saved GPRs plus the
+  iretq frame's `rip`/`rsp`. The stub's epilogue is unchanged — popping and
+  `iretq`'ing *is* the jump into the handler — and the attributed kill
+  (`process_exit(139)`, the `[FAULT] … killing process` line) is still the path
+  taken when there is no handler.
+
+The boot shows both answers in one run, which is what makes the arm a
+difference and not a coincidence:
+
+```
+[FAULT] Ring-3 #PF  error=0x4  addr=0x0000400000015000  rip=0x… — killing process.
+[E7] fault sig 11 (code 1) addr 0x400000015000 -> handler 4000000000dd, frame 400000004cc8, mask 400 (not a kill)
+E7FH-OK
+```
+
+The first line is `e7.tdeath.fault.0` (no handler, still dies). The second is
+`e7.fault.handler.0`, the same `PROT_NONE` read with `SIGSEGV` installed;
+`E7FH-OK` is written **by the handler** only when `si_signo == 11`, `si_code`
+is `MAPERR`/`ACCERR` and `si_addr` equals the page the program mapped — checked
+against `r13`, a register the frame restored, so a frame recording the
+handler's own context or an address invented from `rip` writes `E7FH-BAD`
+instead. `mask 400` is bit 10: `SIGSEGV` blocked inside its own handler.
+
+**What that block is.** The lines and the check that grades them are in the
+tree; the recording is not. `tests/linux_fault_sig_check.sh` boots the ISO,
+asserts the delivered-frame line, `E7FH-OK` and the handlerless attributed
+kill, and copies its boot log only on failure — `:112` when the two arms never
+reached their set-up markers, `:180` after a graded failure — to
+`/tmp/linux_fault_sig_boot.log`. `evidence/` holds no fault-signal log, and no
+committed file contains `E7FH-OK`, so the block above is the arm's expected
+output rather than a committed transcript. Settling it takes one committed
+boot copy carrying both of that run's answers: the delivered frame with
+`E7FH-OK`, and the same boot's handlerless `[FAULT] ... killing process` line.
+
+**Evidence.** `tests/linux_fault_sig_host_test.c` (45 checks, links the real
+`linux_abi.c`): the four-signal table, the recording, every "no frame" answer
+(with the frame buffer proven untouched), the handler entry (rip, rsp % 16 == 8,
+the frame fitting below the interrupted rsp, `sa_mask | the signal`), the
+`SA_SIGINFO` arguments and `si_addr == cr2`, the decode back through
+`linux_sig_frame_restore` equalling the *interrupted* registers, `SA_NODEFER`,
+`SIGILL` naming the instruction, a NULL-pointer fault reporting 0 rather than a
+substitute, and the no-room refusal. `tests/linux_fault_sig_check.sh` boots the
+ISO and reads the lines above. Clause **AA** pins the whole chain (word order,
+capture-before-decision, struct/push agreement, the plan before the kill line,
+the live arm's two answers); tooth **t163** stops the fault path asking the plan,
+which leaves CR2 captured, the kill working and a handler that never runs.
+
+**A defect this increment walked past, named rather than fixed.** The tree's
+signal-action word order is `{handler, flags, mask, restorer}`: the sidecar
+records the 32 bytes as `sa_handler, sa_flags, sa_mask, sa_restorer`
+(`user/sidecar/src/linux.rs`), `linux_fault_act_record` reads `act+16` into
+`mask` and `act+24` into `restorer` (`kernel/linux_abi.c`), and every probe
+builds its act by hand in that same order — the fault probe stores the
+restorer at `24(%rsp)` (`user/sidecar/fixtures/e7_fault_handler_probe.S`).
+x86-64's kernel `struct sigaction` is
+`{handler, flags, restorer, mask}`, so a real musl `sigaction` — which sets
+`sa_restorer` — writes bytes this tree reads with the two swapped: the
+restorer's address lands in the recorded mask and the caller's mask bitset
+becomes the frame's `pretcode`, so a handler delivered from such an act
+returns into an address that is not code, with the address taken for a signal
+set. The increment's own path is consistent because both of its readers share
+the order; the guest is the one that does not.
+
+**What backs that, and what is missing.** The order itself is checkable and
+checked — the three sites above. The *swap* is argued from the uapi's struct
+and is not measured. No test writes a uapi-ordered act:
+`tests/linux_fault_sig_host_test.c` builds the tree's order deliberately
+("The tree's wire order: handler, flags, mask, restorer"), so it pins what the
+tree does, not what the ABI says — and the comment over
+`linux_fault_act_record` in `kernel/linux_abi.h` still calls those same bytes
+"(kernel-ABI order: handler, flags, restorer, mask)". Two comments on one
+function state opposite orders, and nothing exercises the difference. Settling
+it needs, cheapest first:
+
+1. a host-test case handing `linux_fault_act_record` uapi-ordered bytes and
+   asserting the swap by name — mask gains the restorer address, restorer the
+   mask bitset — deterministic, no boot;
+2. a musl-linked guest that installs a `SIGSEGV` handler through libc's
+   `sigaction` with `SA_RESTORER` and then faults: the swap appears as a
+   `pretcode` that is a bitset rather than an entry, or as the no-restorer
+   refusal; the same guest reading `oldact` back shows the two words exchanged
+   on the return path. A committed transcript, since `/tmp` does not survive;
+3. only then the fix, which changes the sidecar, the probes and the SIGRET arm
+   together — its own increment, and the header comment is one of the places
+   to make true rather than the only place the ABI's order is written down.
+
+**Still open, by name.** A fault-delivered handler cannot return through
+`rt_sigreturn`: the sidecar never entered it, so its 15 arm answers `EINVAL`.
+A handler that `longjmp`s or exits is the shape this serves, which is exactly
+the acceptance program §1 of the P1 plan names. The kernel's `linux_sig_mask`
+tracks deliveries, not `rt_sigprocmask`, so a guest that blocks `SIGSEGV` after
+a delivery is not seen at the fault. The altstack, `fpstate`, and siginfo
+queueing remain the P1-C remainders they were.
+
+### 10.27 What has landed — increment 32 (P1-C: the fault handler's return)
+
+§10.26 named this as its remainder: a fault-delivered handler could not
+return, because `rt_sigreturn` (15) is answered by the sidecar, and the
+sidecar never entered that handler. Its `sig.handler_active` is false, so its
+15 arm answers `-EINVAL` — "no handler was entered" — which is **true for its
+own bookkeeping** and was the last word on a return the kernel owes.
+
+**Why the answer was not to teach the sidecar.** The delivery has no
+round trip to ride: a `#PF` is a trap, not a reply. The sidecar's mask was
+not moved by that delivery either (it moved nothing, so a return owes it
+nothing), which means the refusal is not lying about state — it is simply not
+the authority for a frame it never built. The kernel built the frame, holds
+it, and is the only half that can read it out of the task's pages. So the
+kernel takes exactly that one return, and
+`linux_sig_fault_return_ok()` names how narrow "that one" is — four
+questions, each fail-closed:
+
+1. **is a frame installed at all?** No frame means nothing to restore, and
+   `-EINVAL` is right — the sigret probe's `SIGRET-NOHAND-OK` arm depends on
+   it and still passes.
+2. **did that frame come from the trap?** A sidecar-delivered frame keeps
+the old gate: if the sidecar ever refuses its own delivery, that refusal is
+   the task's answer.
+3. **was the answer a refusal?** `status == 0` is a consent and belongs to
+   the gate above (which also runs its `-EPROTO` check); taking it here would
+   skip both.
+4. **is the errno the task would have heard exactly `-EINVAL`?** A different
+   refusal — a crashed sidecar, a refused class — stays the task's answer by
+   name.
+
+**The frame's address is recorded, not inferred.** The tkill path could
+always recover the frame's address from `park_ctx.user_rsp`, because its
+delivery installed the handler's entry context there. A trap never parks:
+give the return a stale park context and it restores a frame that is no
+longer behind it. `pd->linux_sig_frame_rsp` is therefore written at whichever
+delivery built the frame, and read by `linux_sig_return_apply`. On the tkill
+path the two are the same number (`linux_sig_park_install` put it there), so
+nothing changes there; on the fault path it is the only true answer.
+
+**What this buys, concretely.** A handler can FIX its fault the way real
+ones do — rebuild the faulted mapping, or, as the live arm does, rewrite the
+interrupted register in its own `ucontext` — and the kernel resumes at the
+instruction that faulted with that fix in place. That is the first time in
+this shim that a faulting instruction makes progress after a handler ran.
+The tree has one path that can return a trap frame —
+`linux_sig_fault_return_ok()` (`kernel/linux_abi.c:1654`), called from the
+15 arm at `kernel/chan.c:1089`, applying the frame at
+`kernel/process.c:3478` — and only the fault-return fixture writes
+`E7FR-OK` from the resumed program rather than its handler
+(`user/sidecar/fixtures/e7_fault_return_probe.S:236`). "First" is a
+claim about every earlier revision, though, and this repository's E7 work
+lands as one squashed commit (`cf73abd`), so no revision records the state
+before it. The block below is the arm's expected output, not a committed
+transcript: `evidence/` has no fault-return log, and the check keeps its
+boot log only on failure (`tests/linux_fault_return_check.sh:215`,
+`/tmp/linux_fault_return_boot.log`). A committed pre-fix boot (the 15
+answered `-EINVAL`, the faulting instruction not re-executed) plus a
+green `E7FR-OK` boot is what would settle it; nothing in the tree does.
+
+Evidence, one boot (`tests/linux_fault_return_check.sh`):
+
+```
+[E7] fault sig 11 (code 1) addr 0x… -> handler …, frame …, mask 400 (not a kill)
+[E7] rt_sigreturn: restored rip … rsp … rax … mask 0
+E7FR-OK
+```
+
+`E7FR-OK` is written by the **resumed** program, not the handler: after the
+return the retried `movl (%r13), %eax` must read `0xfeedface` and `r13` must
+equal the pointer the handler wrote at `80(%rdx)` (its `ucontext`'s
+`gregs[REG_R13]`). The handler counts its own entries and writes `E7FR-LOOP`
+on the second, so a return that restored nothing is a named line rather than
+a silent hang — the failure mode a fault loop otherwise has. `E7FR-BAD`
+covers the rest (a wrong context, a bad `si_addr`, or the restorer's 15
+coming back with an errno). The same boot still shows increment 31's
+`E7FH-OK` (a handler that exits, unchanged) and the handlerless attributed
+kill.
+
+**Evidence.** `tests/linux_fault_return_host_test.c` (29 checks, links the
+real `linux_abi.c`): the gate's whole truth table — trap frame + `-EINVAL`
+returns 1, a sidecar frame / no frame / a consent / `-ENOSYS` / `-EPROTO`
+all return 0 — and the frame's journey, including that `uc + 40 +
+REG_R13*8` **is** the frame offset of r13 (the number the live arm's
+`80(%rdx)` depends on), that a handler's write there comes back through the
+decoder with every other register untouched, and that the frame address is
+the entry rsp and not the interrupted one. Clause **AB** pins the wiring and
+the order that makes it reachable (the kernel gate runs *before* the
+sidecar's). Teeth: **t164** (a fault delivery that no longer marks itself as
+the trap's — increment 31 stays green, the return dies), **t165** (the
+return reads `park_ctx` again), **t166** (the live handler stops returning).
+
+**Still open, by name.** No restart window, no `fpstate`, no `sigaltstack`,
+and no async preemption remain the P1-C remainders they were. (The mask split
+this section named — the kernel holding the handler's set while the sidecar
+still held the pre-delivery one — is closed by §10.28.)
+
+
+## 10.28 E7 increment 33 — the mask inside a trap-delivered handler
+
+Increment 32 ended with a named disagreement. A handler entered by a ring-3
+`#PF` runs under the handler's set — the kernel's `linux_sig_mask` is the
+blocked set | `sa_mask` | the signal — while the sidecar, which entered
+nothing and was told nothing, still held the **pre-delivery** set. So an
+`rt_sigprocmask(14, NULL)` from inside such a handler reported the narrower
+mask, and a `SIG_BLOCK`/`SIG_UNBLOCK` there did its arithmetic on the wrong
+base. The `tkill` path never had the split: its 14 arm moved the sidecar's
+copy to that same number *before* it answered, which is the one decision
+clause P9 holds both ends to.
+
+**Why the kernel answers instead of forwarding.** There is no round trip to
+ride: a trap has no syscall behind it, so nothing can carry this delivery's
+mask to the sidecar. Rewriting the forwarded request would fix the reading
+half, but it would leave the sidecar's copy at the handler's last value after
+the return instead of at the pre-handler set the frame restores — a
+divergence moved, not removed. So for exactly the window in which a
+TRAP-delivered frame is active, the kernel is the mask's authority: it
+answers 14 itself, out of `pd->linux_sig_mask`, posts nothing, and writes the
+oldset back through the same validated copy every reply uses.
+
+**The arithmetic is the sidecar's own.** `linux_sig_mask_step()` — BLOCK is
+union, UNBLOCK is difference, SETMASK is replacement, `how` outside 0..2 is a
+refusal that moves nothing, and no KILL/STOP bit is filtered because the
+sidecar's arm filters none. The host test replays that arm's own worked
+example (`0b101`/`0b010`/`0b001`) rather than inventing a second set of
+numbers, so the two languages cannot drift in silence. A query (`set` NULL)
+never reaches it: Linux ignores `how` then and so does the arm it mirrors,
+and the identity that matters is that the answer is the handler's 0x400, not
+the sidecar's stale 0.
+
+**The gate is two questions.** `linux_sig_mask_fault_owned(sig_active,
+fault_active)` — a frame installed *and* delivered by the trap. Whose copy is
+stale is decided by who built the frame, not by "a handler is active":
+`linux_sig_reply_apply` clears `linux_sig_fault_active` precisely because the
+sidecar entered that frame and moved its own mask, so the `tkill` path keeps
+the forward it always had — its mask was never the kernel's to answer.
+
+**What the window does not do, by name.** The sidecar's pending *reveal* — the
+unblock that delivers a blocked `tkill` — is itself a delivery and needs the
+sidecar, so an unmask here answered the mask and left the reveal for after
+the return (closed by §10.29, which forwards a tagged probe for exactly that
+half). A nested delivery inside such a handler still nests two frames:
+unchanged by this increment. At the return the two agree again for free — the
+kernel restores `uc_sigmask`, the pre-handler set, and the sidecar never left
+that value.
+
+**The prerequisite §10.29 needed, recorded here because §10.28 is where it
+bit.** `pd->linux_sig_mask` moved only at DELIVERIES, so a guest that blocked
+or unblocked a signal between two signals was invisible to the fault path:
+the frame it built carried the wrong mask, and a trap handler could not free a
+bit the kernel never knew was blocked. Every forwarded 14 now stages the
+mask it moved to and the reply hook commits it on a consent only — the
+sidecar still answers every unblock it answered before, and the kernel's
+copy finally follows the thread's own blocks.
+
+**Evidence.** `tests/linux_sig_mask_host_test.c` (22 checks in that run,
+links the real `linux_abi.c`): the gate's four corners — trap frame
+answers, a
+sidecar-entered frame and a bare task do not — and the arithmetic, including
+the two bases disagreeing (`BLOCK` of 0x2 is 0x402 from the handler's set and
+0x2 from the stale one), a foreign `how` leaving the output untouched, and
+`SETMASK ~0` keeping the KILL bit the way the sidecar does. Clause **AC**
+pins the wiring and its order: the branch sits after every first-trap refusal
+and before the forward's describe (nothing is posted), the oldset is written
+**before** the new mask is committed (a bad pointer refuses with nothing
+moved), and the gate reads both flags while `reply_apply` still clears the
+fault one. The live arm's handler now asks for its own mask
+(`rt_sigprocmask(SIG_SETMASK, NULL, &old, 8)`) before it fixes the fault and
+requires `old == 0x400` — its frame's whole set — writing `E7FR-MASK` if it
+is handed the narrower one, and the boot's own account of the same answer is
+`[E7] rt_sigprocmask in a fault handler: oldset 400 -> 400`. Teeth: **t167**
+(the answer is never committed, so later BLOCK/UNBLOCK compute on a stale
+base), **t168** (the gate stops asking whether the frame came from the trap,
+so the sidecar's own delivery is answered by the kernel).
+
+**What that boot line is.** It is the line the check grades, not a committed
+recording: `tests/linux_fault_return_check.sh:169` asserts
+`[E7] rt_sigprocmask in a fault handler: oldset 400 -> 400`, and the script
+copies its log only on failure — `:132` mid-run, `:215` after a graded
+failure — to `/tmp/linux_fault_return_boot.log`. No committed file contains
+that line, so it and the block §10.27 prints come from the same unrecorded
+boot; one committed copy carrying both `E7FR-OK` and this line is what would
+settle them.
+
+---
+
+## 10.29 E7 increment 34 — the reveal an unmask owes
+
+Increment 33 answered a trap handler's `rt_sigprocmask` out of the kernel's
+mask, which closed the *reading* half. An unmask has a second half that is
+not arithmetic: a signal that was BLOCKED and is now UNBLOCKED must be
+**revealed** — discarded if its disposition is IGN, terminated if its default
+action terminates, refused if this v1 cannot perform it — and what that means
+depends on the PENDING set and the dispositions, both of which live in the
+sidecar. Answering locally therefore left the bit pending until after the
+handler returned, where a tkill-delivered handler's unmask has always
+revealed it *inside the call*.
+
+**The stage this needed first.** `pd->linux_sig_mask` used to move only at
+deliveries, so a block made between two signals never reached the fault path:
+the frame carried the wrong mask, and a handler could not free a bit the
+kernel did not know existed. Every forwarded 14 now stages the mask it moved
+to (`linux_sig_mask_stage_*`) and the reply hook commits it **only on a
+consent** — a refusal moves nothing, exactly as the sidecar's own arm leaves
+it. With that, a signal blocked before a fault is in the frame's mask and can
+be freed from inside the handler at all.
+
+**The second thing the arm found: a pending `tkill` was `-EPROTO`.** The
+stage's 80-byte delivery request belongs to a handler disposition alone, but
+the kernel arms that stage for EVERY forwarded `tkill` — the disposition is
+the sidecar's to read, so the kernel cannot know which answer it will get —
+and the shape-1 rule refuses a *payloadless* success on a staged number.
+Every pending, ignored and `SIG 0` tkill therefore came back `-EPROTO` to a
+task that asked for no protocol, and the live arm's own `tkill` step is where
+it surfaced: the bit was pending (the sidecar said so) and the call still
+reported failure, so the fixture went to its `E7RV-FAIL` line instead of the
+fault. `linux_reply_zero_ok()` now names tkill beside read and getdents64 —
+a payloadless success is the 0 Linux answers — while a delivery answer that
+arrives WITHOUT its frame is still refused: that reply is 80 bytes and
+shape 2, where `linux_reply_shape_ok` holds `n` to the exact bound, so
+Increment 28's P9 clause keeps its teeth (t149's narrowed bound is still
+caught).
+
+**The probe.** `linux_sig_mask_reveals(old, new)` names when a call frees a
+bit — `old & ~new`, not `new & ~old`, or every BLOCK would read as a reveal.
+`linux_sig_mask_fault_plan()` is the one decision the dispatch makes for a
+14: the new mask plus whether it owes a reveal. When it does, the forward
+stops being the child's call and becomes a tagged **control request**:
+`SIG_SETMASK` (a shape the arm already parses), no set and no oldset
+pointers, no payload, the mask the kernel computed in `args[4]` and
+`LINUX_SIG_REVEAL_TAG` in `args[5]`. The sidecar's `reveal_verdict()` — the
+same ladder the ordinary arm calls, lifted out so the two cannot drift —
+runs over its own `pending` and dispositions, and its tagged arm deliberately
+leaves `sig.mask` alone: the kernel owns that for the window and restores the
+frame's at the return, so moving it here would recreate the divergence §10.28
+closed. The answer is a verdict, not a value: status 0 commits the staged
+mask (writing the oldset through the validated copy first), and anything else
+is the refusal the task hears with nothing moved.
+
+**Whose call is whose.** The whole window is gated on the TRAP flag, so a
+tkill-delivered handler's unmask is untouched — it still goes to the sidecar,
+whose copy it moved at the delivery, and whose answer the child has always
+heard. The control request exists only where the kernel answers the mask and
+the sidecar answers the reveal, and the two must not be swapped.
+
+**What stays open.** The nested-delivery limit from §10.28 is unchanged (a
+delivery inside a trap handler still nests two frames), and `pending` is
+still a bitmask with `tkill` as its only producer.
+
+**Evidence.** `tests/linux_sig_mask_host_test.c` (39 checks then — 22 from
+§10.28, 17 here): the reveal predicate both ways, the live arm's own numbers
+(SIGTERM blocked before the fault, freed from a 0x4400 handler mask), BLOCK
+and identity owing no probe, a `SETMASK` that drops blocked bits owing one,
+a foreign `how` writing neither output, and the tag being one number for both
+ends. Clause **AD** pins the crossing and its order (the stage is armed
+before the describe, the commit sits after the payload copy, the sidecar's
+file has exactly ONE `sig.mask = new_mask;`, which is the ordinary arm's).
+`tests/linux_personality_host_test.c` (249 checks in that run; 242
+`CHECK` sites today) carries the prerequisite
+the arm needed: tkill's three payloadless successes are 0-byte successes
+alongside read and getdents64, while a staged struct number still refuses
+one.
+The live arm `e7.fault.reveal.0` blocks SIGTERM, pends it with `tkill`, faults
+into its handler, and unblocks it there: the sidecar's ladder must kill the
+task inside that call, so the boot shows
+`[E7] fault handler unmask: forwarding the reveal, mask 400` and then
+`sig=15 default-action -> kill` after `E7RV-ARM`, with the handler's own
+`E7RV-AFTER` the named failure (`tests/linux_fault_reveal_check.sh`). Teeth:
+**t169** (the probe is never tagged), **t170** (the sidecar stops recognising
+it), **t171** (the kernel commits without the sidecar's consent).
+
+**What that boot shows.** Those two lines are what the check grades, not a
+committed recording: `tests/linux_fault_reveal_check.sh:169` asserts the
+`forwarding the reveal, mask` line, `:146` waits for it beside
+`sig=15 default-action -> kill`, and the script copies its log only on failure
+— `:131` mid-run, `:208` after a graded failure — to
+`/tmp/linux_fault_reveal_boot.log`. No committed file carries `E7RV-ARM`,
+`E7RV-OK` or the reveal line, so the account above is the arm's expected
+output. Settling it takes one committed boot copy with the reveal line between
+`E7RV-ARM` and the kill, and no `E7RV-AFTER`.
+
+### 10.30 Increment 35 — the frame a handler leaves instead of returning from
+
+**The hole.** §10.27–§10.29 close the mask window at `rt_sigreturn`:
+`linux_sig_return_apply` restores `uc_sigmask`, clears `linux_sig_active`,
+`linux_sig_fault_active` and `linux_sig_frame_rsp`. A handler that leaves by
+`longjmp` never sends that 15. `siglongjmp` does restore the mask first —
+through a 14, which the window answers — and then pops `rsp` back to the
+`sigsetjmp` caller; nothing tells the kernel. Both flags therefore stay set
+for the rest of the task's life, and every later 14 is still answered out of
+`linux_sig_mask` by a kernel the sidecar has stopped informing: the split
+§10.28 closed, now permanent and impossible to close from the sidecar's side.
+
+**The predicate.** The delivery's geometry is the whole test. A handler is
+entered with `rsp` equal to the frame's address (the builder writes
+`[rsp, rsp + 440)` and the stub's epilogue `iretq`s there), and a handler's
+stack only grows **down**, so a handler still inside its frame makes every
+syscall with `rsp <= frame_rsp`. `siglongjmp` restores `rsp` to the
+`sigsetjmp` caller — the interrupted context's side of the frame, strictly
+above it. `linux_sig_frame_abandoned(frame_rsp, user_rsp)` is that one
+comparison, pure: `1` when a frame address is recorded and `rsp` is above it,
+`0` otherwise, including no frame at all (an ordinary task). A tkill-delivered
+frame **does** record its address — `linux_sig_reply_apply` stores
+`linux_sig_frame_rsp` for that path too — so the predicate is not what excludes
+it; the gate is, because `fault_active` is 0 for a frame the sidecar entered.
+A `longjmp` copies
+nothing back into the frame, so the frame's **bytes** cannot answer this — the
+address comparison is the only structural fact a syscall can see. The current
+`rsp` is read the way every other late read is: `proc_read_user_rsp()` reads
+`[gs:0]`, the word `syscall_entry_stub` stored before any call signalled.
+
+**What closes, and to what mask.** The dispatch asks the predicate at the head
+of its 14 branch, before the window's ownership is read — otherwise the very
+call meant to survive the dead window would be answered from the stale copy.
+On a hit it restores the mask to the number **both ends agree on**: the
+frame's own `uc_sigmask`, which the builder filled from `spec->blocked`, the
+thread's PRE-delivery set. The sidecar's copy still holds exactly that number
+(it never moved during the window, and every 14 outside the window stages what
+it moved to), so the two copies are identical again without a round trip. It
+then clears `linux_sig_active`, `linux_sig_fault_active` and
+`linux_sig_frame_rsp`, so the task's next 14 is the sidecar's call again and a
+later 15 answers `-EINVAL` instead of restoring a frame that is behind the
+task. The read is the validated walker: a frame the task unmapped leaves the
+copy where it was, and the next consented 14's reply commit realigns it — the
+window is dropped on that path too, which is the part that matters.
+
+**What is dropped, by name.** A handler that changed its mask and *then*
+abandoned its frame loses that change: the frame's recorded set is the only
+number both ends can reach without telling the sidecar, and the alternative —
+keeping the kernel's copy — is precisely the silent divergence this
+increment exists to prevent. The sanctioned exit is exact rather than lossy:
+`siglongjmp`'s own `__sigprocmask` put the kernel on that same set through
+this very number before the jump.
+
+**The predicate's one false positive.** A handler that runs on a stack
+*above* its frame — `makecontext`/`swapcontext` switching to a context whose
+stack sits higher in the address space, or a handler that copies its ucontext
+to such a stack and jumps there — makes a 14 with `rsp > frame_rsp` while the
+frame is still live. The predicate reads that as an abandonment and closes the
+window early: the mask is realigned to `uc_sigmask`, the frame is dropped, the
+handler's later 15 answers `-EINVAL`, and any mask edit it made after the
+switch is lost. Named rather than solved: the geometry cannot tell "the frame
+is behind me" from "I am above it", and no syscall-visible state distinguishes
+the two. The ordinary shapes — the ladder below the frame, `siglongjmp` above
+it — are the ones this increment is for.
+
+**The tkill path.** Untouched, and doubly so: the whole branch is gated on
+`linux_sig_fault_active`, which `linux_sig_reply_apply` clears for a frame the
+sidecar entered — that frame's address *is* recorded (both delivery paths
+write `linux_sig_frame_rsp`), so the flag, not a missing address, is what keeps
+that path's 14s on the forward the sidecar answers. And the mask, too: the
+sidecar moved its copy to the handler's set before it entered, so there is no
+divergence there to close.
+
+**Live arm.** `e7.fault.abandon.0`
+(`user/sidecar/fixtures/e7_fault_abandon_probe.S`, spawned by the sidecar like
+the other fault arms) blocks SIGTERM before the fault — a forwarded 14, so
+both copies hold `0x4000` and the frame **records** it — then reads a
+PROT_NONE page. The handler blocks SIGUSR1 inside the window (the kernel's
+copy moves to `0x4600`, the sidecar is told nothing), writes `E7AB-LEAP` and
+leaves the way `siglongjmp` does: pop `rsp` to the saved setjmp caller, above
+the frame. The first 14 after the jump is the call under test. It must log
+`[E7] fault handler abandoned the frame at … : mask window closed at 4000`,
+return the **frame's** recorded `0x4000` (not the dead handler's `0x4600`,
+which is what an open window would answer — `E7AB-MASK`), and leave the task
+on the sidecar's forward, so the rt_sigreturn(15) that follows answers
+`-EINVAL` instead of restoring the frame — `E7AB-RET` names a restore and
+`E7AB-LOOP` a faulting load that ran again. `E7AB-OK` is written only when
+the mask and the refusal both hold, and the boot check requires the
+abandoned line to sit between `E7AB-LEAP` and `E7AB-OK`
+(`tests/linux_fault_abandon_check.sh`).
+
+**What that arm's account is.** It is a requirement the check grades, not a
+recording, and this section does not claim otherwise:
+`tests/linux_fault_abandon_check.sh` asserts `E7AB-LEAP`, the abandoned-frame
+prefix, `: mask window closed at 4000` (`:190`, `:194`) and the
+LEAP < abandoned < OK order (`:198`), and copies its boot log only on failure
+— `:141` when `E7AB-ARM` never appears, `:225` after a graded failure — to
+`/tmp/linux_fault_abandon_boot.log`. No committed file carries `E7AB-OK`,
+`E7AB-LEAP` or the abandoned-frame line, so the arm's live half has no
+transcript in `evidence/`. Settling it takes one committed boot copy with that
+order and the `0x4000` mask, beside the `E7FR-OK` and `E7FH-OK` lines the same
+check requires of the arms it shares a boot with.
+
+**Evidence.** `tests/linux_sig_mask_host_test.c` (44 checks now — five here):
+`rsp` exactly at the frame is the entry point, `rsp` below it is a live
+handler (the case every ordinary 14 of a handler takes, which must NOT close
+the window), one word above is an abandonment, no recorded frame is nothing
+to abandon, and the live shape (`siglongjmp` 0x40 above). Clause **AE** pins
+the predicate, the `[gs:0]` accessor, the check's place **before** the
+ownership read, the `uc_sigmask` restore, the three clears, and the live
+arm's wiring (fixture, spawn function, entry point and the boot check's own
+`0x4000` assertion). Teeth: **t172** (the gate stops asking whether the frame
+was the trap's), **t173** (the frame is dropped but the dead handler's mask is
+kept), **t174** (the arm's handler stops popping `rsp` above its frame) and
+**t175** (the sidecar stops spawning the arm, so the closure is never reached
+on a boot).
+
+---
+
+### 10.31 What has landed — increment 36 (P1-B: the settid words, `clone3`, `list_op_pending`)
+
+This is the P1 remediation plan's P1-B remainders, landed as one increment
+because all three are halves of machinery that already existed: the clone
+validator, the exit glue, and the robust walk.
+
+- **`CLONE_PARENT_SETTID` / `CLONE_CHILD_SETTID`** (`kernel/linux_thread.h`,
+  `kernel/linux_thread.c`, `kernel/process.c`): both join the allowlist and
+  each is validated as a canonical **non-zero** user word — zero with the flag
+  set is refused, because a set-flag names a write and the flag's absence is
+  Linux's "no write". `linux_clone_thread()` performs both writes through
+  `linux_user_copy_in` (never a ring-0 store) after the child joins the group
+  and **before** it becomes schedulable, so "the parent's word before clone
+  returns" and "the child's word before it runs" are one order here rather
+  than two races; a failed copy is named on the console and clone still
+  succeeds, which is Linux's own `put_user` posture. `CHILD_SETTID` and
+  `CHILD_CLEARTID` name the same word — written at the clone, cleared at the
+  exit, which is `pthread_join`'s exact contract.
+- **`clone3` (435)** (`kernel/linux_thread.h`, `kernel/linux_thread.c`,
+  `kernel/linux_abi.c`, `kernel/syscall_dispatch.c`): a real `LSC_THREAD` row.
+  The struct is copied in through the validated read with the caller's `size`
+  as the bound (below `CLONE_ARGS_SIZE_VER0` there is no flags word to trust;
+  above this kernel's 88 bytes there are fields it cannot read — both refused
+  by name, and the tail past `size` is zeroed so a short call cannot smuggle a
+  value into a field the planner reads). `pidfd`, `exit_signal`,
+  `set_tid`/`set_tid_size` and `cgroup` are refused by name, `stack` +
+  `stack_size` folds into the one child-stack top, and the accepted shape
+  reaches `linux_clone_plan()` and `linux_clone_commit()` — the same planner,
+  the same commit and the same TG-2a identity stamp as clone (56), so the two
+  spellings cannot drift.
+- **`list_op_pending`** (`kernel/process.c`): the robust walk now marks the
+  entry `robust_list_head.list_op_pending` names **first**, before the list,
+  with the same validated address arithmetic and the same "only a word this
+  thread owns" rule. That is the mutex a thread was inside `lock` on when it
+  died — the CAS has taken the word but the entry is not on the list yet — and
+  without it a waiter blocked on it waits forever. Zero and a pointer back at
+  the head are Linux's "nothing pending"; the line now reports
+  `pending %u released %u` beside the list counts.
+- **Evidence**: `tests/linux_clone_host_test.c` grew to 66 checks (the settid
+  validation both ways, one word for set-and-clear, clone3's size bounds,
+  each refused field, `stack`+`stack_size`, and "clone3 does not widen the
+  allowlist"); `tests/linux_syscall_table_host_test.c` pins row 435 and the
+  new length; `tests/linux_personality_check.sh` clause **Z7** and
+  `tests/thread_group_check.sh` **C2b** pin the shapes at source; the host
+  suite and `tools/syntax_check_all.sh` (133/133) are reported as passing,
+  but neither run is recorded here. The 133 is the script's own arithmetic,
+  not a stored result: it extracts `X86_C_SRC` from `make -pn` (`:46`),
+  counts the list as it checks it (`:55`) and prints
+  `$((count - fail))/$count` (`:77`), so the figure tracks whatever the
+  Makefile lists when it runs — 133 entries in the current one.
+  `tests/run_all.sh` likewise globs `tests/*_host_test.c` (142 files now) and
+  ends with `$pass passed, $fail failed, $skip skipped`. Neither script's
+  output is under `evidence/`; a committed transcript of both runs is what
+  would settle the sentence.
+
+**Named limits, unchanged by this increment**: the six shared flags are still
+required together (per-bit acceptance is P1-B item 2, still open), `clone3`'s
+`set_tid` list is refused rather than honoured (no PID namespaces), and the
+settid writes are validated for canonicality, not for writability — a
+canonical-but-unmapped word is reported and skipped exactly as Linux's
+`put_user` skips it.
+
+### 10.32 What has landed — P1-A: one forward pair per thread, and the lease's retirement
+
+**The hazard.** Every thread of a group resolves to the leader's capability
+table (`cap_table_index`, §10.29), so the environment had exactly one channel
+pair, and two forwards in flight on it raced for one reply — the echo check
+would have turned the loser into `-EPROTO`. Increment I4 answered that with a
+*lease*: one owner at a time, a per-slot waiter mask, and a restart of the
+loser at its own `syscall` instruction. Correct, and the wrong shape: a thread
+parked on a slow forward (a console read, a bounded poll) held the group for
+as long as it was parked, so a *blocked* sibling stopped every other thread's
+I/O. That is the "blocked sibling stalls the group" row in the remediation
+plan, and it cannot be scheduled around — it has to be deleted.
+
+**The pair.** `clone` now mints a pair between the group pair's far end — the
+pid the create stamped on the group (`fwd_peer`) when it minted that pair, so
+a respawned sidecar still resolves and the value cannot drift from the pair it
+describes — and the NEW tid:
+`cap_linux_thread_pair()` (`kernel/cap.c`), two ends into the sidecar's table
+and two into the group's shared one. The thread's two slots are stored on its
+descriptor (`linux_ch_w`/`linux_ch_r`, `kernel/process.h`) and flagged by
+`linux_pair_owned` — a flag, not a sentinel, because every descriptor is
+zeroed at create and slot 0 is a valid handle, so a sentinel would make a
+leader look like it owns slot 0's channel. `cap_linux_find_channels()` returns
+those slots for a cloned thread; for the leader it now finds the pair by
+*endpoint* (`cap_linux_group_pair()`), because after the first clone the
+count-based shape rule would see N+1 pairs — that rule stays what it was, a
+create-time check.
+
+**The registration.** The sidecar can only poll channels it has heard of, and
+the new pair is not one of them. So `clone` posts one request on the GROUP
+pair — the channel the sidecar is already polling — tagged
+`LINUX_THREAD_PAIR_TAG` ("LTP1", deliberately not a syscall number) and
+carrying the sidecar's two ends. It is answered with nothing: a reply would
+carry that tag into a parked forward's expected-num match and could never
+match it.
+
+**The sidecar's forward table.** `LinuxTask` now owns
+`fwd: [Forward; 12]`, entry 0 being the environment's own pair and the rest
+filled by registrations. Every request is answered on the pair it arrived on,
+and — the part that matters — the parked exchange (`pending`, its tag, count,
+array and deadline) moved from the TASK to the PAIR. With one `pending` per
+task, a leader parked in a console read would still have starved a sibling's
+forward inside `service()`, which would have left the whole change cosmetic.
+`service()` iterates the task's forwards; `append_wait()` and `next_wait_ns()`
+do the same; a pair's close drops only that pair, while the environment's own
+pair still drops the row, its VFS task and its fd/brk ledger with it.
+
+**The checkpoint.** `EnvPayloadTask` carries `fwd_pair` in the byte that used
+to be padding (so the v5 size — and the stride a restore walks — is
+unchanged), and capture reads the fact off the descriptor being captured. The
+restore mints a fresh pair per restored sibling in
+`linux_restore_group_siblings()`, refusing the whole restore if one cannot be
+minted: handles are boot-local, so what a payload can honestly carry is the
+fact, never an index. Without this a restored group would come back as one
+working thread and N mute ones.
+
+**The lease, deleted.** `fwd_busy`/`fwd_owner_tid`/`fwd_wait_mask`, the six
+`linux_group_fwd_*` transitions, `linux_forward_lease_wait/release`, the
+`SYS_LINUX_LEASE_RESUME` restart and the dispatcher's acquire are gone, not
+disabled. `tests/thread_group_check.sh` clause F1 now pins their ABSENCE — a
+fence that is merely never taken is not retired — and F2..F9 pin each half of
+the replacement, including the probe marker below.
+
+**The boot proof.** `fixtures/e7_thread_probe.S`'s child performs a forwarded
+`write(1)` after the parent has stored the tid word and set `go` — the last
+step before it parks in `FUTEX_WAIT` on that word — and prints
+`E7TG-CHILD-FWD-OK`. The parent's join cannot return until the child exits,
+and the child exits only after that line, so the line is unreachable unless a
+cloned thread completed a forward on its own pair while the leader was
+blocked in the kernel.
+
+**Named limits.** A thread's pair lives in the group's table until the group
+is destroyed (an exited thread's slots are not reclaimed individually), the
+sidecar's table holds 12 pairs per task, and a registration that finds no free
+slot is logged and dropped — the kernel side still works, but that thread's
+first forward would park with nothing polling it.
+
+**The degradation, measured and closed.** The first live build degraded one
+environment: the E7 gate tenant's clones all finished `CAP_ETABLEFULL` (peer
+pid 104) and forwarded on the group pair again. Two causes, each fixed at its
+source rather than covered by a larger table.
+
+*The peer was re-derived.* `cap_linux_peer()` used to scan the leader's
+`CHAN_R` slots for a channel with the leader as an end — a scan that cannot
+say which channel is the group pair once the manifest's console pair is wired
+into the same table. The create now stamps the pid it minted the group pair
+towards (`linux_group_stamp_forward_peer`, `kernel/linux_thread.c`, called
+from `cap.c` step 8) and `cap_linux_peer()` reads that stamp
+(`linux_group_forward_peer`) — never an endpoint. Guard clauses F4b/F4c pin
+both halves.
+
+*The near end had no table yet.* `clone` minted before publishing the new
+descriptor, and `cap_table_index()` redirects a member to the group's table
+only through `proc_group_cap_owner()`, which skips inactive descriptors. An
+unpublished tid therefore bound a **private** cap table (16 exist for the
+whole system, `CAP_TABLE_MAX`) instead of a slot in the group's shared one,
+and after a handful of clones there was no table left to bind: every mint
+returned `CAP_ETABLEFULL`. `clone` now publishes the slot right after the
+group join — `active`, `PROC_SUSPENDED` — before minting, exactly as the
+restore's siblings already were: findable by pid and by the group, schedulable
+by nothing.
+
+**The boot, re-measured.** Default image, `-accel kvm`: 14 `clone: TID … joins
+group …` lines over 10 groups, **14** `pair registered` lines, **zero**
+`DEGRADED` lines, **zero** `CAP_ETABLEFULL`, and the cloned thread's own
+forwarded write still prints (`write ok len=18 |E7TG-CHILD-FWD-OK.|`) while
+its leader is parked in the join futex.
+
+**The gate tenant, re-measured.** That default boot has no gate tenant in it,
+and the environment that degraded was the E7 gate tenant, so the gate tenant
+was booted too — the TG-2d group gate build
+(`E3_INIT_FEATURES=e3_envs,e7_gate E7_GROUP_CKPT=1`), whose gate tenant is the
+two-thread fixture, `-accel kvm`, created through the harness's
+`POST /api/partition/{id}/env`. Its sidecar is **PID 104 — the
+`peer 104` the failure named** — and its clone now lands in the group's table
+with its own pair: `clone: TID 106 joins group 105 (leader 105)`, then
+`num=4C545031 child=e7.gate.user.0 tid=106 pair registered` — **zero**
+`DEGRADED`, **zero** `CAP_ETABLEFULL`, **zero** "pair minted but the sidecar
+was not told". The cloned thread's own forwarded write is answered
+(`G2-WORKER-READY`), the signature it inherits reads back
+(`G2-SHARED-WRITE=0x5a17c0de`), and the kernel parks both members:
+`[E7-GATE] group barrier: group=105 threads=2 uaddr=0x41319c all futex
+waiters`. The plain gate image (no `E7_GROUP_CKPT`) cannot measure this at
+all: its gate tenant is the single-threaded backup binary
+(`e7.gate.user.0`), the whole boot has **zero** `clone:` lines, and a zero
+`DEGRADED` count there would be vacuous rather than a passing measurement.
+
+**The two gate arms, run end to end.** The group arm (`--group` on the
+`E7_GROUP_CKPT=1` image, `-accel kvm`) passes all 20 clauses: the kernel sees
+`group barrier: group=105 threads=2`, both members are captured `kind=2
+form=4` (threads 0 and 1), the replay builds `created 1 held sibling(s) on one
+root` under the leader's group and adopts both contexts on distinct stacks
+(`rsp=0x400000021e10` and `0x413140`), `released 2 held threads together`
+precedes the worker's re-armed timeout, the pre-barrier write survives
+(`G2-SHARED=1`, `G2-WORKER-WAKE w=1`), the resumed copy finishes with its
+expected FNV-1a (`G2-COPY=65536`, `G2-SUM=0xa97a7a6074da2325`) and the group
+tears down exactly once, and the wait for that teardown follows the
+`[E7] group exit:` line itself rather than a fixed delay after `G2-DONE` (see
+the limits below). Boot 1 carries one clone and one `pair registered`; boot 2
+carries **zero** clones and the restore's fresh `pair registered`, and G2.2b
+now reads that registration instead of trusting the log: one
+`num=4C545031 … tid=106 pair registered` line per held sibling, matched on the
+tid the `HELD sibling … thread=1 tid=106` line itself names — the pair is keyed
+on tid, and the kernel does not promise that a sibling's tid equals its
+descriptor PID, so the clause reads the tid rather than inferring it from the
+PID — with the count equal to the number of `HELD sibling` lines
+— a restore that fell back to the group pair leaves the transcript otherwise
+identical, so without the clause the only trace was the missing line.
+
+The drill arm (`--live`, `E7_SLOW_BOOT=1`) passes all 19 clauses too: B1 (pour
+`payloads=1`, `payload_skips=0`), B2 (adopted `form=3 stop=spent` at
+`fs_base=0x807c208`), B3 (first resumed read at `off=0x30000`), B4
+(`[backup] Done:` with no second `Copying`), B5 (no `[FAULT]`), B6
+(`frame(s) freed`), B7 (deepest 3488 bytes at exit, 2648 at the stop), D1
+(`outlived the fixed bound` with `running=1/2`) and D2 (no `wait ended`). The
+pour landed on the first attempt, so the retry arm was not exercised. The
+resumed workload's wait now has the stop's shape: `E7G_WORKLOAD_S` (default
+900 s) is a no-progress stall restarted by the copy's next `read off=` line,
+`E7G_WORKLOAD_CEIL_S` (default 1800 s) is the absolute ceiling, and a bound
+that ends the wait names itself in the log — so a slower host extends the wait
+instead of having B4/B6/B7 reddened for the bound. Measured 2026-12-04, before
+that change: on a host at load average ~21 the resumed copy was still at
+`read off=0x6EC00` when the fixed window expired, and at `E7G_WORKLOAD_S=2400`
+the same image finished (`read off=0x80000`, then `[backup] Done:` and
+`frame(s) freed`) and all seven B clauses passed. Rerun on the current commit
+— after the HELD line gained the `tid=` field the group clause matches and with
+this wait progress-bounded — the drill arm passed all 19 clauses at the default
+window (exit 0). That rerun finished the copy inside the 900 s stall, though, so
+it showed the shape of the wait rather than the extension firing. Rerun again
+with the stall deliberately small — `E7G_WORKLOAD_S=60` under an 1800 s ceiling
+— on a host at load average ~11: the resumed copy ran ~330 s across 321
+`read off=` lines from `0x30000` to `0x80000`, so the loop had to restart more
+than five times; no bound note appeared (neither the stall nor the ceiling ended
+the wait, and the copy concluded on its own with `[backup] Done:`), and the arm
+passed all 19 clauses (exit 0). The extension is therefore measured, not only
+asserted: at a 60 s stall a wait that did not extend would have cut the copy
+mid-stream and reddened B4/B6/B7.
+
+The other direction was measured too, and reaching it changed the wait. At
+`E7G_WORKLOAD_S=1` under deliberate host contention — twelve busy loops on six
+cores, load average ~15 — the harness printed its bound line, powered off with
+the copy at `read off=0x39400` after 38 reads, and reddened exactly those three
+clauses: B4 `the workload did not resume cleanly (Copying=0, Done=0)`, B6 `no
+address-space teardown after the tenant's exit`, B7 `the resumed tenant's
+teardown has no exit scan` — 16 ok / 3 FAIL, exit 1, while the replay itself
+stayed sound (B1 `payloads=1, payload_skips=0`, B2 `form=3 stop=spent`, B3
+`first read off=0x30000`, B5 `no [FAULT]`). But the same 1 s stall on an idle
+host passed 19/19 with no note at all, and two defects made the bound reachable
+only by starving the copy. The wait dated its samples with `date +%s`, so a
+window below a second could not be expressed (at 1 s it needed a whole second
+with no new byte); and its progress signal was any growth in the serial log,
+while the kernel keeps printing between the copy's reads — measured 2026-12-04
+on boot 2, 2328 of 2494 lines were not reads — so growth restarted the window
+faster than any sub-second stall could expire. Both are fixed: the wait samples
+milliseconds (`date +%s%N`, whole seconds as the fallback), both knobs take a
+fraction of a second, and progress is the resumed copy's own `read off=` line
+rather than total log bytes. The stall is armed on the copy's first read, so it
+cannot cut the boot before B3 has an offset to judge, and the ceiling stays
+absolute, so a guest that never starts still ends. Rerun on an idle host at
+`E7G_WORKLOAD_S=0.2` under a 60 s ceiling, with no load generators: the bound
+fired after the first read — `note: 0.2s with no resumed read (1 read(s), 48756
+log bytes) — powering off mid-workload; B4/B6/B7 judge that recording` — the
+copy stopped at `read off=0x30400`, and B4/B6/B7 reddened (16 ok / 3 FAIL, exit
+1) with B3 still green at `0x30000`. The review lesson is worth keeping: a
+progress signal that is really "the machine is still talking" cannot express
+the copy's own silence, and a whole-second clock cannot express a window that
+is shorter than its guest's print cadence.
+
+**Neither gate arm above is committed evidence.** Both ran in the harness's
+own `/tmp` directories, and nothing under `evidence/` carries either: no
+committed log holds `group barrier`, `HELD sibling`, `G2-SHARED`, `G2-COPY` or
+`G2-DONE`, and none holds these runs' `outlived the fixed bound` line — the
+drill boots that are committed (`evidence/e7_gate_drill_adaptive/boot2.log`,
+`evidence/e7_gate_stall_drill.log`) show the D1 shape, not this arm's run. The
+clause totals are the harness's account; the rerun below counts one more
+clause per arm (G11). Settling them takes a committed serial per arm plus its
+`facts` file: the group arm's two boot transcripts with the `group barrier`
+line naming two threads and one `pair registered` per `HELD sibling`, and the
+drill arm's B1–B7/D1–D2 verdicts with its bound note.
+
+**All four arms, rerun on the harness that carries G11 (2026-12-05).** The
+tenant-only console mirror changed the sidecar's plain drain, so each arm was
+rerun rather than inferred from the earlier green runs. `--live` rebuilt the
+drill image (`E7G_BUILD=1`) and passed all 20 clauses — the 11 source clauses,
+including G11, then B1–B7 and D1–D2 — with exit 0 and no `FAIL`; its `facts`
+file and both boot transcripts match the previous run (`payloads=1`,
+`payload_skips=0`, `form=3 stop=spent` at `fs_base=0x807c208`, first resumed
+read `off=0x30000`, one `[backup] Done:`). `--teeth` built with `E7G_DRILL=1`
+and finished at 50 ok / 10 declared red / 0 FAIL, exit 0: the control replay
+green, and the four teeth reddening exactly their declared clauses
+(descriptor B2/B3/B4, no-fd B3/B4, no-heap B4/B5, fs_base B2/B4/B5), each with
+its own `T.` line naming the break. `--group` on the `E7_GROUP_CKPT=1` image
+passed all 21 clauses — the 11 source clauses and G2.1a–G2.8 — with 0 red and
+0 FAIL, exit 0. `--selfkill` on the `E7_SELFKILL=1` image passed all 16
+clauses — the 11 source clauses and S1–S5 — with 0 red and 0 FAIL, exit 0: the
+kill was requested while the tenant was RUNNING and `process_kill()` deferred
+it (`group 105 kill deferred (member 105 running)`), the scheduler's deferred
+branch tore it down and scanned it exactly once at that teardown (a single
+`stack hwm (exit)` line, line 2403 after the deferred-teardown line at 2401),
+the deferred scan re-measured the same stack (deepest 2648 below the entry
+`%rsp`, the same 2648 the stop reported, 58264 of 65536 untouched), and the
+tenant was taken down mid-copy — no `[backup] Done:`, so the kill landed on the
+running workload rather than after it had finished. So the four arms stand at
+20 / 50 ok with 10 declared reds / 21 / 16 on one harness, and each count
+includes G11 rather than predating it. The artifacts are the harness's own
+directories (`/tmp/e7-live15`, `/tmp/e7-teeth14`, `/tmp/e7-group14`,
+`/tmp/e7-selfkill1`).
+
+None of those measurements is committed evidence. The default-image and
+gate-tenant boots, the 2026-12-04 knob reruns and the 2026-12-05 four-arm
+rerun were recorded in the harness's own `/tmp` directories
+(`/tmp/e7-live15` and its siblings), which this tree does not carry, and
+no `[E7] clone:` line or `G11` clause count appears under `evidence/`.
+What `evidence/` does hold is earlier drill and stall boots
+(`e7_gate_drill_adaptive/boot2.log`, `e7_gate_stall_drill.log`) whose
+`outlived the fixed bound … running=1/2` lines are the D1 shape, not
+these runs. The tree still prints every line the counts read:
+`[E7] clone: TID … joins group …` (`kernel/process.c:1054`, the
+`DEGRADED` alternative at :1032) and `pair registered`
+(`user/sidecar/src/linux.rs:3288`). Settling them takes a committed
+serial log and the arm's `facts` file: the default image's 14 clone /
+10 group / 14 registration lines with zero `DEGRADED`; the gate-tenant
+boot's `peer 104`, `TID 106 joins group 105` and registration lines;
+each `E7G_WORKLOAD_S` run's bound note and `read off=` span; and the
+four arms' clause counts with G11. No committed transcript carries any
+of them.
+
+**Named limits.** A thread's pair lives in the group's table until the group
+is destroyed (an exited thread's slots are not reclaimed individually), the
+sidecar's table holds 12 pairs per task, and a registration that finds no free
+slot is logged and dropped — the kernel side still works, but that thread's
+first forward would park with nothing polling it. The mint failure is still a
+DEGRADATION rather than a refusal (the thread joins with
+`linux_pair_owned = 0`, forwards on the group pair and says so in one line):
+refusing there would turn any future table exhaustion into an environment
+that cannot clone at all, which is the worse tree. The restore path still
+refuses, because a restored group that silently came back single-threaded is
+the failure mode this increment exists to prevent.
+
+The group arm's end is a bounded wait too, but a different one from the
+stop's: after `G2-DONE` the harness keeps polling for the
+`[E7] group exit:` line for up to `E7G_TEARDOWN_CEIL_S` (default 20 s) and
+names the ceiling in the log when that — not the teardown — ended the wait.
+The bound only ends the wait; it cannot make G2.7 pass, since a boot that
+reaches it without the line still reddens. Measured 2026-12-04: the earlier
+fixed 2 s power-off after `G2-DONE` cut one recording mid-word
+(`…headroom=122304 deep`) with the teardown line never flushed, so G2.7
+reported `found 0` on a boot that had in fact torn down once.
+
+**A tenant's exit took the control plane with it.** A unified boot whose gate
+tenant exited stopped answering `/api/partitions` — `000` on every retry, at
+every vCPU count, with no `kplane` STRAND line to blame. The teardown's
+membership test was the fault: `linux_group_release_all()` asked
+`pd->group_index == gi` and nothing else, and a zeroed `ProcessDescriptor`
+carries `group_index 0`, which *is* group-table slot 0 — the first tenant's
+group. An instrumented gate-tenant exit (2026-12-05) printed the three active
+slots that second pass decided over: 15/PID 1 (the control plane), 0/PID 99
+(the boot parent) and 6/PID 105 (the tenant's own thread). It deactivated all
+three, so `control_plane_desc()` returned NULL and the unified boot's HTTP
+loop was never resumed: `cptick` printed before the teardown and never after
+it, with zero control-plane yields.
+
+The fix (commit `2882204`, `kernel/process.c` +37/−9, `kernel/boot_image.c`
++2) resolves membership once, through `linux_group_of()`, into a
+`members[PROC_MAX]` snapshot that the clear/robust, cap-release and release
+passes all consume — the same steady set even after `linux_group_destroy()`
+clears `g->used` and a later `linux_group_of()` pass would match nothing — and
+stamps `LINUX_GROUP_NONE` (`0xFFFFFFFF`) on the control plane
+(`proc_control_plane_init()`, `kernel/process.c`) and on the boot parent
+(`boot_plant_parent()`, `kernel/boot_image.c`), so neither can be mistaken for
+a member of whatever group owns slot 0. Measured after the fix, on the same
+`-smp 1` boot: **110 control-plane yields after the teardown**, and
+`/api/partitions`, `/api/partition/{id}/env` and the console route each answer
+**200 in 0.013 s with `dropped=0`** — the figures the fix's commit body
+records.
+
+**What that measurement rests on.** The cause and the fix above are tree
+facts: `linux_group_release_all()` resolves membership once through
+`linux_group_of()` into `members[PROC_MAX]` (`kernel/process.c:1469`), and both
+non-tenant planters stamp `LINUX_GROUP_NONE` -- the control plane at
+`kernel/process.c:2101`, the boot parent at `kernel/boot_image.c:485`. The
+*measurement* is not. The instrumented teardown's three active-slot lines
+(15/PID 1, 0/PID 99, 6/PID 105), the `cptick` that never printed again and the
+zero control-plane yields, the 110 yields after the fix, and the three routes'
+`200` in 0.013 s with `dropped=0` are recorded only in commit `2882204`'s body
+and in that session's own run directory, which this tree does not carry: no log
+under `evidence/` contains `cptick`, a control-plane yield count or a route
+timing. Settling it takes a committed transcript of one `-smp 1` unified boot
+that exits a gate tenant -- the instrumented active slots at the teardown,
+`cptick` on both sides of it, and each route's status with its `dropped=`
+field. Nothing under `evidence/` holds one.
+
+**All four arms, rerun on the fixed tree (2026-12-04 23:13–23:44 −05:00).**
+Each arm rebuilt what it booted (the `E7G_BUILD` default; every log carries
+its own `xorriso … 593 files added` line), so no count here predates the fix.
+`--group` on the `E7_GROUP_CKPT=1` image passed all 21 clauses, 0 red, 0 FAIL,
+exit 0 (`/tmp/e7-group15`). `--live` passed all 20 clauses — G1–G11, B1–B7,
+D1–D2 — 0 red, 0 FAIL, exit 0 in 9m22s (`/tmp/e7w/arms/live`):
+`payloads=1 payload_skips=0`, `form=3 stop=spent` at `fs_base=0x807c208`, first
+resumed read `off=0x30000`, one `[backup] Done:`, no `[FAULT]`, frames freed,
+and the stack measured at 3,488 bytes deepest below the entry `%rsp` (87.6 %
+untouched). `--selfkill` passed all 16 clauses — G1–G11 and S1–S5 — 0 red,
+0 FAIL, exit 0 in 3m39s (`/tmp/e7w/arms/selfkill`): the kill asked for while
+the tenant was RUNNING was deferred, swept and scanned exactly once after the
+teardown line, at the same 2,648-byte depth the stop reported, and the tenant
+died mid-copy with no `Done:`.
+
+`--teeth` finished at **45 ok / 10 declared red / 0 FAIL, exit 0** in 17m10s
+(`/tmp/e7w/arms/teeth`), the control replay green and the four teeth reddening
+exactly their declared labels: `descriptor` B2/B3/B4, `no-fd` B3/B4, `no-heap`
+B4/B5, `fs_base` B2/B4/B5 — ten reds, each with its own `T.` line naming the
+break. That run's ok count is five below the 50 this section records for the
+earlier teeth arm, and the difference is clause count, not coverage: `--teeth`
+defaults `E7G_DRILL=0` (`tests/e7_gate_check.sh`, the knob's own comment),
+where the drill clauses are inapplicable and only D1 is recorded — visible
+here as `D1. the drill clauses are not applicable: the recording says drill=0`
+in all five blocks — while the earlier 50-ok run was built with `E7G_DRILL=1`
+and evaluated a D2 in each block. The source half is identical in both: all
+three of these logs carry their own 11 `G` clauses (`G1`–`G11`), so the fix
+removed no clause, and the ten declared reds are the same ten.
+
+Those four counts and durations are the increment's account, not committed
+evidence: the runs' own directories (`/tmp/e7w/arms/{live,selfkill,teeth}`,
+`/tmp/e7-group15`) are not in the tree, and no log under `evidence/` carries
+a `G11` clause, these totals (21 / 20 / 16 / 45 ok with 10 red) or their
+runtimes. Two of the numbers are independently recorded: the earlier
+drill's committed boots give the same stack figures — `deepest=2648` at the
+stop in `evidence/e7_gate_drill_adaptive/boot1.log:8438`, `deepest=3488`
+and `headroom=57424` at the exit in `boot2.log:3252`, and 87.6 % in that
+run's `harness.log` — but that is the pre-G11 drill, not this rerun.
+Settling the rest takes a committed copy of each arm's log and its `facts`
+file; nothing in `evidence/` holds them.
+
+---
+
 ## 11. Open questions for review
 
 1. **The first user: designated, built, and censused.** `AeroSLS-Roadmap-2026H2-v0.1.md` §5 says in bold that there is no named first user, and the tree agreed — no Go source, no `std`-Rust binary, every real operational workload bash or Python (§5.5.1) — so the target was a *decision*. It is now made and carried out: the backup operation, as `backup/aerobackup/` (a static single-threaded Rust rewrite of `backup/backup.sh`'s snapshot-and-retain core, 27 tests, no dependencies), designated in `tools/linux_abi_candidate.conf`, with the census measured and checked in at `tools/linux_syscall_census.txt` (§5.6). **The open question is no longer about the first user; it is whether this candidate is narrow enough to gate on.** Its measured surface is 27 syscalls, and the two that are structurally hardest — `arch_prctl(ARCH_SET_FS)` (§5.3) and the vDSO-backed `clock_gettime` — are both now named rather than discovered. Whether the other three operations follow, and in what order, is a product question this design does not answer.
@@ -3503,14 +5538,15 @@ Everything this document asserts about the tree, with its source:
 | Claim | Source |
 |---|---|
 | Trap entry, `swapgs`, per-CPU scratch, asm number chain, `.unknown_syscall` → `do_syscall` | `arch/x86/syscall.asm` |
-| The errno map is total over both families and the `CAP_NONE` sentinel, with the reverse defined only on unique preimages | `kernel/linux_abi.h`/`.c`; `tests/linux_errno_map_host_test.c` (51 checks, §10.5) |
-| Every census number — traced and vDSO-declared — has a dispatch class, and the SLS overlaps 105/160/320 are UNKNOWN | `tests/linux_syscall_table_host_test.c` (42 checks) over `tools/linux_syscall_census.txt` |
+| The real firstuser's Rust std guard-page call crosses the seam: `sigaltstack` (131) answered with `SS_DISABLE` and its install accepted, guard mmap three pages RW, guard-page `mprotect(PROT_NONE)` granted and applied to the guard mmap's base with a one-page length and PROT_NONE, no firstuser `mprotect … -> ENOSYS`; 131 is absent from the asm number chain | `arch/x86/syscall.asm`; `kernel/linux_abi.{h,c}`; `user/sidecar/src/linux.rs`; `tests/e7_firstuser_guard_check.sh` + `tests/e7_firstuser_guard_check_smoke.sh` (the 131, mprotect, missing-apply, ordering, wrong-address, short-length, writable-prot, prot-missing, no-soft-claim, len-missing, malformed-addr, mmap-missing, malformed-mmap-base, grant-missing, no-sigaltstack, foreign-apply, mmap-short, mmap-readonly, mmap-len-missing and mmap-prot-missing replay mutants, plus a CRLF replay and a CRLF missing-sigaltstack replay); `evidence/e7_firstuser_guard_live.log` |
+| The errno map is total over both families and the `CAP_NONE` sentinel, with the reverse defined only on unique preimages | `kernel/linux_abi.h`/`.c`; `tests/linux_errno_map_host_test.c` (51 checks in that run; 19 `CHECK` sites over looping tables, §10.5) |
+| Every census number — traced and vDSO-declared — has a dispatch class, and the SLS overlaps 105/160/320 are UNKNOWN | `tests/linux_syscall_table_host_test.c` (64 checks: the 48 table rows plus 16 singles) over `tools/linux_syscall_census.txt` |
 | The initial stack builder emits the canonical psABI image with §5.2's AT_* set, no `AT_SYSINFO_EHDR`, and refuses by returning 0 | `tests/linux_initial_stack_host_test.c` (46 checks, the current run; 40 before Q2's scan checks) |
 | The gate workload's stack high-water, from the gate profile's 0xA5 poison and scan: 3,488 bytes below the entry `%rsp` at its deepest, lowest touched `0x4000000a9050`, 57,424 of 65,536 bytes untouched — green on the control and all three tooth replays, the fault path included (§10.14) | `kernel/cap.c` (the create-time arm); `kernel/process.c` (`linux_stack_hwm_report`, at the stop and at teardown); `tests/linux_initial_stack_host_test.c`; `tests/e7_gate_check.sh` (B7 re-derives both lines and holds the 32 KiB floor); `evidence/e7_stack_hwm.log` |
 | A deferred kill's stack is scanned at the teardown, not at the request: the self-kill run's request lands while the tenant is RUNNING, the scheduler sweeps it, and exactly one scan follows the teardown line on the same span (2,648 deep, 88.9% headroom) | `kernel/process.c` (`proc_deferred_teardown`, the `E7G_SELFKILL` stop arm, `schedule_ring3`'s sweep); `Makefile`'s `E7_SELFKILL`; `tests/e7_gate_check.sh --selfkill`; `evidence/e7_gate_selfkill.log` |
 | A Linux-personality task's trap describes-and-refuses before any number chain, from arguments captured before any call | `kernel/syscall_dispatch.c` (`do_syscall`'s first branch); `arch/x86/syscall.asm`'s `[gs:0x50..0x80)` stores; `tests/linux_personality_check.sh` clauses C/C1/D |
 | The personality is explicit at spawn (328), stamped inside the create, gated by E2's `sidecar_authority`, and reset at every slot reuse | `kernel/cap.c` — `cap_create_sidecar_in_personality()`, `sys_sls_linux_spawn()`; `kernel/process.c` — `proc_clear_resume_state()`; guard clauses E/F |
-| The frozen per-CPU offsets are a BUILD error to move, and the request ABI is pinned as literals | `arch/x86/user_paging.h` static asserts; `tests/linux_personality_host_test.c` (210 checks, the current run; 19 at increment 2) |
+| The frozen per-CPU offsets are a BUILD error to move, and the request ABI is pinned as literals | `arch/x86/user_paging.h` static asserts; `tests/linux_personality_host_test.c` (242 checks, the current run; 19 at increment 2) |
 | SLS ABI: `rax` = num, `rdi` = one request pointer | `kernel/syscall_dispatch.h`; `user/libsls/sls.h`; `user/aerosls/src/syscall.rs` |
 | `syscall_regs[8]` at `[gs:0x10..0x48]`, and the live late-read failure | `arch/x86/user_paging.h` |
 | Gate: `EFER`, `STAR` (`0x23`/`0x1B`), `LSTAR`, `SFMASK`, GS bases, and since increment 4 an `MSR_IA32_FS_BASE` baseline of 0 — gate init zeroes it once, then `user_write_fs_base()` is the only writer, reloaded on every switch-in and applied on a granted `ARCH_SET_FS` | `arch/x86/user_paging.c` (`syscall_gate_init`, `user_write_fs_base`); `kernel/process.c` (switch-in); `kernel/syscall_dispatch.c` (the grant); `evidence/e7_fs_base_shipped.log` |
@@ -3543,41 +5579,42 @@ Everything this document asserts about the tree, with its source:
 | The auxv a static binary is started with, as a literal list that omits `AT_SYSINFO_EHDR` | `tools/e7_stack_launcher.c` |
 | The E7 gate's work half ran in the guest to completion: 512 KiB staged, one `Copying`, three `pruned`, `Done (524288 bytes, 504 sparse holes, 4 kept)`, `exit_group(0)`, no `[FAULT]` | `evidence/e7_gate_workhalf.log`; `tests/linux_personality_host_test.c` (the EOF and clock shapes) |
 | Steps 5–7 delivered: the post-then-park forward, the arm-before-post resume, a stray resume refused by name | `kernel/chan.c` (`k_linux_forward`/`k_linux_deliver`); `kernel/syscall_dispatch.c`; `kernel/cap.c` (`cap_linux_find_channels`); guard clauses I–K (§10.7) |
-| A reply's status reaches `rax` only through the §5.7 map, after size and num-echo are enforced | `kernel/linux_abi.c` (`linux_syscall_apply_reply`); `tests/linux_personality_host_test.c` (210 checks, the current run; 42 at §10.7) |
+| A reply's status reaches `rax` only through the §5.7 map, after size and num-echo are enforced | `kernel/linux_abi.c` (`linux_syscall_apply_reply`); `tests/linux_personality_host_test.c` (242 checks, the current run; 42 at §10.7) |
 | The sidecar's first answers: 218 echoed, 231 reaped, everything else ENOSYS with its number logged | `user/sidecar/src/linux.rs`; `user/sidecar/src/entry.rs` (`service`/`append_wait`) |
-| The §5.2 image through the real create: child-vaddr pointers (`region_vaddr`), BIB-page reservation, 8 KiB floor, `AT_RANDOM` = entropy or `CAP_ECONFLICT` with the region returned | `kernel/cap.c` (steps 6–7); `kernel/linux_abi.{h,c}`; host tests L1/L2/E7c (377 checks); clauses O3/O4, teeth t44/t45/t46 (§10.12) |
+| The §5.2 image through the real create: child-vaddr pointers (`region_vaddr`), BIB-page reservation, 8 KiB floor, `AT_RANDOM` = entropy or `CAP_ECONFLICT` with the region returned | `kernel/cap.c` (steps 6–7); `kernel/linux_abi.{h,c}`; host tests L1/L2/E7c (377 checks in that run); clauses O3/O4, teeth t44/t45/t46 (§10.12) |
 | §5.2's argv/envp cross on the spawn request as the `ARGENV` record, with the empty-environment v1 fallback when it is absent and by-name refusals instead of truncation | `kernel/cap.h`/`cap.c` (`SIDECAR_TAG_ARGENV`, the parse arena, the §5.2 site); `user/proto/src/manifest.rs` (`ArgEnv`, `argenv_wire_bytes_golden`); `tests/cap_create_sidecar_host_test.c` L3/L4; guard clauses O6/O7, teeth t49–t52 |
-| The SSE gate: the pure CR0/CR4/CPUID arithmetic at the SDM's own bit positions, the enable's CPUID → CR4 → CR0 → `fninit` → `ldmxcsr` order, the BSP call ahead of `syscall_gate_init`, the intact vector-7 chain, and the lazy path still dormant (no caller of `perform_lazy_context_switch`) | `arch/x86/fpu_enable.h`; `arch/x86/lazy_fpu.c` (`fpu_enable_sse`); `kernel/kernel.c` 4b; `tests/fpu_enable_host_test.c` (40 checks); guard clause Q, teeth t70–t75 (§10.13's step 2) |
-| The signal seam: the plan's three first-trap refusals (width, out-pointer, span) ahead of any channel post, the sidecar's dispositions/mask/pending with handler installs refused by name and tkill scoped to its own tid, and every default-terminate converging on one attributed no-reply kill | `kernel/linux_abi.{h,c}` (`linux_sig_copy_plan`, `LSC_SIG`); `kernel/syscall_dispatch.c`; `user/sidecar/src/linux.rs` (`SigState`, the 13/14/200 arms, `Answer::SignalKill`); `tests/linux_personality_host_test.c` (210 checks, the current run; 98 at the signal seam) + linux.rs unit tests (11); guard clause R, teeth t76–t83 (§10.13's step 2) |
-| The E7 gate's resume half ran in the guest: one invocation, two boots of the same NVMe image, the tenant adopted at `rip=0x8057ab7 rsp=0x4000000a9778` (`stop=spent`), its copy finishing after the reboot — one `Copying`, one `Done (524288 bytes, 504 sparse holes, 4 kept)`, no `[FAULT]` — and its `exit_group` reaped by name (`[TORE] address space … 172 frame(s) freed`, the work-half count) | `evidence/e7_gate_reboot.log`; `tests/env_payload_host_test.c` (81 checks: the one-shot stop, the held replay's page mapping, and the stall-bounded wait's three outcomes); `tests/cap_create_sidecar_host_test.c` (the caller's-partition resolve) |
+| The SSE gate: the pure CR0/CR4/CPUID arithmetic at the SDM's own bit positions, the enable's CPUID → CR4 → CR0 → `fninit` → `ldmxcsr` order, the BSP call ahead of `syscall_gate_init`, the intact vector-7 chain, and the lazy path still dormant (no caller of `perform_lazy_context_switch`) | `arch/x86/fpu_enable.h`; `arch/x86/lazy_fpu.c` (`fpu_enable_sse`); `kernel/kernel.c` 4b; `tests/fpu_enable_host_test.c` (40 checks in that run; 47 `check()` sites today); guard clause Q, teeth t70–t75 (§10.13's step 2) |
+| The signal seam: the plan's three first-trap refusals (width, out-pointer, span) ahead of any channel post, the sidecar's dispositions/mask/pending with handler installs refused by name and tkill scoped to its own tid, and every default-terminate converging on one attributed no-reply kill | `kernel/linux_abi.{h,c}` (`linux_sig_copy_plan`, `LSC_SIG`); `kernel/syscall_dispatch.c`; `user/sidecar/src/linux.rs` (`SigState`, the 13/14/200 arms, `Answer::SignalKill`); `tests/linux_personality_host_test.c` (242 checks, the current run; 98 at the signal seam) + linux.rs unit tests (11); guard clause R, teeth t76–t83 (§10.13's step 2) |
+| The E7 gate's resume half ran in the guest: one invocation, two boots of the same NVMe image, the tenant adopted at `rip=0x8057ab7 rsp=0x4000000a9778` (`stop=spent`), its copy finishing after the reboot — one `Copying`, one `Done (524288 bytes, 504 sparse holes, 4 kept)`, no `[FAULT]` — and its `exit_group` reaped by name (`[TORE] address space … 172 frame(s) freed`, the work-half count) | `evidence/e7_gate_reboot.log`; `tests/env_payload_host_test.c` (146 `CHECK` sites: the one-shot stop, the held replay's page mapping, and the stall-bounded wait's three outcomes); `tests/cap_create_sidecar_host_test.c` (the caller's-partition resolve) |
 | The gate's failure side is observed, not assumed: one invocation, one capture and five replays — the control green, `descriptor` reddening B2/B3/B4, `no-fd` B3/B4, `no-heap` B4/B5 (the 64 KiB buffer's `free` faulting inside the withheld page), `fs_base` B2/B4/B5 (the adopted TLS base one page off, the copy running to the end of the file and the tenant dying at a pointer read from the wrong TCB) — with each tooth's own line in the transcript and the shipped image refusing a named tooth by name | `evidence/e7_gate_teeth.log`, `evidence/e7_gate_teeth_fsbase.log`; `tests/e7_gate_check.sh --teeth`; `kernel/env_payload.h`'s `E7G_TOOTH` block and `Makefile`'s `E7_TOOTH` (both compiled out by default) |
 | The drill's tenant-spawn wait follows host progress, and the full default `--live` gate passes B1–B7 plus D1–D2 when the 45G stretch crosses the old 120 s bound: the wait extended at 318,476 serial bytes, D1 saw the pre-pour wait outlive its old 30 s bound with a sidecar RUNNING (`running=1/2`), D2 saw no `wait ended` and the pour land (`payloads=1, payload_skips=0`); the plain gate keeps its fixed 120 s total | `tests/e7_gate_check.sh` (`E7G_SPAWN_STALL_S`/`E7G_SPAWN_CEIL_S`); `evidence/e7_gate_drill_adaptive/`; commit `f3c1d19` |
+| The committed adaptive recording is replayed on every guard sweep, a tooth recording's exit 0 is not accepted as a passing gate, and the guard's own `payloads=0` counterexample reddens B1 on every run | `tests/e7_gate_evidence_check.sh` (invokes `tests/e7_gate_check.sh --replay` and requires the green verdict line); `evidence/e7_gate_drill_adaptive/` |
 | Console reads and poll: buffered input is served, an empty buffer PARKS the read until input or close, poll scans the task's fd table plus the console and rewrites revents, and a timed or infinite wait parks until readiness or a real deadline — a timeout answers zero revents | `user/sidecar/src/linux.rs` (`console_read_answer`, `Answer::{ReadWait,PollWait}`, `poll_scan`, `poll_answer`, `next_wait_ns`, the `PENDING_*` state and `service`'s pending block); `kernel/linux_abi.{h,c}` (the poll IN/OUT plans and reply shape); `kernel/syscall_dispatch.{h,c}` (`SYS_SLS_NOW_NS` 329, write-only clamp); `user/proto/src/kabi.rs`; `tests/linux_personality_host_test.c` (the poll crossings/shape) + linux.rs unit tests (27); guard clauses S/S1–S4, teeth t84–t89, t121–t122 (§10.13's poll coda) |
 | `munmap` (11) crosses the channel in a live E3 boot: the probe unmaps its arena twice (1 page freed, then 0 freed/1 already absent), the below-break call is refused before the post, and a 16-byte write carries `E7MEM-MUNMAP-OK`; the real firstuser also unmaps its own pages, and no marker-404 syscall line appears | `evidence/e7_munmap_live.log`; `tests/e3_multi_env_boot_check.sh`; guard clause X |
 
 ## Appendix B — Named gaps, each with its destination
 
-**Register checked 2026-11-08, after the munmap increment.** A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the thread group and ARM64 userspace; console reads and poll's waiting half land at increments 23–24, and the memory class's last seam (`munmap`) at increment 25.
+**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes, the signal remainders, the accepted no-vDSO decision, namespaces, thread limits, process lifecycle and dynamic linking — together with ARM64 userspace, whose own row names H2 item #1 as its destination; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, and the memory class's last seam (`munmap`) at increment 25 (guard clause X) — each named by its own row below.
 
 | Gap | Consequence if unaddressed | Destination |
 |---|---|---|
 | No Linux personality field on `struct ProcessDescriptor` | numbers cannot be interpreted at all (§2.2) | **LANDED** — increment 2 (§10.6): `PROC_PERSONALITY_SLS`/`_LINUX` in `kernel/linux_abi.h`, the descriptor's `personality` reset by `proc_clear_resume_state()` and stamped inside `cap_create_sidecar_in_personality()` before the HELD release, so a schedulable task never carries the wrong one; `tests/linux_personality_host_test.c`, guard clauses E/F |
 | Six argument registers not captured by the trap path | every forwarded syscall gets wrong arguments (§3.4) | **LANDED** — increments 2 and 13: `PerCPUData.linux_args[6]` at `[gs:0x50..0x80)` is written by `syscall_entry_stub` before its first call with the offsets frozen by `_Static_assert`s (§10.6), and `syscall_return_path` restores all six before `sysret` (§10.13's register wall); `tests/linux_personality_host_test.c` pins the request ABI as literals, guard clauses C/C1 |
-| No initial stack/auxv builder | static libc start-up fails before `main` (§5.2) | **LANDED** — increment 7 (§10.12): `linux_initial_stack_build()` writes the argc/argv/envp/auxv image with child-vaddr pointers into one partition-charged region (8 KiB floor, entropy refusal rather than a zero-filled `AT_RANDOM`); `tests/linux_initial_stack_host_test.c` (40 checks), clauses O3/O4 with teeth t44–t46, and the later `ARGENV` record carried the real argv (clauses O6/O7) |
-| No `MSR_IA32_FS_BASE` handling | TLS setup fails; musl/glibc binaries die early (§5.3) | **LANDED** — increment 4 (§10.9): `ProcessDescriptor.fs_base` with its stage/grant, `user_write_fs_base()` as the only writer after the gate's zero baseline, loaded on every switch-in and cleared at slot reuse; host test 52 checks at increment 4 (210 today), guard set L (36 clauses) with teeth t18–t24, live proof `evidence/e7_fs_base_shipped.log` |
+| No initial stack/auxv builder | static libc start-up fails before `main` (§5.2) | **LANDED** — increment 7 (§10.12): `linux_initial_stack_build()` writes the argc/argv/envp/auxv image with child-vaddr pointers into one partition-charged region (8 KiB floor, entropy refusal rather than a zero-filled `AT_RANDOM`); `tests/linux_initial_stack_host_test.c` (40 checks at increment 7; 46 `CHECK` sites today), clauses O3/O4 with teeth t44–t46, and the later `ARGENV` record carried the real argv (clauses O6/O7) |
+| No `MSR_IA32_FS_BASE` handling | TLS setup fails; musl/glibc binaries die early (§5.3) | **LANDED** — increment 4 (§10.9): `ProcessDescriptor.fs_base` with its stage/grant, `user_write_fs_base()` as the only writer after the gate's zero baseline, loaded on every switch-in and cleared at slot reuse; host test 52 checks at increment 4 (242 CHECK sites today), guard set L (36 clauses in that run) with teeth t18–t24, live proof `evidence/e7_fs_base_shipped.log` |
 | No `brk`/`mmap`/`munmap` → budget mapping (`brk` landed, increment 6, §10.11; the anonymous-map half at increment 16; `munmap` at increment 25) | a freed arena would keep its frames until teardown, and a malformed range could walk pages this task never owned | E7, §5.4 — **LANDED**: increment 16 answered the measured allocator's guard page (FIXED PROT_NONE, replace + invlpg) and its RW arenas (the descending cursor, both ends re-checking) from the budget span, and increment 25 answers `munmap` with the same first-trap/verdict discipline — the apply frees every present USER leaf back to the partition, a double unmap is success, and neither cursor moves. The on-target probe block ran in a real E3 boot (the 16-byte marker, with no marker-404 line; `evidence/e7_munmap_live.log`), so no remainder |
 | `elf64_map_blob` assumes every PT_LOAD's `p_vaddr` is page-aligned | a libc-linked binary with a non-aligned RW LOAD reads every global in it 0x370 bytes off and dies at `rip=0x28` before `main` — measured, §10.13's step 0 | **LANDED** — increment 8's step 1: page-base anchor + lead-offset copy, host teeth E8a, guard clause O8 with teeth t53/t54, measured past `main` |
-| No `CR4.OSFXSR` written anywhere (the IDT's vector-7 gate existed all along — `idt.c`, SIMI Phase 10; `vecstore.c`'s comment saying otherwise is stale), no `xsetbv` | any ring-3 SSE instruction is #UD — every real libc and every Rust binary dies at its first vector op (measured: musl `abort`'s `pxor`, §10.13's step-1 run) | **LANDED** — increment 9: `CR4.OSFXSR\|OSXMMEXCPT` + `CR0.MP` armed on the BSP ahead of the trap gate, `fninit` + 0x1F80 `ldmxcsr`, CPUID refusal by name; host teeth `tests/fpu_enable_host_test.c` (40 checks), guard clause Q with teeth t70–t75, measured past `pxor` into `abort`'s tail (§10.13's step 2). **Remainder:** `xsetbv`/`CR4.OSXSAVE` are absent by decision — named, and dormant with the lazy path |
-| `rt_sigprocmask` (14), `rt_sigaction` (13) and `tkill` (200) refuse | `abort()` cannot die at its first `raise(SIGABRT)`, so its tail runs and faults on `hlt` (`rip=0x805260c`) — the firstuser's run ends there, ten attributed traps deep (§10.13's step 2; `rt_sigaction` newly visible) | **LANDED** — increment 10: the kernel's copy plan with all three refusals by name at the first trap, the sidecar's dispositions/mask/pending and the `SignalKill` delivery; host teeth (98 + 11 checks), guard clause R with teeth t76–t83; measured: both firstuser runs end at their first `tkill` with the kill attribution and NO `[FAULT]` (§10.13's step 2). §10.10's copy-IN gap then stayed as the named wall — retired at **increment 12**: the reply payload carries oldact/oldset back through the staged destination, measured (§10.13's step 3) |
-| No `CAP_E*` → Linux errno table (and a `CAP_NONE` sentinel in returns) | silent wrong errors (§5.7) | **LANDED** — increment 1 (§10.5): `linux_errno_from_cap()`/`cap_code_from_linux_errno()` total over all twelve `CAP_E*`, the `CAP_ERR_*` family and the `CAP_NONE` sentinel, applied only at the reply; `tests/linux_errno_map_host_test.c` (51 checks, exhaustive both ways), and the flipped-mapping tooth reddens the forward clause |
-| Target designated, but no candidate binary and therefore no artifact | the table is still unmeasured; `--check` reports a named skip rather than a pass | **LANDED** — `backup/aerobackup/` (static musl, 27 tests, no dependencies) is designated in `tools/linux_abi_candidate.conf` and censused at `tools/linux_syscall_census.txt` (26 traced syscalls plus the proved vDSO backstop, §5.5); `tests/linux_syscall_table_host_test.c` (42 checks) and the source-only `tests/linux_abi_census_check.sh` with its smoke hold the artifact and the anti-placeholder refusals |
-| No thread groups / `clone` / `futex` | Go and every threaded runtime are out (§7) | named as Go's gate; unscoped |
+| No `CR4.OSFXSR` written anywhere (the IDT's vector-7 gate existed all along — `idt.c`, SIMI Phase 10; `vecstore.c`'s comment saying otherwise is stale), no `xsetbv` | any ring-3 SSE instruction is #UD — every real libc and every Rust binary dies at its first vector op (measured: musl `abort`'s `pxor`, §10.13's step-1 run) | **LANDED** — increment 9: `CR4.OSFXSR\|OSXMMEXCPT` + `CR0.MP` armed on the BSP ahead of the trap gate, `fninit` + 0x1F80 `ldmxcsr`, CPUID refusal by name; host teeth `tests/fpu_enable_host_test.c` (40 checks in that run; 47 `check()` sites today), guard clause Q with teeth t70–t75, measured past `pxor` into `abort`'s tail (§10.13's step 2). **Remainder:** `xsetbv`/`CR4.OSXSAVE` are absent by decision — named, and dormant with the lazy path |
+| `rt_sigprocmask` (14), `rt_sigaction` (13) and `tkill` (200) refuse | `abort()` cannot die at its first `raise(SIGABRT)`, so its tail runs and faults on `hlt` (`rip=0x805260c`) — the firstuser's run ends there, ten attributed traps deep (§10.13's step 2; `rt_sigaction` newly visible) | **LANDED** — increment 10: the kernel's copy plan with all three refusals by name at the first trap, the sidecar's dispositions/mask/pending and the `SignalKill` delivery; host teeth (98 + 11 checks in that run), guard clause R with teeth t76–t83; measured: both firstuser runs end at their first `tkill` with the kill attribution and NO `[FAULT]` (§10.13's step 2). §10.10's copy-IN gap then stayed as the named wall — retired at **increment 12**: the reply payload carries oldact/oldset back through the staged destination, measured (§10.13's step 3) |
+| No `CAP_E*` → Linux errno table (and a `CAP_NONE` sentinel in returns) | silent wrong errors (§5.7) | **LANDED** — increment 1 (§10.5): `linux_errno_from_cap()`/`cap_code_from_linux_errno()` total over all twelve `CAP_E*`, the `CAP_ERR_*` family and the `CAP_NONE` sentinel, applied only at the reply; `tests/linux_errno_map_host_test.c` (51 checks in that run, exhaustive both ways; 19 `CHECK` sites today), and the flipped-mapping tooth reddens the forward clause |
+| Target designated, but no candidate binary and therefore no artifact | the table is still unmeasured; `--check` reports a named skip rather than a pass | **LANDED** — `backup/aerobackup/` (static musl, 27 tests, no dependencies) is designated in `tools/linux_abi_candidate.conf` and censused at `tools/linux_syscall_census.txt` (26 traced syscalls plus the proved vDSO backstop, §5.5); `tests/linux_syscall_table_host_test.c` (64 checks in that run: the 48 rows plus 16 singles) and the source-only `tests/linux_abi_census_check.sh` with its smoke hold the artifact and the anti-placeholder refusals |
+| No thread groups / `clone` / `futex` | Go and every threaded runtime are out (§7) | **LANDED** — the substrate, not the Go acceptance gate: `clone` (56), `gettid` (186), `getpid` (39), `exit` (60), `futex` (202) and `openat` (257) closed TG-1's six gaps, and none of them remains (`docs/AeroSLS-E7-Thread-Group-Gate-v0.1.md` §7, TG-1 I1–I5; TG-2d landed the group replay); `clone3` (435) is a real `LSC_THREAD` row (§10.31), and a thread now owns one forward pair with the lease deleted (§10.32). **Remainder, named:** the six shared flags are still required together (per-bit acceptance is P1-B item 2) and `clone3`'s `set_tid` is refused rather than honoured (no PID namespaces), both per §10.31's named limits, which this increment did not move; the Go gate (G1.1–G1.8) remains TG-1's acceptance run |
 | No ARM64 userspace OS | E7 cannot run there (§4.1) | H2 item #1 |
 | No environment checkpoint/restore | the inherited gate cannot be passed (§8) | **LANDED** — v0.2 P1a (commits #58/#62): the versioned record, the payload's pages, park state and console, and a partition quiesce that restores its prior pause state; `tests/env_checkpoint_restore_check.sh` proves a file and a shell variable survive a reboot. The Linux task's share rode it at increments 20–21 (§10.14) |
 | No Linux task in the checkpoint record or payload | the gate's cycle half restores the two sidecars and loses the first user; its descriptors and heap cannot come back | **LANDED** — increment 20 (§10.14): the record's third slot carries `entry`/stack/caps and the payload's `EnvPayloadTask` carries the 20-word context, `fs_base`, both cursors and every page's permission. Increment 21's live run replays it |
 | The Linux tenant resumes at its captured `rip`/`rsp` after a reboot | without it a restore either re-enters `_start` or holds the copy forever, and the cycle half never completes | **LANDED** — increment 21 (§10.14): one invocation, two boots, adopted at `rip=0x8057ab7 rsp=0x4000000a9778 stop=spent`, the copy finishing after the reboot with one `Copying`, one `Done (524288 bytes, 504 sparse holes, 4 kept)` and no `[FAULT]`; `evidence/e7_gate_reboot.log` |
 | `sys_sls_sidecar_pid` read a 0 partition as PARTITION_SYSTEM, so a tenant sidecar's name→pid resolve answered 0 for its own child and `exit_group`'s reap refused by name (measured on increment 21's resumed tenant) | a replay that leaks an address space could be counted as a clean cycle, and a tenant could also enumerate PARTITION_SYSTEM's names | **LANDED** — 0 now means the caller's own partition (the ABI's reading everywhere else), which is also tighter than the old scoping; `tests/cap_create_sidecar_host_test.c` pins both halves, and the resumed tenant's exit returns `172 frame(s) freed` (§10.14) |
-| The pre-pour wait bounded ELAPSED time, so a sidecar still serving the replay's own boot I/O when a fixed 30 s deadline expired was reported as a posture that never came — a healthy environment reading as one whose contents were refused (measured once in four boots: `payload_skips:1`, `drv.ramdisk.1` running) | a slow-but-working boot is indistinguishable from a wedged one, and the transcript blames the capture | **LANDED** — the bound is a stall window (3,000 ticks, restarted by any switch-in on the record's sidecar tasks or the `[env-id]` announcement) with an absolute ceiling (18,000), and `ProcessDescriptor.switches` is the progress signal; `tests/env_payload_host_test.c` pins all three outcomes, and `tests/e7_gate_check.sh --live` exercises the extension live as part of the gate — the wait outlived the fixed bound at 3,005 ticks with a sidecar RUNNING (`running=1/2`, `quiet 0`, `announced=0`), never answered, and the pour still landed (`payloads:1, payload_skips:0`) (§10.14) |
+| The pre-pour wait bounded ELAPSED time, so a sidecar still serving the replay's own boot I/O when a fixed 30 s deadline expired was reported as a posture that never came — a healthy environment reading as one whose contents were refused (measured once in four boots: `payload_skips:1`, `drv.ramdisk.1` running) | a slow-but-working boot is indistinguishable from a wedged one, and the transcript blames the capture | **LANDED** — the bound is a stall window (3,000 ticks, restarted by any switch-in on the record's sidecar tasks or the `[env-id]` announcement) with an absolute ceiling (18,000), and `ProcessDescriptor.switches` is the progress signal; `tests/env_payload_host_test.c` pins all three outcomes, and `tests/e7_gate_check.sh --live` exercises the extension live as part of the gate — the wait outlived the fixed bound at 3,003 ticks (`evidence/e7_gate_stall_drill.log:7220`) with a sidecar RUNNING (`running=1/2`, `quiet 0`, `announced=0`), never answered, and the pour still landed (`payloads:1, payload_skips:0`) (§10.14) |
 | No gate harness or teeth: the E7 clauses were asserted positively and their failure side was unproven | a harness that has never seen a broken environment redden cannot say its green run means anything | **LANDED** — increment 22 (§10.14) and the clause/deferred work after it: `tests/e7_gate_check.sh` (source clauses, `--live`, `--teeth`, `--selfkill`, `--replay`), a build-gated tooth profile (`E7_TOOTH`, selected per restore and refused by name elsewhere), and four live breaks whose reds are asserted by name — `descriptor` (B2/B3/B4), `no-fd` (B3/B4), `no-heap` (B4/B5), `fs_base` (B2/B4/B5) — with the control green. B7 re-derives the stack high-water from both boots, requires the exit scan on either teardown path and counts it; `--selfkill` observes the deferred teardown live, and `fs_base` arms the fifth B10 tooth. Evidence: `evidence/e7_gate_teeth.log`, `evidence/e7_gate_teeth_b7.log`, `evidence/e7_gate_teeth_exitpass.log`, `evidence/e7_gate_teeth_fsbase.log`, `evidence/e7_gate_selfkill.log`. No remainder: all five teeth are accounted for (four arms plus `descriptor`'s restart) |
 | B2 certified adoption by `form` and `stop` but never compared the TLS base the pour installed with the one the capture carried | a restore could install any `fs_base` and the gate would stay green; the one field of the resumed context the clause exists to check was unmeasured | **LANDED** — the capture line carries `fs_base=0x…`, B2 compares it with the adopted line's, and the `fs_base` arm (gate-only `E7_TOOTH=1`, selected per restore) re-stamps the record's base one page into a page the record says is writable; one invocation, ten reds across four teeth and the control green (§10.14, `evidence/e7_gate_teeth_fsbase.log`) |
 | The gate's stack measurement was a quoted number with no clause | a drift in the poison, the budget or the workload's depth would stay invisible in a green run | **LANDED** — B7 in `tests/e7_gate_check.sh`: the stop and exit lines are re-derived (budget, poisoned span, headroom + deepest, the lowest address against a page-aligned base, a 32 KiB floor), the exit scan is required on either teardown path and counted so a doubled report reddens; two teeth runs with the fault path included, plus the duplicated-exit replay that reddens by name (`evidence/e7_gate_teeth_b7.log`, `evidence/e7_gate_teeth_exitpass.log`) |
@@ -3585,3 +5622,11 @@ Everything this document asserts about the tree, with its source:
 | No reply payload: `read` and the file class never cross back (§10.10's named gap) | the first user cannot open, read, stat, list, rename or prune — its file work never leaves the sidecar (§5.6) | **LANDED** — increments 17–18 (§10.13's step 4): the thirteen census numbers cross through the VFS, the measured flag contract, path/stat/dirent reply plans and the sidecar fd table. The guest workload run is §10.14 increment 19 |
 | No time source across the sidecar's ABI | `clock_gettime` (228) refuses; the no-vDSO proof (§5.5) shows the first user makes this call | **LANDED** — increment 19 (§10.14): REALTIME/MONOTONIC answered by the sidecar through the 16-byte copy-out with the 2026-01-07 epoch pinned, so the gate's filename is the seam's value and not the host's; `tests/linux_personality_host_test.c` pins the reply shape and that a zero count there is not "success with no payload" (unlike `read`) |
 | No console-input state, so a WAITING `poll` cannot answer | a timed `poll` (census ×1) and a read on an empty buffer would either refuse by name or spin the caller's own loop | **LANDED** — increments 23–24: buffered reads plus the pending `Answer::ReadWait`; poll's array IN/OUT plans, `poll_scan`, `Answer::PollWait` with a real deadline (`SYS_SLS_NOW_NS` 329, `next_wait_ns`), and revents rewritten on every reply; guard clause S (§10.13's poll coda) |
+| No row for syscalls real runtimes call: `fstat` 5, `ioctl` 16, `pipe`/`pipe2` 22/293, `dup`/`dup2` 32/33, `nanosleep`/`clock_nanosleep` 35/230, `socketpair` 53, `sendmsg`/`recvmsg` 46/47, `getsockname`/`getsockopt`/`setsockopt` 51/55/54, `uname` 63, `gettimeofday` 96, `getuid`/`getgid`/`getppid` 102/104/110 — every one of them `LSC_UNKNOWN`, refused by name with a single serial line | a runtime that calls past the census's 26 numbers (nearly all of libc's better half: `pipe`, `gettimeofday`, `fstat`) stops at the first such call rather than running | **OPEN** — the table is the census's, not a wish list: closing a number starts with a `strace` run over a binary that makes it (`tools/linux_syscall_census.txt`, with `tests/linux_abi_census_check.sh` holding the proof), then a row plus the length clause in `tests/linux_syscall_table_host_test.c`, then a boot fixture under `user/sidecar/fixtures/` that calls it and a committed serial showing the answer; no row lands from this list alone |
+| Rows present but narrowed: `epoll_pwait` has no event source behind it (the zero-timeout probe answers 0, a blocking wait is refused), `fcntl` answers four commands, `futex` only `WAIT`/`WAKE` with the private flag and a relative timeout, `mprotect` refuses W\|X, `open` refuses unknown flags and kinds, `arch_prctl` refuses any command but `SET_FS` | a program that assumes `epoll` wakes it, uses `F_DUPFD`, or needs PI/requeue futexes is answered by name instead of working | **OPEN** — each shape is its own increment with its own tooth: `tests/linux_futex_host_test.c` for the futex shapes, `tests/linux_personality_host_test.c` and `tests/linux_syscall_table_host_test.c` for the memory and table refusals, `user/sidecar/src/linux.rs`'s `answer_event` tests for epoll's replies, and a boot arm in `tests/e7_gate_check.sh` or a sidecar fixture showing the new shape answered; the refused shapes' serial lines are already pinned and must keep reddening where they still apply |
+| Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), no `siginfo` queueing (`SigState.pending` is a 64-bit mask, real-time signals collapse, and there is no `kill`/`tgkill` row — self-signal via `tkill` only), no `fpstate` in the frame, no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path never runs; a handler that clobbers xmm keeps the clobbering; another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; the `fpstate` slot's NULL and the mask's single pending bit are pinned in `tests/linux_sigframe_host_test.c`, but real queueing is not, `kill`/`tgkill` gain rows in `tests/linux_syscall_table_host_test.c`, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
+| No vDSO, by decision (§5.5): the auxv carries no `AT_SYSINFO_EHDR` and no vDSO image is mapped, so `clock_gettime` (228) is a real trap | every clock read pays a trap and a sidecar round trip; a libc that assumes the vDSO page must fall back (musl does, so this is a cost, not a wall) | **ACCEPTED, named rather than tracked as a defect** — the proof is `tools/linux_syscall_census_novdso.txt` compared row for row by `tests/linux_abi_census_check.sh`; reopening it means mapping a vDSO image and supplying `AT_SYSINFO_EHDR`, and the closer is a census of the same binary in which 228 no longer appears because `clock_gettime` resolved in the page |
+| No namespaces of any kind: no PID, UTS, mount, net, user or IPC namespace, no `/proc`, and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **OPEN, out of scope by name (P1-E)** — the closer needs three parts: `set_tid` acceptance with a per-group PID space in `kernel/linux_thread.c`, a `/proc` provider behind the fd class, and a fixture that reads `/proc/self/stat` and gets its own group's identity; the host half starts in `tests/linux_clone_host_test.c` (the refusal is already pinned there) and the boot half needs that fixture's committed serial |
+| Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, a pair is not reclaimed until the group is destroyed, and the six shared clone flags are all-or-nothing | a workable pool is refused or degraded: a 13th thread forwards on the group pair (the logged `DEGRADED` arm), and a per-bit clone request is refused although the group already shares that state | **OPEN** — three fixtures close three halves: `tests/linux_clone_host_test.c` plus a `user/sidecar/fixtures/e7_thread_probe.S`-shaped boot requesting a subset of the six flags (per-bit acceptance), a `>8`-member clone fixture with `PROC_MAX`'s budget stated beside the raised cap, and a 13-pair fixture that exercises the drop line; each limit moves only with its own committed run, never by enlarging an array |
+| Process lifecycle absent: no `execve` from a running task (only the boot spawn path loads an image), no `fork`/`vfork` (the kernel has no COW, so fork is an eager copy), no `wait4`/`waitid`, no exit-status plumbing, no `SIGCHLD` | no `os/exec`, no shell-outs, no child supervision: a program that forks, execs or waits is refused at 57/59/61 | **OPEN — P1-E** — its gate is the closer: a static fixture that forks, execs its own second stage and asserts exit code 7 propagates, then a `sh`-shaped fork/exec/wait loop; `wait4`'s rows and the exit-status plumbing would be pinned in a new host test — neither exists yet, `SIGCHLD` waits on the P1-C remainders above, and the loop's committed serial is the evidence |
+| Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **OPEN by decision (P1-F, §6.1), priced 4–6 increments** — reopens only on a named first user bringing a dynamic binary with no static rebuild; the closer is that binary's census (the six numbers plus the RELRO shape in `tools/linux_syscall_census.txt`), their rows in `tests/linux_syscall_table_host_test.c`, and a boot in which `ld.so` reaches `main` and the program exits 0, behind P1-A/B and P1-C/D by construction |

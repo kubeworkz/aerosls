@@ -98,13 +98,28 @@ pub fn run<K: Kernel>(k: &K, eps: &mut EndpointSet, dev: &Device) -> Result<(), 
         // When no client has connected yet, use a finite deadline to
         // periodically re-scan for newly-wired channels (e.g. the POSIX
         // sidecar's ramdisk channel, wired after this sidecar booted).
-        // Always poll with a discovery deadline (never TIMEOUT_NONE): after
-        // a client's teardown revokes an adopted endpoint, the respawned
-        // client's fresh channel is minted LATER, so a prune may find
-        // nothing to re-adopt. Parking forever would miss the new channel
-        // (same race as the network driver). 200ms re-scan cadence bounds
-        // adoption latency and is cheap.
-        let poll_ns: u64 = 200_000_000; /* 200 ms — discovery poll */
+        // After a client's teardown revokes an adopted endpoint, the
+        // respawned client's fresh channel is minted LATER, so a prune may
+        // find nothing to re-adopt; parking forever there would miss the new
+        // channel (same race as the network driver).
+        //
+        // ONCE A CLIENT HAS HANDSHAKED, THE POLL IS THE BUG: there is nothing
+        // left to discover, and a 200 ms timer that keeps waking the driver
+        // means it is never reliably parked. The environment-restore pour is
+        // an instant check (`EP_REFUSE_NOT_PARKED`): a capture records this
+        // driver parked in its recv, so a live replay whose driver self-wakes
+        // on a timer is refused by name ~at random, and the gate's replay
+        // refused its first pour on both accelerators for exactly that reason
+        // (posture: state=1 waiting=65535 park_syscall=311, with the record
+        // saying nchans=3). With an active client the wait blocks until a
+        // request actually arrives — EndpointSet::has_active_client's
+        // documented purpose; teardown drops the endpoint and puts this back
+        // on the discovery cadence.
+        let poll_ns: u64 = if eps.has_active_client() {
+            kapi::TIMEOUT_NONE
+        } else {
+            200_000_000 /* 200 ms — discovery poll, no client yet */
+        };
         let (idx, _kind) = match k.wait(&list[..eps.wait_len()], poll_ns) {
             Ok(r) => r,
             Err(kabi::ERR_SHUTDOWN) => return Ok(()),

@@ -12,9 +12,11 @@ HTTP server to serve the Navigator SPA directly from the running OS.
 
 Note: `make bundle` runs the frontend build in ../slsos-sim first. That step
 requires node 20+ (node 18 hits npm/cli#4828 -- "Cannot find native
-binding" for @tailwindcss/oxide -- and the Makefile's `|| true` swallows
-the failure, silently re-bundling a stale dist). This script itself only
-needs python3.
+binding" for @tailwindcss/oxide). The Makefile fails loudly on a build
+error rather than re-bundling a stale dist, and only replaces
+kernel/webapp_bundle.c after this script has succeeded; running this
+script by hand redirects straight into the target file, so write to a
+temp file first. This script itself only needs python3.
 """
 import os, subprocess, sys
 

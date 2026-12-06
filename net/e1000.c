@@ -4,6 +4,20 @@
 #include "net.h"
 #include "../kernel/kernel_io.h"
 
+// The CPU's physical-address width: CPUID.80000008H:EAX[7:0]. Bits of
+// IA32_MTRR_PHYSBASEn/PHYSMASKn above this width are RESERVED, and a WRMSR that
+// sets one raises #GP(0). 36 is the architectural minimum when the extended
+// leaf is absent or reports 0.
+static uint32_t mtrr_phys_bits(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(0x80000000u), "c"(0u));
+    if (a < 0x80000008u) return 36;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(0x80000008u), "c"(0u));
+    return (a & 0xFFu) ? (a & 0xFFu) : 36;
+}
+
 // Mark a physical address range as uncacheable via MTRR variable range register.
 // MTRR type 0 = UC (Uncacheable). Size must be a power of 2 and >= 4KB.
 static void mtrr_set_uc(uint64_t base, uint64_t size) {
@@ -20,9 +34,15 @@ static void mtrr_set_uc(uint64_t base, uint64_t size) {
     __asm__ volatile("rdmsr" : "=a"(mdef_lo), "=d"(mdef_hi) : "c"(0x2FF));
     __asm__ volatile("wrmsr" :: "c"(0x2FF), "a"(mdef_lo & ~(1U<<11)), "d"(mdef_hi));
 
-    // Program MTRRphysBase0 (0x200) and MTRRphysMask0 (0x201)
-    uint64_t phys_base = (base & ~0xFFFULL) | 0;  // type=0 (UC)
-    uint64_t phys_mask = (~(size - 1) & 0x000FFFFFFFFFF000ULL) | (1ULL << 11);
+    // Program MTRRphysBase0 (0x200) and MTRRphysMask0 (0x201), clamped to the
+    // CPU's physical-address width. Unclamped, the mask keeps bits up to 51,
+    // which is a reserved-bit WRMSR on any CPU narrower than that — KVM rejects
+    // it with #GP(0) and so does real hardware. Only TCG's MTRR model accepts
+    // it, which is why a mask that had never been clamped went unnoticed until
+    // the first -accel kvm boot faulted at exactly that wrmsr (e1000_init).
+    uint64_t addr_mask = (1ULL << mtrr_phys_bits()) - 1;
+    uint64_t phys_base = (base & ~0xFFFULL) & addr_mask;  // type=0 (UC)
+    uint64_t phys_mask = ((~(size - 1)) & addr_mask) | (1ULL << 11);
     __asm__ volatile("wrmsr" :: "c"(0x200),
                      "a"((uint32_t)phys_base), "d"((uint32_t)(phys_base>>32)));
     __asm__ volatile("wrmsr" :: "c"(0x201),

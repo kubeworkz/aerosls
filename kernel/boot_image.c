@@ -12,7 +12,9 @@
 #include "frame_pool.h"     /* frame_pool_reserve_range */
 #include "kernel_io.h"      /* kernel_serial_print/printf */
 #include "process.h"        /* proc_table, PROC_BLOCKED, ProcessDescriptor */
+#include "linux_thread.h"   /* LINUX_GROUP_NONE: this parent is never a group member */
 #include "boot_params.h"     /* E1: boot_params_unified_mode() */
+#include "../arch/x86/gdt.h"        /* tss_set_rsp0 */
 #include "../arch/x86/multiboot2.h"
 #include "../arch/x86/user_paging.h"   /* per_cpu_data */
 #include <stdint.h>
@@ -480,6 +482,7 @@ static int boot_pci_scan_slot(int slot, struct BootDeviceEntry* e) {
 static void boot_plant_parent(uint64_t kernel_stack_top) {
     memset(&proc_table[0], 0, sizeof(proc_table[0]));
     proc_table[0].pid = BOOT_PARENT_PID;
+    proc_table[0].group_index = LINUX_GROUP_NONE;  /* a zeroed 0 aliases group slot 0 */
     proc_table[0].active = 1;
     proc_table[0].state = PROC_BLOCKED;   /* never runnable */
     proc_table[0].partition_id = 0;       /* PARTITION_SYSTEM */
@@ -656,6 +659,7 @@ void launch_init_sidecar(void) {
      *    timer preemption schedule_ring3 finds init as "current". */
     child->state = PROC_RUNNING;
     per_cpu_data[0].kernel_rsp = child->syscall_stack_top;
+    tss_set_rsp0(child->syscall_stack_top);
     kernel_enter_sidecar(&child->kernel_rsp, &child->kernel_cr3,
                          child->cr3, child->user_rip, child->user_rsp,
                          ((uint64_t*)&child->ring3_ctx)[9]);  /* rdi = BIB */

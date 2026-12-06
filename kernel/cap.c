@@ -57,6 +57,7 @@
 #include "kernel_io.h"
 #include "frame_pool.h"
 #include "process.h"
+#include "linux_thread.h"
 #include "env_service.h"
 #include "env_console.h"
 #include "env_storage.h"   // POSIX-Environments Roadmap v0.2 Phase P1b
@@ -342,10 +343,33 @@ static uint64_t cap_word_stamp_revoked(uint64_t w) {
 
 /* ─── Table lookup / slot freelist ─────────────────────────────────────────── */
 
+/* E7 TG-1 I1: cap.c is compiled into host tests that do not link the group
+ * substrate; they get the identity mapping. The kernel (and the thread-group
+ * host test) links linux_thread.c's strong definition, which resolves a group
+ * member to its group's cap owner — one table and one channel pair for every
+ * thread of the group. */
+__attribute__((weak)) uint32_t proc_group_cap_owner(uint32_t pid) { return pid; }
+
 /* Returns the table index for pid, binding lazily. Table 0 is the kernel
  * context (pid 0). -1 on table exhaustion (never, with PROC_MAX processes
  * and CAP_TABLE_MAX == PROC_MAX + kernel slot). */
 int cap_table_index(uint32_t pid) {
+    /* An already-bound table for the descriptor's OWN pid wins over group
+     * redirection. A sidecar's caps are minted into that table at create
+     * time; if its pid is ever duplicated by a live Linux thread, following
+     * the thread's group here would silently redirect every channel/cap
+     * operation to the group's table (the single-vCPU respawned-nettest
+     * failure). Threads have no table of their own, so they still fall
+     * through to the group owner below. */
+    uint32_t self = pid;
+    /* A Linux group member sees the group's capability table, not a private
+     * one: the leader's table carries the environment's caps and its single
+     * sidecar channel pair, and I2's clone must find both through this call. */
+    pid = proc_group_cap_owner(pid);
+    if (pid != self) {
+        for (int i = 0; i < CAP_TABLE_MAX; i++)
+            if (cap_table_pid[i] == self) return i;
+    }
     if (pid == 0) return 0;
     for (int i = 0; i < CAP_TABLE_MAX; i++)
         if (cap_table_pid[i] == pid) return i;
@@ -3878,6 +3902,17 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
                         + (uint64_t)n_img_pages * 4096 + 4096;  /* guard pg */
     uint32_t stk_pages = (m.budget_stack_bytes + 4095) / 4096;
     if (stk_pages < 1) stk_pages = 1;
+    /* E7 live Go gate: Go 1.25.1's amd64 runtime maps its first arena at the
+     * fixed hint 0xc000000000. The default Linux layout puts the stack and
+     * heap above the code base at 0x400000000000, so that hint is outside
+     * the child's span and the runtime rejects every arena probe. This
+     * manifest flag moves the stack immediately below 0xc000000000 and
+     * leaves the heap span starting exactly at it; the gate's `track`
+     * reports the same base, so the sidecar ledger and this stamp agree. */
+    if (personality == PROC_PERSONALITY_LINUX && image_is_elf &&
+        (m.flags & SIDECAR_MANIFEST_FLAG_GO_ARENA)) {
+        stack_base = 0xC000000000ULL - (uint64_t)stk_pages * 4096;
+    }
     uint64_t linux_stack_phys = 0;
     if (personality == PROC_PERSONALITY_LINUX) {
         /* E7 increment 7 (§5.2): the Linux child's stack is ONE
@@ -3935,6 +3970,16 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
     /* ── 7. Populate process descriptor ──────────────────────────────── */
     struct ProcessDescriptor* pd = &proc_table[pi];
     pd->pid        = alloc_pid();
+    /* A reused descriptor slot must not retain Linux group identity. The
+     * allocator now keeps PIDs and TIDs disjoint, but resolving a stale
+     * group_index here would still hand the new sidecar another process's
+     * capability table; a Linux child gets its group stamped after this
+     * create (linux_group_create requires NONE). */
+    pd->tid             = 0;
+    pd->tgid            = 0;
+    pd->thread_index    = 0;
+    pd->group_index     = LINUX_GROUP_NONE;
+    pd->is_group_leader = 0;
     /* E7 (increment 2): the child's personality, stamped HERE — inside the
      * create, after the E2 authority gate (step 4) and before the HELD
      * release at the end — so the task is schedulable only with the
@@ -3963,10 +4008,14 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
      * The sidecar's ledger mirrors these numbers from the manifest it
      * authored (user/sidecar/src/e7_probe.rs; guard clause N2 pins both
      * halves). */
-    pd->linux_heap_base  = 0;
-    pd->linux_heap_limit = 0;
-    pd->linux_brk_cur    = 0;
-    pd->linux_mmap_top   = 0;
+    /* E7 TG-1 I1: the shared span is computed here and stamped onto the
+     * group once the descriptor's identity and cr3 exist (below). An SLS
+     * child gets no group at all, so a brk-shaped stage on an SLS slot has no
+     * span to grant against — the same posture as the old slot-reuse zero. */
+    uint64_t group_heap_base  = 0;
+    uint64_t group_heap_limit = 0;
+    uint64_t group_image_lo   = 0;
+    uint64_t group_image_hi   = 0;
     pd->mem_stage_valid  = 0;
     pd->mem_stage_num    = 0;
     pd->mem_stage_a0     = 0;
@@ -3974,11 +4023,10 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
     pd->mem_stage_a2     = 0;
     pd->mem_stage_a3     = 0;
     if (personality == PROC_PERSONALITY_LINUX) {
-        pd->linux_heap_base  = stack_base + (uint64_t)stk_pages * 4096;
-        pd->linux_heap_limit = pd->linux_heap_base
-                             + ((m.budget_mem_bytes + 4095ULL) / 4096ULL)
-                               * 4096ULL;
-        pd->linux_brk_cur    = pd->linux_heap_base;
+        group_heap_base  = stack_base + (uint64_t)stk_pages * 4096;
+        group_heap_limit = group_heap_base
+                         + ((m.budget_mem_bytes + 4095ULL) / 4096ULL)
+                           * 4096ULL;
         /* E7 increment 20: a linked ET_EXEC's image pages are at their
          * p_vaddr (0x400000 for the census/firstuser builds), inside the
          * child's shared identity map — NOT in the flat mapper's image
@@ -3986,15 +4034,15 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
          * image's pages from the rest of that map; the flat path leaves it
          * zero, because there the window IS the image. */
         if (image_is_elf) {
-            pd->linux_image_lo = elfinfo.load_lo;
-            pd->linux_image_hi = elfinfo.load_hi;
+            group_image_lo = elfinfo.load_lo;
+            group_image_hi = elfinfo.load_hi;
         }
-        /* E7 increment 16: the anonymous-map cursor is born at the
-         * span's top — the sidecar ledger's mtop is the policy twin —
-         * so brk grows up from the base and a granted mmap descends
-         * from the limit, and the two can never meet: each verdict
-         * re-checks against its OWN copy of both cursors. */
-        pd->linux_mmap_top   = pd->linux_heap_limit;
+        /* E7 increment 16: the anonymous-map cursor is born at the span's
+         * top — the sidecar ledger's mtop is the policy twin — so brk grows
+         * up from the base and a granted mmap descends from the limit, and
+         * the two can never meet: each verdict re-checks against its OWN copy
+         * of both cursors. linux_group_stamp_memory() sets brk = base and
+         * mmap_top = limit beside these numbers. */
     }
     if (m.name_len > 0) {
         /* Use the manifest's NAME record for the debug name. */
@@ -4148,6 +4196,26 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
             pd->linux_stack_poison = (uint32_t)poison_bytes;
         }
     }
+    /* E7 TG-1 I1: a LINUX child becomes a group of one, here — after its
+     * identity (pid/name/cr3/user entry) is built and before it is
+     * schedulable. The group owns the page table and the cap table (the
+     * latter still the leader's until I2 extends membership); the descriptor
+     * carries the group index. A group-table exhaustion refuses the create
+     * rather than releasing a task whose shared state has no owner. */
+    if (personality == PROC_PERSONALITY_LINUX) {
+        if (linux_group_create(pd) != 0) {
+            kernel_serial_printf(
+                "[CS] CAP_ECONFLICT: no free Linux thread group for pid=%u\n",
+                pd->pid);
+            free_contiguous_frames_for_partition(linux_stack_phys, stk_pages,
+                                                  child_partition);
+            user_destroy_page_table(new_cr3);
+            pd->cr3 = 0;
+            return CAP_ECONFLICT;
+        }
+        linux_group_stamp_memory(pd, group_heap_base, group_heap_limit,
+                                 group_image_lo, group_image_hi);
+    }
     pd->owner_uid  = parent->owner_uid;
     pd->parent_pid = parent_pid;
     pd->partition_id = child_partition;
@@ -4233,6 +4301,16 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
         proc_count--;
         return (int)ch_r;
     }
+
+    /* P1-A: this messenger channel IS the Linux group's forward pair, so the
+     * pid it was minted towards is the group's far end — stamped here, by the
+     * one create that made the pair, and read back by cap_linux_peer() when a
+     * clone mints a thread's own pair. Deriving it later from a channel
+     * endpoint cannot tell this pair from the console pair the manifest may
+     * wire next, and finishes every clone in an environment whose second
+     * answer is the wrong sidecar. */
+    if (personality == PROC_PERSONALITY_LINUX)
+        linux_group_stamp_forward_peer(pd, parent_pid);
 
     /* Mint CAP_MEM capabilities from the manifest into the child's table.
      * The manifest's size is in BYTES (Phase 2 §2.2); convert to whole
@@ -4576,7 +4654,9 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
      * that boot, so the sidecar world must not try to drive either. */
     *(uint32_t*)(bib_buf + bib_off) = bib_flags |
         (env_console_wired ? SIDECAR_BIB_FLAG_ENV_CONSOLE : 0u) |
-        ((m.flags & SIDECAR_MANIFEST_FLAG_GATE) ? SIDECAR_BIB_FLAG_GATE : 0u);
+        ((m.flags & SIDECAR_MANIFEST_FLAG_GATE) ? SIDECAR_BIB_FLAG_GATE : 0u) |
+        ((m.flags & SIDECAR_MANIFEST_FLAG_E3_PROFILE) ?
+            SIDECAR_BIB_FLAG_E3_PROFILE : 0u);
     bib_off += 4;
     /* E6 (BIB v3): the sidecar's OWN identity — its pid and, when its NAME is
      * an environment's name, the index the console registry will file it
@@ -4801,6 +4881,39 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
                                         stack_base,
                                         stack_base + (uint64_t)stk_pages * 4096,
                                         bib_n_caps);
+        /* TG-2a: the group itself exists by now (linux_group_create above);
+         * stamp its identity into the same record slot. This is the leader's
+         * slot, indexed 0 by construction. */
+        (void)env_ckpt_linux_group_stamp(parent->partition_id, parent->name,
+                                         pd->name, pd->tgid,
+                                         pd->thread_index,
+                                         pd->is_group_leader);
+    }
+
+    /* TG-2d: the replay's record may name siblings this create did not make.
+     * Build them now, under the leader's group and one root, while every one
+     * of them is still HELD. The payload adopts each by (group, thread index)
+     * and the environment service releases the whole set in one pass. A
+     * record with no siblings is the single-task path byte for byte. */
+    if (personality == PROC_PERSONALITY_LINUX && parent &&
+        pd->restore_held && cap_linux_hold_has(child_partition)) {
+        uint16_t indexes[ENV_CKPT_MAX_THREADS];
+        int n_sib = env_ckpt_linux_group_restore_indexes(
+            parent->partition_id, pd->name, pd->tgid,
+            indexes, ENV_CKPT_MAX_THREADS);
+        if (n_sib < 0) {
+            kernel_serial_printf(
+                "[SIDECAR] restore group %u: sibling indexes refused by the "
+                "record — the replay will refuse this group by name\n",
+                pd->tgid);
+        } else if (n_sib > 0 &&
+                   linux_restore_group_siblings(pd, indexes,
+                                                (uint32_t)n_sib) != 0) {
+            kernel_serial_printf(
+                "[SIDECAR] restore group %u: %d held sibling(s) could not be "
+                "built — the replay will refuse this group by name\n",
+                pd->tgid, n_sib);
+        }
     }
 
     /* Return the parent's CHAN_R (for receiving the child's first reply). */
@@ -4881,6 +4994,23 @@ int cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
     int n_w = 0, n_r = 0;
     uint16_t found_w = CAP_NONE, found_r = CAP_NONE;
     if (cti < 0 || !out_ch_w || !out_ch_r) return -1;
+    /* P1-A: a CLONED thread carries its own pair's slots, and that is the one
+     * answer for it — the table now holds every sibling's pair too, and the
+     * shape rule below cannot tell them apart. */
+    for (int pi = 0; pi < PROC_MAX; pi++) {
+        if (!proc_table[pi].active || proc_table[pi].pid != pid) continue;
+        if (proc_table[pi].linux_pair_owned &&
+            proc_table[pi].linux_ch_w != CAP_NONE &&
+            proc_table[pi].linux_ch_r != CAP_NONE) {
+            *out_ch_w = proc_table[pi].linux_ch_w;
+            *out_ch_r = proc_table[pi].linux_ch_r;
+            return 0;
+        }
+        break;
+    }
+    /* The leader: its pair is the one minted at create, identified by an
+     * endpoint — after a clone the count-based rule below would see N+1. */
+    if (cap_linux_group_pair(pid, out_ch_w, out_ch_r) == 0) return 0;
     for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
         uint64_t w = cap_tables[cti].slots[si].word;
         if (!cap_word_valid(w)) continue;
@@ -4903,6 +5033,112 @@ int cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
     *out_ch_w = found_w;
     *out_ch_r = found_r;
     return 0;
+}
+
+/* ─── P1-A: the per-thread forward pair ───────────────────────────────────
+ * The group's pair connects the environment's sidecar (end0) to the Linux
+ * task's cap table (end1), minted by cap_chan_create at create time. A
+ * thread's own pair is the same two principals, minted afresh for that tid:
+ * one interpreter per channel, which is what retires the group-wide lease.
+ *
+ * `cap_linux_peer` returns the far end the CREATE stamped on the group
+ * (linux_group_stamp_forward_peer, at the messenger mint), never a pid
+ * re-derived from a channel endpoint. The scan could not tell the group pair
+ * from any other channel the leader owns — the manifest's console pair is
+ * wired into the same table — and a wrong peer is not merely imprecise: the
+ * mint has to bind a cap table for it, and once the 16-table budget is spent
+ * every clone degrades with CAP_ETABLEFULL (measured on the gate tenant).
+ * The stamp goes in with the pair, so it names the sidecar that actually
+ * answers that pair, including across a sidecar respawn. */
+int cap_linux_peer(uint32_t leader_pid, uint32_t* out_peer) {
+    uint32_t peer;
+
+    if (!out_peer) return -1;
+    *out_peer = 0;
+    peer = linux_group_forward_peer(leader_pid);
+    if (peer == 0) return -1;   /* no group pair: nothing to hang a pair off */
+    *out_peer = peer;
+    return 0;
+}
+
+/* The group's own pair, by identity rather than by count: the channel whose
+ * endpoint is this pid was minted at create, so it is the pair the sidecar
+ * already answers. A group's table also holds every thread's pair after the
+ * first clone, and this is what keeps "the group's pair" meaningful when
+ * there are N+1 of them (the pure shape rule in find_channels is a
+ * CREATE-time check and stays a create-time check). */
+int cap_linux_group_pair(uint32_t leader_pid, uint16_t* out_w,
+                         uint16_t* out_r) {
+    int cti = cap_table_index(leader_pid);
+    uint16_t found_w = CAP_NONE, found_r = CAP_NONE;
+    uint32_t want_chan = 0xFFFFFFFFu;
+    int have = 0;
+
+    if (out_w) *out_w = CAP_NONE;
+    if (out_r) *out_r = CAP_NONE;
+    if (cti < 0 || !out_w || !out_r) return -1;
+    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
+        uint64_t w = cap_tables[cti].slots[si].word;
+        uint32_t oid;
+        struct CapObject* o;
+        struct CapChannel* ch;
+
+        if (!cap_word_valid(w)) continue;
+        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_R) continue;
+        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_RECV)) continue;
+        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
+        o = cap_object_get(oid);
+        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
+        if (o->chan_id >= CAP_CHAN_MAX) continue;
+        ch = &cap_channels[o->chan_id];
+        if (!ch->active) continue;
+        if ((uint32_t)ch->end0_pid != leader_pid &&
+            (uint32_t)ch->end1_pid != leader_pid) continue;
+        found_r = (uint16_t)si;
+        want_chan = o->chan_id;
+        have = 1;
+        break;
+    }
+    if (!have) return -1;
+    for (int si = 0; si < CAP_TABLE_ENTRIES; si++) {
+        uint64_t w = cap_tables[cti].slots[si].word;
+        uint32_t oid;
+        struct CapObject* o;
+
+        if (!cap_word_valid(w)) continue;
+        if (((w >> CAP_TYPE_SHIFT) & CAP_TYPE_MASK) != CAP_TYPE_CHAN_W) continue;
+        if (!((w >> CAP_PERM_SHIFT) & CAP_PERM_SEND)) continue;
+        oid = (uint32_t)((w >> CAP_OBJ_SHIFT) & CAP_OBJ_MASK);
+        o = cap_object_get(oid);
+        if (!o || o->kind != CAP_OBJ_KIND_CHAN) continue;
+        if (o->chan_id != want_chan) continue;
+        found_w = (uint16_t)si;
+        break;
+    }
+    if (found_w == CAP_NONE) return -1;
+    *out_w = found_w;
+    *out_r = found_r;
+    return 0;
+}
+
+/* Mint one thread's pair. The near end is `tid`, whose cap table IS the
+ * group's (cap_table_index resolves a member to the leader), so both ends
+ * land where the forward path already looks. Returns 0 or a CAP_* status;
+ * on a refusal nothing is left behind (cap_chan_create rolls its own
+ * partial mint back) and every out-parameter stays CAP_NONE. */
+int cap_linux_thread_pair(uint32_t leader_pid, uint32_t tid,
+                          uint16_t* out_w, uint16_t* out_r,
+                          uint16_t* out_far_r, uint16_t* out_far_w) {
+    uint32_t peer = 0;
+
+    if (out_w) *out_w = CAP_NONE;
+    if (out_r) *out_r = CAP_NONE;
+    if (out_far_r) *out_far_r = CAP_NONE;
+    if (out_far_w) *out_far_w = CAP_NONE;
+    if (!out_w || !out_r || !out_far_r || !out_far_w) return CAP_EINVAL;
+    if (cap_linux_peer(leader_pid, &peer) != 0 || peer == 0)
+        return CAP_ERR_PROTO;   /* no group pair: nothing to hang a pair off */
+    return cap_chan_create(peer, tid, out_far_r, out_far_w, out_r, out_w);
 }
 
 /* ─── sys_sls_create_sidecar ──────────────────────────────────────────────── */
