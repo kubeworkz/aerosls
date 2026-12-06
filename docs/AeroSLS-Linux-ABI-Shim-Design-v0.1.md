@@ -980,7 +980,7 @@ trip; this increment has both).
 **Host teeth.** `tests/linux_personality_host_test.c` 42 → **52 checks**
 (the census's own measured `0x47a1a8` must pass its own gate; the
 all-ones value must not; the predicate needs BOTH words). Guard 29 →
-**36 clauses** (set L: single writer, gate baseline, slot clear,
+**36 clauses** in that run (set L: single writer, gate baseline, slot
 switch-in, the stage/apply ordering *with the write strictly after the
 deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed** in
 that run (seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
@@ -1134,7 +1134,7 @@ clean in both, with §5.3's latch (`9E ok` → `BB -> ENOSYS`) and
 **Teeth.** Host test 67 checks (+15: seven plan cases including the
 count-0-before-canonicality rule and the wrap-around span, eight copy
 cases over fake 4 KiB-aligned tables — each flag refusal named).
-Guard clause set M, 43 clauses total (+7: contracts, the cross-header
+Guard clause set M, 43 clauses total in that run (+7: contracts, the cross-header
 chunk arithmetic, the dispatcher's plan→describe→copy→arm→forward
 order, the forward's message path, the copy's three boundaries plus
 "allocates nothing", the fd table's born stdio and pinned EBADF, the
@@ -1269,7 +1269,7 @@ span agreed with.
 branches, the verdict's every arm — denial echo, no-op, grant, the
 exact-limit grant, the unaligned grant, the live-page-never-remapped
 rule, past-limit, shrink, foreign `rax`, below-base — and the frame
-reader against fake tables). Guard clause set N, 52 clauses (+9: the
+reader against fake tables). Guard clause set N, 52 clauses in that run (+9: the
 contracts; the slot-reuse clear; the span's two derivations keyed on
 the personality; W|X at both ends; the stage/apply seam through the
 verdict; partition-charged, zero-filled, NX frames; the unwind; the
@@ -5591,7 +5591,7 @@ Everything this document asserts about the tree, with its source:
 | No Linux personality field on `struct ProcessDescriptor` | numbers cannot be interpreted at all (§2.2) | **LANDED** — increment 2 (§10.6): `PROC_PERSONALITY_SLS`/`_LINUX` in `kernel/linux_abi.h`, the descriptor's `personality` reset by `proc_clear_resume_state()` and stamped inside `cap_create_sidecar_in_personality()` before the HELD release, so a schedulable task never carries the wrong one; `tests/linux_personality_host_test.c`, guard clauses E/F |
 | Six argument registers not captured by the trap path | every forwarded syscall gets wrong arguments (§3.4) | **LANDED** — increments 2 and 13: `PerCPUData.linux_args[6]` at `[gs:0x50..0x80)` is written by `syscall_entry_stub` before its first call with the offsets frozen by `_Static_assert`s (§10.6), and `syscall_return_path` restores all six before `sysret` (§10.13's register wall); `tests/linux_personality_host_test.c` pins the request ABI as literals, guard clauses C/C1 |
 | No initial stack/auxv builder | static libc start-up fails before `main` (§5.2) | **LANDED** — increment 7 (§10.12): `linux_initial_stack_build()` writes the argc/argv/envp/auxv image with child-vaddr pointers into one partition-charged region (8 KiB floor, entropy refusal rather than a zero-filled `AT_RANDOM`); `tests/linux_initial_stack_host_test.c` (40 checks at increment 7; 46 `CHECK` sites today), clauses O3/O4 with teeth t44–t46, and the later `ARGENV` record carried the real argv (clauses O6/O7) |
-| No `MSR_IA32_FS_BASE` handling | TLS setup fails; musl/glibc binaries die early (§5.3) | **LANDED** — increment 4 (§10.9): `ProcessDescriptor.fs_base` with its stage/grant, `user_write_fs_base()` as the only writer after the gate's zero baseline, loaded on every switch-in and cleared at slot reuse; host test 52 checks at increment 4 (242 CHECK sites today), guard set L (36 clauses) with teeth t18–t24, live proof `evidence/e7_fs_base_shipped.log` |
+| No `MSR_IA32_FS_BASE` handling | TLS setup fails; musl/glibc binaries die early (§5.3) | **LANDED** — increment 4 (§10.9): `ProcessDescriptor.fs_base` with its stage/grant, `user_write_fs_base()` as the only writer after the gate's zero baseline, loaded on every switch-in and cleared at slot reuse; host test 52 checks at increment 4 (242 CHECK sites today), guard set L (36 clauses in that run) with teeth t18–t24, live proof `evidence/e7_fs_base_shipped.log` |
 | No `brk`/`mmap`/`munmap` → budget mapping (`brk` landed, increment 6, §10.11; the anonymous-map half at increment 16; `munmap` at increment 25) | a freed arena would keep its frames until teardown, and a malformed range could walk pages this task never owned | E7, §5.4 — **LANDED**: increment 16 answered the measured allocator's guard page (FIXED PROT_NONE, replace + invlpg) and its RW arenas (the descending cursor, both ends re-checking) from the budget span, and increment 25 answers `munmap` with the same first-trap/verdict discipline — the apply frees every present USER leaf back to the partition, a double unmap is success, and neither cursor moves. The on-target probe block ran in a real E3 boot (the 16-byte marker, with no marker-404 line; `evidence/e7_munmap_live.log`), so no remainder |
 | `elf64_map_blob` assumes every PT_LOAD's `p_vaddr` is page-aligned | a libc-linked binary with a non-aligned RW LOAD reads every global in it 0x370 bytes off and dies at `rip=0x28` before `main` — measured, §10.13's step 0 | **LANDED** — increment 8's step 1: page-base anchor + lead-offset copy, host teeth E8a, guard clause O8 with teeth t53/t54, measured past `main` |
 | No `CR4.OSFXSR` written anywhere (the IDT's vector-7 gate existed all along — `idt.c`, SIMI Phase 10; `vecstore.c`'s comment saying otherwise is stale), no `xsetbv` | any ring-3 SSE instruction is #UD — every real libc and every Rust binary dies at its first vector op (measured: musl `abort`'s `pxor`, §10.13's step-1 run) | **LANDED** — increment 9: `CR4.OSFXSR\|OSXMMEXCPT` + `CR0.MP` armed on the BSP ahead of the trap gate, `fninit` + 0x1F80 `ldmxcsr`, CPUID refusal by name; host teeth `tests/fpu_enable_host_test.c` (40 checks in that run; 47 `check()` sites today), guard clause Q with teeth t70–t75, measured past `pxor` into `abort`'s tail (§10.13's step 2). **Remainder:** `xsetbv`/`CR4.OSXSAVE` are absent by decision — named, and dormant with the lazy path |
