@@ -4004,7 +4004,7 @@ it fails in the handler rather than here.
   trip, the EINTR/`SA_RESTART` split, and the deliberate-absence assertion);
   `tests/linux_personality_check.sh` clauses **P–P4**; four new teeth in
   `tests/linux_personality_check_smoke.sh` (offset edited, rip assert dropped,
-  entry-align case removed, dispatch smuggled in) — 139 teeth total, all
+  entry-align case removed, dispatch smuggled in) — 139 teeth in that run, all
   biting. `make x86-iso` still builds.
 
 **What increment 27 needs before a live arm is worth wiring**: the
@@ -4062,9 +4062,9 @@ rule in two languages, and `rt_sigreturn` remains `LSC_UNKNOWN` with no
 dispatcher mention (clauses P2, P4), which is the one thing this increment is
 not allowed to fake.
 
-**Evidence**: `tests/linux_sigdeliver_host_test.c` (32 checks — the decoder's
-three refusals, six si_addr cases, and a real delivery through fake page
-tables: entry shape, pretcode, sigcontext, `cs = 0x33`, the composed mask
+**Evidence**: `tests/linux_sigdeliver_host_test.c` (32 checks in that
+run — the decoder's three refusals, six si_addr cases, and a real delivery
+through fake page tables: entry shape, pretcode, sigcontext, `cs = 0x33`, the composed mask
 `0x406` with and without `SA_NODEFER`, `-EFAULT` on a read-only and on an
 unmapped stack with the sentinel untouched); the sidecar's
 `a_parked_forward_is_woken_only_by_a_handler_without_sa_restart` (six cases,
@@ -4832,8 +4832,9 @@ mask it moved to and the reply hook commits it on a consent only — the
 sidecar still answers every unblock it answered before, and the kernel's
 copy finally follows the thread's own blocks.
 
-**Evidence.** `tests/linux_sig_mask_host_test.c` (22 checks, links the real
-`linux_abi.c`): the gate's four corners — trap frame answers, a
+**Evidence.** `tests/linux_sig_mask_host_test.c` (22 checks in that run,
+links the real `linux_abi.c`): the gate's four corners — trap frame
+answers, a
 sidecar-entered frame and a bare task do not — and the arithmetic, including
 the two bases disagreeing (`BLOCK` of 0x2 is 0x402 from the handler's set and
 0x2 from the stale one), a foreign `how` leaving the output untouched, and
@@ -4925,7 +4926,7 @@ the sidecar answers the reveal, and the two must not be swapped.
 delivery inside a trap handler still nests two frames), and `pending` is
 still a bitmask with `tkill` as its only producer.
 
-**Evidence.** `tests/linux_sig_mask_host_test.c` (39 checks now — 22 from
+**Evidence.** `tests/linux_sig_mask_host_test.c` (39 checks then — 22 from
 §10.28, 17 here): the reveal predicate both ways, the live arm's own numbers
 (SIGTERM blocked before the fault, freed from a 0x4400 handler mask), BLOCK
 and identity owing no probe, a `SETMASK` that drops blocked bits owing one,
