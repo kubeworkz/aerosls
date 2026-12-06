@@ -832,8 +832,8 @@ cap-family host test's documented build command now also links
 `kernel/linux_abi.c`, because a refusal can be produced anywhere and
 the map must therefore be linkable everywhere. Verified in this
 increment: guard 29/29 (exit 0), smoke 18/18 in that run (exit 0), the
-personality
-host test 42/42, `tests/run_all.sh` over every `*_host_test.c` green,
+personality host test 42/42, `tests/run_all.sh` over every
+`*_host_test.c` green,
 `tests/env_storage_durable_check.sh` green standalone, and the touched
 TUs syntax-check clean under freestanding flags; the sidecar archives
 were re-packed after the `user/` changes invalidated their stamps.
@@ -1768,8 +1768,7 @@ depended on avoiding.
 Host teeth: `tests/fpu_enable_host_test.c`, 40 checks in that run, green
 — the bit arithmetic over 4000 seeded inputs plus the SDM's literal
 values; the enable's EMITTED order read back from `gcc -O0 -S` of the
-real
-`lazy_fpu.c` (CR4 write before CR0 before `fninit` before `ldmxcsr`,
+real `lazy_fpu.c` (CR4 write before CR0 before `fninit` before `ldmxcsr`,
 the 8064 = 0x1F80 immediate present); and the wiring (the `kernel.c`
 call ahead of `syscall_gate_init`, the vector-7 chain end to end, the
 dormancy claim). Mutations bite: deleting the CR4-write assignment
@@ -2006,7 +2005,7 @@ that run;
 personality guard held in that run (74 clauses); smoke 75/75 in that run;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
-green (12 of them `linux::tests`).
+green in that run (12 of them `linux::tests`).
 
 **Step 3's reply payload — DONE, measured: the oldact/oldset refusals
 retire, and the SIGPIPE assert is gone from the run.** The copy-IN
@@ -2090,8 +2089,8 @@ the stage never staged, the consume deleted, the slot-reuse clear
 deleted, the clamp dropped from the shape gate, the writable check
 deleted, the sidecar bound inverted, the payload never sent, the
 host-test section deleted, and the retired ENOSYS re-added. Smoke
-**85/85**; the sidecar crate's `linux::` tests **12/12** in that run (41 `#[test]`
-functions in `linux.rs` today; the oldact
+**85/85** in that run; the sidecar crate's `linux::` tests **12/12** in that
+run (41 `#[test]` functions in `linux.rs` today; the oldact
 and oldset twins rewritten to their payload shapes, the query branch,
 and the capture-before-mutation case).
 
@@ -2128,9 +2127,10 @@ increment owns is the seam behind it: 13/14 answer, payload crosses,
 refusals by name are nothing left in the run.
 
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
-pre-existing skips in that run; personality guard all **81** clauses hold; smoke
-**85/85**; host test **131/131**; `stack_frame_budget_check` 234
-files PASS; `sidecar_stamp_check` PASS (archives repacked from these
+pre-existing skips in that run; personality guard held in that run (81
+clauses); smoke **85/85** in that run; host test **131/131** in that run;
+`stack_frame_budget_check` PASS at 234 files (238 today);
+`sidecar_stamp_check` PASS (archives repacked from these
 sources); `script_conventions_check` 0 violations; `make x86-iso-e3`
 RC=0; the sidecar crate's tests 12/12 in that run; and `tests/run_checks.sh`
 **45 PASS / 1 FAIL / 7 SKIP** in that run (75 `*_check.sh` guards
@@ -2371,10 +2371,9 @@ t107 strips them (excerpt clamped to zero, request dropped from the
 refusal).
 
 **Suite for this increment.** guard **89 clauses** in that run; smoke
-**93/93** in that run;
-the sidecar crate's `linux::` tests **12/12** in that run;
-`selfhost-bootimage`
-and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
+**93/93** in that run; the sidecar crate's `linux::` tests **12/12** in
+that run; `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed,
+archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
 **45 PASS / 1 FAIL / 7 SKIP** in that run — the environmental census
 FAIL and
@@ -2571,7 +2570,7 @@ The compiler cannot catch that class (both forms are valid C), so
 V2 now pins the else's LEVEL as a whole line and tooth t120
 reproduces the mis-hang.
 
-**Suite for this increment.** guard **98 clauses** (V, 9 new);
+**Suite for this increment.** guard **98 clauses** in that run (V, 9 new);
 smoke **106/106** in that run (t108–t120); the sidecar crate's `linux::` tests
 **17/17** in that run (+5: the cursor's descent, the FIXED echo, the word-shape
 ladder, both cursors against each other, the hex instrument);
