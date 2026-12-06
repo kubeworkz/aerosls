@@ -691,8 +691,8 @@ redden naming its clause: a capture deleted, a capture redirected onto a
 frozen `syscall_regs` offset, the static assert dropped, the predicate
 inverted to SLS, the branch dead-coded, the spawn's LINUX argument
 dropped, the slot reset deleted, the authority gate neutralised — plus a
-restore check on the real tree. Verified: guard 18/18 (exit 0); smoke
-9/9 including the restore (exit 0); the five touched TUs
+restore check on the real tree. Verified: guard 18/18 in that run (exit 0);
+smoke 9/9 including the restore (exit 0); the five touched TUs
 (`cap.c`, `process.c`, `syscall_dispatch.c`, `linux_abi.c`,
 `user_paging.c`) syntax-check clean under freestanding flags.
 
@@ -830,7 +830,8 @@ which its own comment already says is the rule), and each
 cap-family host test's documented build command now also links
 `kernel/linux_abi.c`, because a refusal can be produced anywhere and
 the map must therefore be linkable everywhere. Verified in this
-increment: guard 29/29 (exit 0), smoke 18/18 (exit 0), the personality
+increment: guard 29/29 (exit 0), smoke 18/18 in that run (exit 0), the
+personality
 host test 42/42, `tests/run_all.sh` over every `*_host_test.c` green,
 `tests/env_storage_durable_check.sh` green standalone, and the touched
 TUs syntax-check clean under freestanding flags; the sidecar archives
@@ -980,7 +981,7 @@ trip; this increment has both).
 all-ones value must not; the predicate needs BOTH words). Guard 29 →
 **36 clauses** (set L: single writer, gate baseline, slot clear,
 switch-in, the stage/apply ordering *with the write strictly after the
-deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed**
+deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed** in that run
 (seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
 clear, deleted switch-in, deleted apply, cmd word dropped, bound widened
 to any u64). Three host tests that link `process.c` gained the weak
