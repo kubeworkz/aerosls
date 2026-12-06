@@ -1684,7 +1684,7 @@ permissions. Host teeth: a new **E8a** section in
 segment sits 0x370 into its page and asserts the bytes at their linked
 vaddr, the page's leading bytes zero, the BSS tail zero, the flags
 intact and the shared-page refusal — it **FAILs three ways against the
-old mapper and passes with the fix** (403 checks now). Guard clause
+old mapper and passes with the fix** (403 checks in that run). Guard clause
 **O8**, teeth **t53/t54**.
 
 The measurement — E3 boot, `e3_multi_env_boot_check.sh` RC=0:
@@ -2222,7 +2222,7 @@ untouched, the capture's snapshot, the two-by-two re-stamp counts,
 the struct field, the host pins; smoke **85 → 91** (t100–t105:
 restore deleted, capture read deleted, re-stamp load deleted, struct
 field dropped, layout pins deleted, a restore written through `rax`);
-the cap_create host test **407 checks** (+4, the P1 layout pins);
+the cap_create host test **407 checks in that run** (+4, the P1 layout pins);
 `stack_frame_budget_check` **PASS at 234 files (238 today)**.
 
 The measurement — E3 harness RC=0 (`e3_multi_env_boot_check.sh`, both
@@ -2386,7 +2386,7 @@ are untouched.
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
 pre-existing skips (the three tests that `#include process.c` back to
 green under the constraint fix); personality guard all **87 clauses**
-hold; smoke **91/91**; the cap_create host test **407 checks** (+4);
+hold; smoke **91/91**; the cap_create host test **407 checks in that run** (+4);
 `stack_frame_budget_check` PASS at 234 files (238 today);
 `sidecar_stamp_check` PASS
 (archives repacked — `sls.h` is in the pack's source set);
