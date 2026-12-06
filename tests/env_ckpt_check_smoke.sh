@@ -49,6 +49,9 @@ SEED_FILES=(
     kernel/env_service.c
     kernel/stream.h
     tests/partition_host_stubs.h
+    # The guard's P1a wiring clause reads this host test (and ABORTs without
+    # it), so a faithful copy of the tree needs it exactly as the guard does.
+    tests/env_ckpt_host_test.c
 )
 
 seed() {   # seed <dir>

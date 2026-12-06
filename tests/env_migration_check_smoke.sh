@@ -88,6 +88,9 @@ SEED_FILES=(
     user/shell.c
     tests/env_migration_check.sh
     tests/env_migrate_host_test.c
+    # AC's both halves read this host test (the stamp-ahead case and its far
+    # side); without it the clause reports the pin as gone rather than absent.
+    tests/checkpoint_recovery_host_test.c
     tests/partition_migrate_phase6_host_test.c
     tests/partition_migrate_default_path_host_test.c
 )

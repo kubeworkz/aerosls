@@ -32,6 +32,10 @@ FILES=(
     kernel/process.c
     kernel/cap.c
     kernel/syscall_dispatch.c
+    # F7/F7b read the checkpoint payload's header and capture path — the
+    # guard names them "missing" in its own failure text when they are absent.
+    kernel/env_payload.h
+    kernel/env_payload.c
     kernel/chan.c
     user/sidecar/src/linux.rs
     user/sidecar/src/entry.rs

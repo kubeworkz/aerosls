@@ -101,6 +101,12 @@ SEED_FILES=(
     net/http.c
     tests/partition_host_stubs.h
     tests/payload_host_stubs.h
+    # The restore guard reads both host tests: env_ckpt's for its P1a wiring
+    # clause (a missing one ABORTs), env_payload's for T7's "every entry point
+    # is driven" clause (a missing one is reported as a test that exercises
+    # nothing). Neither is a build dependency; both are read as text.
+    tests/env_ckpt_host_test.c
+    tests/env_payload_host_test.c
     Makefile
 )
 

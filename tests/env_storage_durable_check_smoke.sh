@@ -103,6 +103,12 @@ trap 'cleanup; exit 1' TERM INT
 # every tooth and dilute the attribution). Kept in one list so a tooth can
 # never pass because the copy it mutated was missing something the guard
 # needed.
+#
+# kernel/syscall_dispatch.h is not in that closure: it is here because S10's
+# ceiling is read from kernel/*.h's SYS_SLS_ numbers and S10j greps this very
+# header for 329. It went missing from this list when S10j landed (#85), so
+# every tooth tree read the ceiling as 328 (cap.h's spawn) and S10j as absent
+# — two failures that named the fixture's gap, not the code's.
 SEED_FILES=(
     kernel/env_storage.h
     kernel/env_storage.c
@@ -116,6 +122,7 @@ SEED_FILES=(
     kernel/rowstore.h
     kernel/env_proto.h
     kernel/syscall_dispatch.c
+    kernel/syscall_dispatch.h
     kernel/cap.c
     kernel/cap.h
     kernel/partition.h
