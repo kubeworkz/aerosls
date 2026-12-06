@@ -606,7 +606,7 @@ test §10.1 named:
   overlaps 105/160/320 are UNKNOWN: no entry, no semantics, no path to a
   `SYS_` arm. The table's length is pinned to the row count, so a future
   census run that adds a syscall reddens here until the table grows.
-- `tests/linux_initial_stack_host_test.c` — 40 checks over a poisoned
+- `tests/linux_initial_stack_host_test.c` — 46 `CHECK` sites over a poisoned
   region: the canonical psABI image (argc lowest, strings highest — the
   first draft of the builder was inverted, and the pointer-walk is what
   caught it), §5.2's thirteen required `AT_*` each present exactly once
