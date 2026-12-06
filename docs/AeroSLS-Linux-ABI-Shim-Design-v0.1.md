@@ -1818,7 +1818,8 @@ byte-for-byte present in `boot_cap.log` from before this increment:
 pre-existing, not this gate's.)
 
 Suite after the change: `run_all` 127 passed / 0 failed / 2
-pre-existing skips (the new host test among them); personality guard
+pre-existing skips in that run (the new host test among them; the glob
+holds 142 `*_host_test.c` files today); personality guard
 all clauses hold including Q1–Q4; smoke 61/61;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0.
@@ -1904,7 +1905,8 @@ set, met at the first `tkill` with no `[FAULT]` line anywhere in the
 firstuser's run. What remains ENOSYS in that run is `poll` (7) alone
 (the line first annotated `munmap` here; corrected at increment 11
 below — Linux's number 7 is poll, and munmap never fires in the run).
-Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
+Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
+that run;
 personality guard held in that run (70 clauses); smoke 69/69;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
@@ -1997,7 +1999,8 @@ ENOSYS the task still sees is a first-trap refusal printed beside its
 trigger, and both triggers are one sentence — §10.10's copy-IN gap,
 whose landing (step 3's `linux_user_copy_in` and the reply payload) is
 now the single MEASURED wall between this run and the workload's own
-code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips;
+code. Suite: `run_all` 127 passed / 0 failed / 2 pre-existing skips in
+that run;
 personality guard held in that run (74 clauses); smoke 75/75;
 `script_conventions_check` 0 violations; `stack_frame_budget_check`
 PASS at 234 files (238 today); `make x86-iso-e3` RC=0; the sidecar crate's tests
@@ -2122,7 +2125,7 @@ increment owns is the seam behind it: 13/14 answer, payload crosses,
 refusals by name are nothing left in the run.
 
 **Suite for this increment.** `run_all` 127 passed / 0 failed / 2
-pre-existing skips; personality guard all **81** clauses hold; smoke
+pre-existing skips in that run; personality guard all **81** clauses hold; smoke
 **85/85**; host test **131/131**; `stack_frame_budget_check` 234
 files PASS; `sidecar_stamp_check` PASS (archives repacked from these
 sources); `script_conventions_check` 0 violations; `make x86-iso-e3`
@@ -2566,7 +2569,7 @@ smoke **106/106** (t108–t120); the sidecar crate's `linux::` tests
 ladder, both cursors against each other, the hex instrument);
 `linux_personality_host_test` **161 checks** (+56: the ladder's
 totality, every forged-grant arm of the verdict, the brk cap);
-`run_all` **127 passed / 0 failed / 2 pre-existing skips**;
+`run_all` **127 passed / 0 failed / 2 pre-existing skips in that run**;
 `selfhost-bootimage` and `x86-iso-e3` RC=0 (user/ changed, archives
 repacked); E3 harness OK on the final binaries (both traces above);
 `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** — the
