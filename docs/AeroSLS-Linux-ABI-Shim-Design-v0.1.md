@@ -815,9 +815,9 @@ Because A–H (routing) and I–K (delivery) are one branch, they are one
 guard: each half could be green alone while the seam between them is
 broken.
 
-Its smoke (`tests/linux_personality_check_smoke.sh`) proves **17 teeth
-+ the restore check (18/18 in that run, exit 0)** on copies — the nine new ones,
-each a plausible future edit: the post deleted (a park nothing wakes),
+Its smoke (`tests/linux_personality_check_smoke.sh`) proves, in that run,
+**17 teeth + the restore check** (18/18, exit 0) on copies — the nine new
+ones, each a plausible future edit: the post deleted (a park nothing wakes),
 the arm stamp deleted (the mid-forward sysret handoff), the in-flight
 gate inverted, the reply's status returned raw instead of mapped, the
 num-echo check dead-coded, the entry loop's service call unhooked, the
@@ -1141,7 +1141,7 @@ Guard clause set M, 43 clauses total in that run (+7: contracts, the cross-heade
 chunk arithmetic, the dispatcher's plan→describe→copy→arm→forward
 order, the forward's message path, the copy's three boundaries plus
 "allocates nothing", the fd table's born stdio and pinned EBADF, the
-sidecar's payload invariant and console hand-off). Smoke 32 (+7 teeth:
+sidecar's payload invariant and console hand-off). Smoke 32 in that run (+7 teeth:
 oversized chunk, detached copy, dropped clamp, a send that hard-codes 72,
 the USER check deleted, drifted E_BADF, dead-coded payload check), plus
 the updated I1/K teeth for the widened forward and the handed console.
