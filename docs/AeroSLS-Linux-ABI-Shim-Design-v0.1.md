@@ -4095,7 +4095,7 @@ is exact; a fault-derived one is not yet), and the *reveal* path —
 `rt_sigprocmask` unblocking a pending handler-disposed signal — still refuses
 by name rather than delivering from inside that syscall.
 
-**Evidence**: `tests/linux_sigdeliver_host_test.c` now 38 checks (the park
+**Evidence**: `tests/linux_sigdeliver_host_test.c` now 49 checks (the park
 bridge's read/install round trip, both short-context refusals, and the
 install-by-offset assertions); sidecar 77 tests; guard clauses **P9–P11**
 (the wire's three ends agreeing on one length, the install's offsets and the
