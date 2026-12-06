@@ -498,6 +498,11 @@ The inherited gate is "a static binary doing the first user's actual work, runni
 
 Every claim above with a teething arm, in the repo's existing shape: host tests in `tests/run_all.sh`, a boot guard in `tests/run_checks.sh`, and a smoke file that asserts each arm reddens **for the clause it names** — the pattern E5 and E6 established, including the vacuity control ("two empty streams are not isolation").
 
+The doc's own counts are checked too: `tests/linux_abi_doc_counts_check.sh`
+re-derives every `CHECK`-site figure from the test file its paragraph cites,
+and the clause-id and smoke-tooth counts from the personality guard and its
+smoke, so a stale number reddens a guard instead of waiting for a reader.
+
 ### 10.1 Host teeth (no boot) — cheap, and they cover the parts that are pure functions
 
 - `tests/linux_errno_map_host_test.c` — the §5.7 table, asserted **exhaustively over every `CAP_E*` code** including the `CAP_NONE` sentinel, in both directions where the reverse is defined. *Tooth:* change one mapping; the test reddens by name.
