@@ -3102,8 +3102,9 @@ The acceptance was "a running gate environment checkpoints with `tasks=3`;
 the payload's third task has the expected page count and permission kinds; a
 host round-trip restores its bytes; the sidecar-only path is unchanged."
 The two capture lines above prove the first two live; `tests/env_payload_host_test.c`
-(146 `CHECK` sites) proves the round trip, the permission refusal and the parked-form
-refusal against the real file; `tests/env_ckpt_host_test.c` (145 `CHECK` sites)
+(146 `CHECK` sites) proves the round trip, the permission refusal and the
+parked-form refusal against the real file;
+`tests/env_ckpt_host_test.c` (145 `CHECK` sites)
 proves the stamp and the three-task identity; and
 `tests/linux_personality_check.sh`'s W1–W6 clauses pin the wiring. The serial
 capture is `evidence/e7_gate_capture.log`. Increment 21 owns the resume;
@@ -3237,7 +3238,8 @@ pour is untouched — it still checks the posture once, in its straight line,
 and still refuses by name when it is not there, so none of this makes a wrong
 capture look right.
 
-`tests/env_payload_host_test.c` (146 `CHECK` sites) pins the three outcomes: a task
+`tests/env_payload_host_test.c` (146 `CHECK` sites) pins the three
+outcomes: a task
 still being scheduled past the old bound is waited for until it parks and the
 pour lands; one that stops being scheduled ends at the stall window; one that
 never stops being scheduled is answered at the ceiling. The re-run above
