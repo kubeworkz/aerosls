@@ -2088,7 +2088,8 @@ the stage never staged, the consume deleted, the slot-reuse clear
 deleted, the clamp dropped from the shape gate, the writable check
 deleted, the sidecar bound inverted, the payload never sent, the
 host-test section deleted, and the retired ENOSYS re-added. Smoke
-**85/85**; the sidecar crate's `linux::` tests **12/12** (the oldact
+**85/85**; the sidecar crate's `linux::` tests **12/12** in that run (41 `#[test]`
+functions in `linux.rs` today; the oldact
 and oldset twins rewritten to their payload shapes, the query branch,
 and the capture-before-mutation case).
 
@@ -2129,7 +2130,7 @@ pre-existing skips in that run; personality guard all **81** clauses hold; smoke
 **85/85**; host test **131/131**; `stack_frame_budget_check` 234
 files PASS; `sidecar_stamp_check` PASS (archives repacked from these
 sources); `script_conventions_check` 0 violations; `make x86-iso-e3`
-RC=0; the sidecar crate's tests 12/12; and `tests/run_checks.sh`
+RC=0; the sidecar crate's tests 12/12 in that run; and `tests/run_checks.sh`
 **45 PASS / 1 FAIL / 7 SKIP**. The one FAIL is
 `linux_abi_census_check.sh` — environmental and pre-existing this
 increment, exactly as increment 11 recorded it: the census pins the
@@ -2310,7 +2311,7 @@ prints `sig=0` forever reads as an identity).
 **Suite for this increment.** guard all **88 clauses** held in that run (R4's
 greps track the new variant shapes, R7 new); smoke **92/92** in that run (t106;
 t79's sed updated so its mutation still lands); the sidecar crate's
-`linux::` tests **12/12** (the two `SignalKill(6)` pins);
+`linux::` tests **12/12** in that run (the two `SignalKill(6)` pins);
 `make selfhost-bootimage` and `make x86-iso-e3` RC=0 (user/ changed,
 archives repacked); E3 harness OK on the final binaries;
 `tests/run_checks.sh` **45 PASS / 1 FAIL / 7 SKIP** (the same
@@ -2368,7 +2369,8 @@ refusal).
 
 **Suite for this increment.** guard **89 clauses** in that run; smoke
 **93/93** in that run;
-the sidecar crate's `linux::` tests **12/12**; `selfhost-bootimage`
+the sidecar crate's `linux::` tests **12/12** in that run;
+`selfhost-bootimage`
 and `x86-iso-e3` RC=0 (user/ changed, archives repacked); E3 harness
 OK on the final binaries (the trace above); `tests/run_checks.sh`
 **45 PASS / 1 FAIL / 7 SKIP** — the environmental census FAIL and
@@ -2567,7 +2569,7 @@ reproduces the mis-hang.
 
 **Suite for this increment.** guard **98 clauses** (V, 9 new);
 smoke **106/106** in that run (t108–t120); the sidecar crate's `linux::` tests
-**17/17** (+5: the cursor's descent, the FIXED echo, the word-shape
+**17/17** in that run (+5: the cursor's descent, the FIXED echo, the word-shape
 ladder, both cursors against each other, the hex instrument);
 `linux_personality_host_test` **161 checks** in that run (+56: the ladder's
 totality, every forged-grant arm of the verdict, the brk cap);
