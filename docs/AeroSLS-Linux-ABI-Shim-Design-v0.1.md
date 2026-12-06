@@ -981,8 +981,8 @@ trip; this increment has both).
 all-ones value must not; the predicate needs BOTH words). Guard 29 →
 **36 clauses** (set L: single writer, gate baseline, slot clear,
 switch-in, the stage/apply ordering *with the write strictly after the
-deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed** in that run
-(seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
+deliver*, the pure bounds, the sidecar arm) and smoke 18 → **25 passed** in
+that run (seven new teeth t18–t24 — gutted writer, dropped baseline, deleted
 clear, deleted switch-in, deleted apply, cmd word dropped, bound widened
 to any u64). Three host tests that link `process.c` gained the weak
 `user_write_fs_base` stub in `tests/process_host_stubs.h` (the
