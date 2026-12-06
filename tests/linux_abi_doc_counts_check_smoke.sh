@@ -15,7 +15,12 @@
 # This smoke plants three failures, one per job the guard has:
 #
 #   1. wrong-figure    — the doc states a number the file does not carry. This
-#                        is the drift the guard exists for (51/64/126).
+#                        is the drift the guard exists for (51/64/126). The
+#                        number corrupted is DERIVED from the doc (the first
+#                        "N `CHECK` sites" phrase), not hardcoded, so a
+#                        legitimate change to any figure cannot break the
+#                        smoke's mutation step — the tooth has to test the
+#                        guard, not a remembered constant.
 #   2. skipped-phrase  — the doc carries a "`CHECK` sites" phrase the extractor
 #                        turns into no pair. The phrase census must catch it; a
 #                        guard that verifies the figures it happens to find and
@@ -64,10 +69,24 @@ else
     exit 2
 fi
 
+# Derive the figure to corrupt from the doc itself. Hardcoding it (242) meant a
+# legitimate change to the personality figure made the mutation silently stop
+# applying, which the "mutation did not apply" check would report as a broken
+# tooth rather than testing the guard.
+first_num="$(grep -oE '[0-9]+ `CHECK` sites' "$DOC" | head -1 | cut -d' ' -f1)"
+case "$first_num" in
+    '' | *[!0-9]*)
+        echo "ABORT: could not derive a \"N \`CHECK\` sites\" figure from $DOC" >&2
+        exit 2
+        ;;
+esac
+bogus=$((first_num + 1))
+
 mutate() {
     case "$1" in
         wrong-figure)
-            sed -i 's/242 `CHECK`/999 `CHECK`/' "$CASE"
+            # shellcheck disable=SC2016 # the backticks are literal doc text
+            sed -i "s/$first_num \`CHECK\`/$bogus \`CHECK\`/" "$CASE"
             ;;
         skipped-phrase)
             printf '%s\n' 'A sentence about `CHECK` sites with no number beside it.' >> "$CASE"
@@ -101,7 +120,7 @@ tooth() {
     fi
 }
 
-tooth "wrong-figure" 'doc says 999 `CHECK` sites, file has' wrong-figure
+tooth "wrong-figure" "doc says $bogus \`CHECK\` sites, file has" wrong-figure
 tooth "skipped-phrase" 'a figure was skipped' skipped-phrase
 tooth "empty-doc" 'no "N `CHECK` sites" figures found' empty
 
