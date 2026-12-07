@@ -95,6 +95,11 @@ echo
 echo "building the AeroIDL compiler (cargo build)..."
 cargo build --quiet --manifest-path "$MANIFEST" || {
     echo "ABORT: the AeroIDL compiler does not build." >&2; exit 2; }
+# cargo emits `aeroidl.exe` on Windows and the plain name on Unix; a stale
+# extension-less artifact can also sit in target/debug from an older build.
+# Resolve what cargo just wrote instead of assuming the Unix name -- the
+# 2026-12-07 MSYS run aborted here with the build already successful.
+if [ -f "$BIN.exe" ]; then BIN="$BIN.exe"; fi
 [ -x "$BIN" ] || { echo "ABORT: $BIN not found after build." >&2; exit 2; }
 
 # The gate, as the Makefile runs it for each IDL file. Exit 0 iff every
