@@ -195,6 +195,7 @@ owner-initiated transfer apply).
 import http.server
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -485,6 +486,47 @@ def learn_line(row, owner):
 DEAD_SILENCE = 4.0
 
 
+def port_in_use(port):
+    """True when something is LISTENING on 127.0.0.1:port.
+
+    The refused-vs-timeout discrimination in leader_alive() is the kernel's
+    and exact on a POSIX host: a closed port REFUSES. Not every host does
+    that. On the Windows/MSYS host the deployment suite runs on, a connect
+    to a closed loopback port is dropped and times out -- measured directly:
+    a never-listening port, and a listener killed a second earlier, both
+    raise URLError(TimeoutError) at the 0.5 s mark and never
+    ConnectionRefusedError. Treating that timeout as "busy leader" made
+    every dead leader read as alive, so no follower ever accrued
+    DEAD_SILENCE and failover_adoption_live_smoke failed 28 of 28 teeth with
+    "neither survivor became LEADER" (the sibling 2-node smoke passed
+    because its model counts ANY exception as silence).
+
+    So ask the question a dropped SYN cannot answer: can a socket BIND the
+    port? Only one listener can hold it, so a bind that succeeds proves
+    nothing is listening, and EADDRINUSE proves the leader is still there --
+    just too slow to answer /api/health this pass (the leadergap tooth's
+    shape: bounded unreachability with the process alive, which must NOT
+    advance DEAD_SILENCE).
+
+    SO_REUSEADDR is deliberately NOT set: on Windows it permits binding over
+    an actively listening socket, which would answer "free" for a live
+    leader. SO_EXCLUSIVEADDRUSE is set where it exists (Windows) so this
+    probe cannot itself be hijacked, and the socket is closed immediately
+    (the probe holds the port for microseconds; a relaunch binds its own
+    port after a Python import, orders of magnitude later).
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 def leader_alive(target=None):
     """Poll a node's health. Without a target, the CURRENT election owner's
     port (the prekillchurn flip moves it mid-run). With one, that EXACT
@@ -512,7 +554,11 @@ def leader_alive(target=None):
             if isinstance(err, (ConnectionRefusedError, ConnectionResetError)):
                 return False
             if isinstance(err, TimeoutError):
-                return True
+                # Ambiguous HERE, for the reason port_in_use() documents: on
+                # a host that drops SYNs to closed ports, "the request
+                # timed out" covers both a busy leader and a dead one. The
+                # port decides: bound => busy, free => dead.
+                return port_in_use(port - node_id + nid)
         return False
 
 
@@ -684,17 +730,28 @@ def rx_thread():
             # CKPT line AFTER the sync line, so it must wait out another
             # period too.
             next_reannounce()
-            # pass 2 lands at create+10 (REANNOUNCE_PERIOD) -- but the gate's
-            # first deadline is create+S+6 where S is how long step 3 took,
-            # and S stretched to 4-6 s on a loaded host, so create+10 sat ON
-            # the deadline: one run's poll caught it inside window 1 (no
-            # re-drive note, tooth vacuous), another run's control missed it
-            # by a hair. create+12 puts it strictly between window 1's
-            # deadline (S+6 < 12 whenever S < 6, which step 3's own re-drive
-            # rule guarantees) and window 2's (S+12 > 12 always) -- the first
-            # window misses (the tooth's note) and the second catches it,
-            # with margins that only close if step 3 itself nearly timed out.
-            time.sleep(2.0)
+            # Where the frame lands, measured from THIS node's learn line:
+            # pass 2 (REANNOUNCE_PERIOD = 10 s after the create) plus the
+            # delay below, so ~16 s. That offset is the one the teeth turn
+            # on, because the learn line is the guard's own anchor -- step 3
+            # waits for exactly this line, then registers a service and
+            # resolves it, and only then opens step 4's first window. A
+            # create-relative offset cannot do the job: step 3's detectable
+            # latency is bounded by its own window, so the guard's step-4
+            # start drifts 1-8 s after the create and any fixed create+N
+            # can land inside window 1 on a slow run.
+            #
+            # 6.0 s puts the frame at learn+16, i.e. ~15-16 s after the
+            # guard opens window 1: past windows 1 and 2 (each 6 s) and
+            # inside window 3, which is the third and last the passing tooth
+            # allows. The control tooth -- one window only -- is then an
+            # honest RED with ~9 s of margin, which is the whole point of the
+            # pair. This used to be 2.0 s (learn+12), and with step 3 as slow
+            # as ~6 s a control run caught the frame inside its single window
+            # (observed 2 of 5 standalone runs, 2026-12-07): the tooth then
+            # reported "guard passed, but it never printed the re-drive" --
+            # a vacuous tooth, not a broken one.
+            time.sleep(6.0)
         if mode != "nockpt":
             log("[DSPP-CKPT] RX: COMPLETE seq=1000 (%d bytes)" % ckpt_size())
             # Periodic broadcast from here on: this is the follower's RX

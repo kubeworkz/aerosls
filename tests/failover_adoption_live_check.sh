@@ -247,6 +247,26 @@ RELAUNCH_ATTEMPTS="${AEROSLS_FAILOVER_RELAUNCH_ATTEMPTS:-3}"
 die()  { echo; echo "ABORT: $*" >&2; exit 2; }
 fail() { echo; echo "FAIL  $*"; exit 1; }
 
+# ─── detaching a relaunched node ──────────────────────────────────────────
+# Steps 10 and 11d restart the node they just SIGKILLed, and that restarted
+# node must outlive the guard call (the smoke verifies its evidence in the
+# log after this script has exited). setsid is the POSIX way to detach it
+# into its own session. Windows/MSYS ships no setsid -- and needs none: a
+# background child there is not in a session its parent can hang up, so it
+# survives the guard either way. Hence the fallback below rather than a
+# prerequisite, and hence both call sites go through here: a plain `setsid
+# ...` with no binary on PATH made the relaunched node exit 127, which then
+# surfaced at the boot gate as "node 1 died during relaunch boot" -- the
+# 2026-12-07 MSYS run read that as a fake crash and lost 24 teeth.
+# `exec` matters: it makes $! the pid of the node itself (which step 6 and
+# step 11d re-read /proc/$pid/cmdline from), not of a wrapper subshell.
+detach() {   # detach ARGV... -- call it as: detach ARGV... &
+    if command -v setsid >/dev/null 2>&1; then
+        exec setsid "$@"
+    fi
+    exec "$@"
+}
+
 command -v python3 >/dev/null 2>&1 || die "python3 is needed to parse the /api JSON."
 command -v curl    >/dev/null 2>&1 || die "curl not found."
 [ -f "$CTL" ] || die "$CTL not found -- run from the repo root"
@@ -1412,7 +1432,7 @@ up=0
 while [ "$boot_attempt" -lt "$RELAUNCH_ATTEMPTS" ]; do
     boot_attempt=$((boot_attempt + 1))
     echo "   relaunch attempt $boot_attempt/$RELAUNCH_ATTEMPTS"
-    setsid "${L_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$leader.stderr" &
+    detach "${L_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$leader.stderr" &
     NEW_L_PID=$!
     echo "   relaunched as pid $NEW_L_PID"
     awk -v n="$leader" -v p="$NEW_L_PID" \
@@ -1912,7 +1932,7 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 [ "$gone" -eq 1 ] || die "node $leader (pid $D_PID) survived SIGKILL"
-setsid "${D_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$leader.stderr" &
+detach "${D_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$leader.stderr" &
 NEW_D_PID=$!
 echo "   relaunched as pid $NEW_D_PID"
 awk -v n="$leader" -v p="$NEW_D_PID" \

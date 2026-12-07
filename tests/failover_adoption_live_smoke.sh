@@ -434,8 +434,21 @@ tooth() {
             || [ "$mode" = "envckptwrongidfalse" ]; } \
             && [ "$rc" -eq 2 ] \
             && printf '%s\n' "$out" | grep -q "NOT checkpointable"; then
+        # Liveness of the fake leader, said the same way on every host.
+        # `ps -o stat=` is the right probe on Linux because it distinguishes
+        # a ZOMBIE (exited, unreaped) from a live node -- but MSYS's ps has
+        # no -o at all, so there it answered nothing even for a live fake and
+        # all three exact-table teeth reported "the leader was killed before
+        # the abort" (2026-12-07 MSYS run) while the guard's output showed
+        # the abort landing before its kill. Detect the capability, then fall
+        # back to kill -0: on MSYS that resolves through the Windows table, so
+        # an exited fake is still not found, and the assertion keeps biting.
         local leader_state=""
-        leader_state="$(ps -o stat= -p "$lpid" 2>/dev/null || true)"
+        if ps -o stat= -p "$$" >/dev/null 2>&1; then
+            leader_state="$(ps -o stat= -p "$lpid" 2>/dev/null || true)"
+        else
+            kill -0 "$lpid" 2>/dev/null && leader_state="live"
+        fi
         case "$leader_state" in
             ""|Z*)
                 echo "TOOTH FAIL $label — guard exited 2 with NOT checkpointable, but the leader was killed before the abort (pid $lpid state: ${leader_state:-gone})"
