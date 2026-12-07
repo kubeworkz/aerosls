@@ -152,11 +152,18 @@ def log(line):
             f.write(line + "\n")
 
 
+# A reader of a file the OWNER writes must never raise: a dead RX thread
+# never logs its line, so a reader that can raise is a verdict decided by
+# timing. ValueError covers a torn read. OSError (notably PermissionError,
+# [Errno 13]) covers the window between os.path.exists() and open() where
+# Windows refuses the open because the owner is os.replace()ing the file or
+# a scanner holds the handle -- the MSYS run of 2026-12-07 lost ckptlost1 in
+# the 2-node smoke to exactly that, from read_epoch().
 def read_created():
     if os.path.exists(created):
         try:
             return json.load(open(created))
-        except ValueError:
+        except (ValueError, OSError):
             return None
     return None
 
@@ -172,7 +179,7 @@ def read_epoch():
     if os.path.exists(reannounce):
         try:
             return int(open(reannounce).read().strip() or 0)
-        except ValueError:
+        except (ValueError, OSError):
             return 0
     return 0
 
@@ -199,7 +206,7 @@ def read_lease():
     if os.path.exists(lease):
         try:
             return json.load(open(lease))
-        except ValueError:
+        except (ValueError, OSError):
             return None
     return None
 

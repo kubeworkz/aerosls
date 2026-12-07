@@ -342,11 +342,15 @@ def log(line):
             f.write(line + "\n")
 
 
+# ValueError covers a torn read; OSError (notably Windows' PermissionError,
+# [Errno 13]) covers the window between os.path.exists() and open() where
+# the owner is os.replace()ing the file -- the 2026-12-07 MSYS run lost a
+# tooth to exactly that in the 2-node sibling, from read_epoch().
 def read_created():
     if os.path.exists(created):
         try:
             return json.load(open(created))
-        except ValueError:
+        except (ValueError, OSError):
             return None
     return None
 
@@ -360,7 +364,7 @@ def read_list(path):
             v = json.load(open(path))
             if isinstance(v, list):
                 return v
-        except ValueError:
+        except (ValueError, OSError):
             pass
     return []
 
@@ -389,7 +393,7 @@ def read_epoch():
     if os.path.exists(reannounce):
         try:
             return int(open(reannounce).read().strip() or 0)
-        except ValueError:
+        except (ValueError, OSError):
             return 0
     return 0
 
@@ -417,7 +421,7 @@ def read_lease():
     if os.path.exists(lease):
         try:
             return json.load(open(lease))
-        except ValueError:
+        except (ValueError, OSError):
             return None
     return None
 
@@ -443,7 +447,7 @@ def read_migrate():
     if os.path.exists(migrate):
         try:
             return json.load(open(migrate))
-        except ValueError:
+        except (ValueError, OSError):
             return None
     return None
 
@@ -909,7 +913,7 @@ def svc_rx_thread():
             continue
         try:
             d = json.load(open(svc))
-        except ValueError:
+        except (ValueError, OSError):
             time.sleep(0.05)
             continue
         gen = d.get("gen", 0)
@@ -1648,7 +1652,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     pd = json.load(open(svc))
                     gen = pd.get("gen", 0)
                     prev_declarer = pd.get("declarer", 0)
-                except ValueError:
+                except (ValueError, OSError):
                     pass
             if (mode == "svc_nostale" and prev_declarer
                     and prev_declarer != node_id and node_id != svc_owner()):
