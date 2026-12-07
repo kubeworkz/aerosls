@@ -4,7 +4,7 @@
 **Scope:** the three items `AeroSLS-POSIX-Environments-Roadmap-v0.1.md` §12 deferred to v0.2, in the order that section fixed: **(1) environment checkpoint/restore and durable storage**, **(2) networking inside environments**, **(3) cluster placement, migration and failover**. v0.1 §12 is explicit that they are one plan rather than three because each depends on the one before it.
 **Resolves:** the prerequisites v0.1 §10 and §13 named — environment checkpoint/restore is E7's gate, durable storage is what makes an environment worth migrating, and the cluster items are what have to wait for both.
 **Does not do:** design the E7 shim (that is `AeroSLS-Linux-ABI-Shim-Design-v0.1.md`); threads, signals and dynamic linking are scoped by the Linux-shape decision record and its M2–M4 milestones. This is the plan and its findings; implementation records land as addenda in place, the way v0.1's did.
-**Related:** `AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md` — how a tenant installs and launches a program on this shape, built from §9.1's mediated catalog surface and P1b's durable store, with the gaps that still stand named in its §5.
+**Related:** `AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md` — how a tenant installs and launches a program on this shape, built from §9.1's mediated catalog surface and P1b's durable store, with the gaps that still stand named in its §5; and the delivery plan that follows it, `AeroSLS-App-Bundle-Plan-v0.1.md` — a captured environment as the artifact, import as install, restore as launch, in cold and warm classes.
 
 ---
 

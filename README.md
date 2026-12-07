@@ -12,7 +12,7 @@ Beyond the original single-level-storage object model (catalog, records, streams
 
 The full shell-command and REST-API reference — including every route mentioned above — lives in **[`docs/COMMANDS.md`](docs/COMMANDS.md)**; this README stays focused on getting a single instance built, booted, and reachable.
 
-How a tenant installs and launches a program — in this OS's own idiom rather than a Linux package manager — is in **[`docs/AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md`](docs/AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md)**.
+How a tenant installs and launches a program — in this OS's own idiom rather than a Linux package manager — is in **[`docs/AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md`](docs/AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md)**; the delivery plan built on it, where a captured environment is the app artifact, is in **[`docs/AeroSLS-App-Bundle-Plan-v0.1.md`](docs/AeroSLS-App-Bundle-Plan-v0.1.md)**.
 
 ---
 
