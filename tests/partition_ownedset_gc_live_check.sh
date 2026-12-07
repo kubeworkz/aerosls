@@ -100,9 +100,22 @@ fi
 die()  { echo; echo "ABORT: $*" >&2; exit 2; }
 fail() { echo; echo "FAIL  $*"; exit 1; }
 
+# detach ARGV... -- relaunch a node that must outlive this script. POSIX
+# detaches it into its own session with setsid. Windows/MSYS ships no setsid
+# and needs none: a background child already outlives the invoking shell
+# there, so the argv runs as-is instead of the guard aborting on a missing
+# binary it never needed. `exec` matters: it makes $! the pid of the node
+# itself, not of a wrapper subshell, and step 9's kill -0 and step 8's
+# cluster.pids rewrite both mean that pid.
+detach() {   # detach ARGV... -- call it as: detach ARGV... &
+    if command -v setsid >/dev/null 2>&1; then
+        exec setsid "$@"
+    fi
+    exec "$@"
+}
+
 command -v python3 >/dev/null 2>&1 || die "python3 is needed to parse the /api JSON."
 command -v curl    >/dev/null 2>&1 || die "curl not found."
-command -v setsid  >/dev/null 2>&1 || die "setsid not found -- the relaunched node must survive the guard's shell exiting."
 [ -f "$CTL" ] || die "$CTL not found -- run from the repo root"
 
 TOKEN_ARGS=()
@@ -411,11 +424,11 @@ case "$rc" in
 esac
 
 # ─── 8. relaunch it with the same argv ────────────────────────────────────
-# setsid: the relaunched node must outlive this script. It is the contract
+# detach: the relaunched node must outlive this script. It is the contract
 # of this guard that the follower rejoins the operator's cluster and stays
-# there. setsid detaches it into its own session; the pid it reports is the
-# node's.
-setsid "${F_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$follower.stderr" &
+# there. detach() puts it in its own session where setsid exists and runs it
+# in place where it does not; the pid it reports is the node's.
+detach "${F_ARGV[@]}" </dev/null >/dev/null 2>"$LOG_DIR/node$follower.stderr" &
 NEW_PID=$!
 echo "   relaunched as pid $NEW_PID"
 awk -v n="$follower" -v p="$NEW_PID" \
