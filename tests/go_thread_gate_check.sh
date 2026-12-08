@@ -87,6 +87,10 @@
 # line, GTG-START moved after GTG-TIDS, and a required syscall answered ENOSYS
 # — and requires this file to redden by the clause that owns the break while
 # the other six stay green. A clause here that stops biting reddens the smoke.
+# It also runs three arms over a throwaway root where only evidence/ varies:
+# the dated recording must supersede the undated one, a name that is not a
+# recording must be ignored, and an empty evidence/ must still report NOT
+# EXERCISED — so G1.8's selection rule cannot regress silently.
 #
 # GUARD-KIND: host (the source clauses need only bash, od and grep; --log reads
 # a recording and boots nothing, which is why this file is in `verify` and the

@@ -5,11 +5,13 @@
 # ─── Why this exists ───────────────────────────────────────────────────────
 # tests/go_thread_gate_check.sh is a guard, and a guard that has only ever
 # been handed a green transcript is a guard nobody has watched fail. The seven
-# breaks below are exactly the ones it was hand-tested against while it was
-# written (wrong checksums, a doubled teardown, a fixture-only TID pair, a
-# transcript whose markers arrive out of order, a required syscall answered
+# transcript breaks below are exactly the ones it was hand-tested against while
+# it was written (wrong checksums, a doubled teardown, a fixture-only TID pair,
+# a transcript whose markers arrive out of order, a required syscall answered
 # ENOSYS); this file makes them teeth, so the harness cannot go soft on any of
-# them without a red here.
+# them without a red here. Three more arms cover the other axis — WHICH file
+# G1.8 reads — because a selection rule cannot be broken by mutating a
+# transcript: they vary only the evidence/ directory of a throwaway root.
 #
 # ─── The teeth, and what each one must NOT break ───────────────────────────
 # Every tooth seeds ONE break in a COPY of the green transcript (the recording
@@ -33,6 +35,15 @@
 #                 -> G1.1 red (a marker printed after the work proves nothing)
 #   enosys       a REQUIRED number (56 clone) refused with ENOSYS, inserted
 #                 -> G1.6 red (the census's required sets decide this)
+#   dated-wins   both recording names present, the undated one broken
+#                 -> G1.8 green and naming the dated file (reading the undated
+#                    one would redden it: "has a [FAULT]")
+#   not-a-recording
+#                only `e7_gate_reboot-notes.log`, a name that is not a
+#                recording and does carry a `[backup] Done:`
+#                 -> NOT EXERCISED, not a green borrowed from a stray name
+#   no-recording an empty evidence/
+#                 -> NOT EXERCISED with its reason, never a pass
 #
 # The green transcript is a seed, not a recording: its values are the ones the
 # sidecar's stager and the fixture produce (64 KiB of 0x5A -> FNV-1a-64
@@ -175,10 +186,107 @@ tooth clone      G1.2 'the kernel has no'                          mut_clone
 tooth order      G1.1 'not before GTG-TIDS'                        mut_order
 tooth enosys     G1.6 'a REQUIRED syscall was refused with ENOSYS' mut_enosys
 
+# ─── The G1.8 selection teeth ──────────────────────────────────────────────
+# G1.8's recording is chosen by NAME, not handed in: `e7_gate_reboot.log` or a
+# date-suffixed `e7_gate_reboot_<YYYY-MM-DD>.log`, last sorted name winning.
+# That rule is invisible to a transcript mutation, so each arm below runs the
+# harness against a THROWAWAY ROOT — symlinks to this tree plus its own
+# evidence/ directory — over the same green transcript, and varies only what
+# evidence/ contains. Every arm asserts the whole run too: a selection that
+# reddens an unrelated clause is not a selection that works.
+make_tree() {   # <dir> — a root the harness will cd into, with an empty evidence/
+    # Every top-level entry is symlinked except evidence/, which each arm
+    # populates: pinning a hand-picked list here would silently drop a file a
+    # source clause reads (S4 pins a Makefile knob, which is how this was
+    # found) and turn the arm's failure into a prerequisite failure.
+    # Every step is checked: a silently half-built tree would make the arm
+    # below assert nothing, and a tooth that cannot run must never pass.
+    local d="$1" e name
+    mkdir -p "$d" || return 1
+    for e in "$ROOT"/*; do
+        name="${e##*/}"
+        [ "$name" = evidence ] && continue
+        ln -s "$e" "$d/$name" || return 1
+    done
+    mkdir -p "$d/evidence" || return 1
+}
+seed() {        # <path> <line> — write one evidence line, failing if it cannot
+    printf '%s\n' "$2" > "$1"
+}
+run_tree() {    # <root> -> sets OUT and RC
+    OUT="$(bash "$GUARD" "$1" --log "$GREEN" 2>&1)"
+    RC=$?
+}
+g18_ok()  { printf '%s\n' "$OUT" | grep '^ok:   G1\.8\.' | head -1; }
+no_other_red() {
+    local first
+    first="$(printf '%s\n' "$OUT" | grep -F 'FAIL:' | head -1)"
+    [ -z "$first" ] && return 0
+    bad "$1: another clause reddened as well ($first) — the arm cannot tell the selection apart from a broken transcript"
+    return 1
+}
+
+# dated-wins: the undated capture carries a [FAULT], so a harness that reads it
+# MUST redden G1.8. Green therefore proves the dated recording was the one read.
+d1="$W/tree-dated"
+if make_tree "$d1" \
+   && seed "$d1/evidence/e7_gate_reboot.log" '[FAULT] the undated capture is the broken one' \
+   && seed "$d1/evidence/e7_gate_reboot_2026-12-08.log" '[backup] Done: /tmp/e7-census/backups/hourly/x.img (1 bytes, 0 sparse holes, 0 kept)'; then
+    run_tree "$d1"
+    if [ "$RC" -ne 0 ]; then
+        bad "dated-wins: the harness exited $RC with the undated capture broken — it read that one instead of the dated recording: $(printf '%s\n' "$OUT" | grep -F 'FAIL:' | head -1)"
+    elif ! g18_ok | grep -qF 'evidence/e7_gate_reboot_2026-12-08.log'; then
+        bad "dated-wins: G1.8 did not come from the dated recording: '$(g18_ok)'"
+    elif no_other_red dated-wins; then
+        ok "dated-wins: with both names present it reads e7_gate_reboot_2026-12-08.log (the undated capture's [FAULT] would have reddened G1.8), and the whole run stays green"
+    fi
+else
+    bad "dated-wins: the throwaway root or its evidence could not be built (mkdir/ln/write failed) — the tooth proved nothing"
+fi
+
+# not-a-recording: a stray name that shares the prefix and carries a
+# [backup] Done:. Accepting it would turn NOT EXERCISED into a false green.
+d2="$W/tree-not-a-recording"
+if make_tree "$d2" \
+   && seed "$d2/evidence/e7_gate_reboot-notes.log" '[backup] Done: /tmp/e7-census/backups/hourly/x.img (1 bytes, 0 sparse holes, 0 kept)'; then
+    run_tree "$d2"
+    if [ "$RC" -ne 0 ]; then
+        bad "not-a-recording: the harness exited $RC on a tree whose only candidate is not a recording: $(printf '%s\n' "$OUT" | grep -F 'FAIL:' | head -1)"
+    elif [ -n "$(g18_ok)" ]; then
+        bad "not-a-recording: e7_gate_reboot-notes.log was accepted as G1.8's recording — the selection matches the recording names, not any prefix"
+    elif ! printf '%s\n' "$OUT" | grep -q 'G1.8 NOT EXERCISED'; then
+        bad "not-a-recording: G1.8 neither asserted nor reported NOT EXERCISED — a clause that says nothing cannot be trusted"
+    else
+        ok "not-a-recording: e7_gate_reboot-notes.log is ignored and G1.8 reports NOT EXERCISED, so a stray name cannot buy a green"
+    fi
+else
+    bad "not-a-recording: the throwaway root or its evidence could not be built (mkdir/ln/write failed) — the tooth proved nothing"
+fi
+
+# no-recording: an empty evidence/ must report the clause, not borrow this
+# tree's --log transcript or any other boot.
+d3="$W/tree-no-recording"
+if make_tree "$d3"; then
+    run_tree "$d3"
+    if [ "$RC" -ne 0 ]; then
+        bad "no-recording: the harness exited $RC with no recording present (0 required): $(printf '%s\n' "$OUT" | grep -F 'FAIL:' | head -1)"
+    elif [ -n "$(g18_ok)" ]; then
+        bad "no-recording: G1.8 went green with an empty evidence/ — the clause borrowed a recording that is not there"
+    elif ! printf '%s\n' "$OUT" | grep -q 'G1.8 NOT EXERCISED'; then
+        bad "no-recording: the clause was silently skipped instead of reported NOT EXERCISED"
+    elif ! printf '%s\n' "$OUT" | grep -q '1 clause(s) not exercised'; then
+        bad "no-recording: the summary does not count the unexercised clause: $(printf '%s\n' "$OUT" | tail -1)"
+    else
+        ok "no-recording: an empty evidence/ reports G1.8 NOT EXERCISED and counts it in the summary, never as a pass"
+    fi
+else
+    bad "no-recording: the throwaway root could not be built (mkdir/ln failed) — the tooth proved nothing"
+fi
+
 echo ""
 if [ "$fails" -ne 0 ]; then
     echo "go_thread_gate_check_smoke: $fails tooth(es) did not bite"
     exit 1
 fi
-echo "go_thread_gate_check_smoke: 7 teeth — each break reddens its named clause and leaves the other six green."
+echo "go_thread_gate_check_smoke: 10 teeth — seven transcript breaks (each reddens its named clause, the other six stay green) and three selection arms (the newest recording wins, a stray name is not one, an absent recording is NOT EXERCISED)."
 exit 0

@@ -1005,7 +1005,10 @@ I1–I5 named these; the three live probes are the shipped runtime guards.
   seeded into copies of a green transcript (wrong `GTG-SUM`, wrong crc32, a
   doubled group exit, a doubled `[TORE]`, a missing kernel clone line,
   `GTG-START` after `GTG-TIDS`, a required syscall answered `ENOSYS`), each
-  required to redden its own clause and leave the other six green;
+  required to redden its own clause and leave the other six green, plus three
+  arms over a throwaway root that vary only `evidence/`: the dated recording
+  supersedes the undated one, a name that is not a recording is ignored, and
+  an empty `evidence/` still reports G1.8 NOT EXERCISED;
 - `tests/go_thread_gate_check.sh` — TG-1's gate: the source and ELF pins, plus
   G1.1–G1.8 over a boot transcript (`--log`), with G1.5's two checksums
   recomputed rather than quoted and G1.8 defaulting to the newest recording in
