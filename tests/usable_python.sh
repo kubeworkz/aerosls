@@ -55,6 +55,19 @@
 # Sourcing is idempotent: a second source finds python3 working (the shim) and
 # does nothing. It exports SLS_PYTHON3_SHIM so a caller can report the path.
 
+# ─── LF on stdout, always (the shim only) ──────────────────────────────────
+# A usable python here also has to PRINT the way the suite assumes. Windows
+# CPython opens the std streams in text mode, so every line it prints is
+# "\r\n"; a guard that captures a python matcher in `$( ... )` then gets
+# "kernel/kernel.c\r" from bash's line splitting and compares it against a
+# path find(1) produced with LF -- so a correct Makefile reads as listing 133
+# files that "do not exist". The Makefile is LF in the blob and on disk; the
+# CR is manufactured by the interpreter at capture time, and
+# PYTHONLEGACYWINDOWSSTDIO does not turn it off. A sitecustomize.py in the
+# shim dir reconfigures the streams to emit LF, so python output is the same
+# bytes here as on the Linux CI runner. It rides with the shim: a host whose
+# python3 works is left byte-for-byte alone, as with PATH above.
+
 # ─── UTF-8 mode, always ──────────────
 # A usable python here also has to READ these sources the way the suite
 # assumes. On Windows, Python's default text encoding is the ANSI code page,
@@ -106,8 +119,28 @@ if ! _sls_python_runs python3; then
         return 2 2>/dev/null || exit 2
     }
 
+    if ! cat > "$_sls_python_shim/sitecustomize.py" <<'PY'
+# Written by tests/usable_python.sh (see its header): emit LF from stdout and
+# stderr so a guard's $( python3 ... ) capture matches LF paths from find(1).
+import sys
+
+for _sls_stream in (sys.stdout, sys.stderr):
+    try:
+        _sls_stream.reconfigure(newline="\n")
+    except (AttributeError, ValueError):
+        pass
+del _sls_stream
+PY
+    then
+        echo "ABORT: cannot write the stdio sitecustomize." >&2
+        return 2 2>/dev/null || exit 2
+    fi
     PATH="$_sls_python_shim:$PATH"
     export PATH
+    # The shim dir also holds the sitecustomize above; without it on the path
+    # python never imports it and the CRLF translation comes back.
+    PYTHONPATH="$_sls_python_shim${PYTHONPATH:+:$PYTHONPATH}"
+    export PYTHONPATH
     SLS_PYTHON3_SHIM="$_sls_python_shim"
     export SLS_PYTHON3_SHIM
 
