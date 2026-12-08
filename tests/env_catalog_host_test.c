@@ -33,11 +33,18 @@
  *     uid from proc_table, then catalog_check_access, then execution — plus
  *     the statement shapes the surface does not carry (non-SELECT, JOIN,
  *     set operator, CTE, subquery), each refused BY NAME.
- *   - An unknown verb is refused BY NUMBER with CAT_ERR_UNKNOWN, which is
- *     how a CAT_WRITE asking for a write path is answered: like any other
- *     unknown, not specially. Verb 5 is CAT_QUERY, which is why 6 is the
- *     first unknown — a READ-only surface that grew a query verb did not
- *     grow a write one.
+ *   - An unknown verb is refused BY NUMBER with CAT_ERR_UNKNOWN. Verb 6 is
+ *     CAT_APP_INSTALL (the install note's ONE write verb), so 9 is an
+ *     unknown — a CAT_WRITE is answered like any other unknown, not
+ *     specially.
+ *   - CAT_APP_INSTALL STAMPS FROM THE DESCRIPTOR AND CANNOT WIDEN AUTHORITY:
+ *     the partition is the channel's (a trailing partition-shaped tail is
+ *     ignored), the uid is the descriptor's owner_uid, the type must be
+ *     PROGRAM (DB_TABLE and SYSTEM_METADATA are CAT_ERR_TYPE), a name taken
+ *     in ANY partition is CAT_ERR_EXIST rather than shadowed, a descriptor
+ *     in another partition or a dead pid is CAT_ERR_PERM, no entry is
+ *     created by any refusal, and the caller's own descriptor and the
+ *     service registry are unchanged afterwards — the verb grants no cap.
  *   - A non-CAT magic on a catalog channel is dropped, never answered.
  *
  * WHAT IS FAKED HERE, AND WHY THAT IS THE RIGHT THING TO PIN. The SQL
@@ -355,6 +362,13 @@ uint32_t rowstore_table_scan(uint32_t caller_uid, const char* table_name,
     return 0;
 }
 
+/* object_catalog.c's role table is not linked (see the header comment);
+ * the installer reads a role off the uid, so the uid->role answer is the
+ * same shape the real function gives: kernel, then the default APP_USER. */
+SLSRole catalog_get_role(uint32_t uid) {
+    return uid == 0 ? ROLE_SYSTEM_KERNEL : ROLE_APP_USER;
+}
+
 int catalog_check_access(uint32_t uid, const char* obj_name,
                          uint32_t needed_perm) {
     g_policy_calls++;
@@ -467,6 +481,32 @@ static uint32_t named_req(uint8_t* f, uint16_t ty, const char* name,
     return n;
 }
 
+/* A CAT_APP_INSTALL request: {name_len u8, type u8, size_pages u16, name[]}.
+ * There is deliberately NO partition, uid, role or perm field — the header's
+ * wire section says so, and the section that uses this helper asserts the
+ * kernel stamps both from the channel's descriptor. */
+static uint32_t install_req(uint8_t* f, const char* name, uint8_t type,
+                            uint16_t pages) {
+    cat_frame(f, 6);
+    uint32_t nl = (uint32_t)strlen(name);
+    f[16] = (uint8_t)nl;
+    f[17] = type;
+    put_u16(f + 18, pages);
+    for (uint32_t i = 0; i < nl; i++) f[20 + i] = (uint8_t)name[i];
+    return 20 + nl;
+}
+
+/* The entry the installer created, by name: the test asserts on the catalog
+ * itself, not only on the reply, so a reply that agreed with a wrong entry
+ * could not pass. */
+static struct SLSObjectEntry* obj_by_name(const char* name) {
+    for (uint32_t i = 0; i < object_catalog_count; i++)
+        if (object_catalog[i].active &&
+            strcmp(object_catalog[i].name, name) == 0)
+            return &object_catalog[i];
+    return 0;
+}
+
 /* A CAT_QUERY request: {sql_len u16, page u16, limit u8, flags u8, sql[]}. */
 static uint32_t query_req(uint8_t* f, const char* sql, uint16_t page,
                           uint8_t limit) {
@@ -544,9 +584,9 @@ int main(void) {
 
     /* ── 1. the verb table and the refusal renderer ─────────────────────── */
     {
-        const char* expect[5] = { "CAT_INFO", "CAT_LIST", "CAT_STAT",
-                                  "CAT_READ", "CAT_QUERY" };
-        for (uint32_t i = 0; i < 5; i++) {
+        const char* expect[6] = { "CAT_INFO", "CAT_LIST", "CAT_STAT",
+                                  "CAT_READ", "CAT_QUERY", "CAT_APP_INSTALL" };
+        for (uint32_t i = 0; i < 6; i++) {
             const char* got = env_catalog_verb_name((uint16_t)(i + 1));
             char msg[72];
             snprintf(msg, sizeof msg, "verb %u is named %s", i + 1,
@@ -554,8 +594,11 @@ int main(void) {
             CHECK(got && strcmp(got, expect[i]) == 0, msg);
         }
         CHECK(env_catalog_verb_name(0) == 0, "verb 0 is outside the table");
-        CHECK(env_catalog_verb_name(6) == 0,
-              "verb 6 is outside the table (a query verb is not a write verb)");
+        CHECK(env_catalog_verb_name(6) &&
+              strcmp(env_catalog_verb_name(6), "CAT_APP_INSTALL") == 0,
+              "verb 6 is CAT_APP_INSTALL — the one write verb, named");
+        CHECK(env_catalog_verb_name(7) == 0,
+              "verb 7 is outside the table (the install verb did not open a range)");
         CHECK(env_catalog_verb_name(0xFFFFu) == 0,
               "an absurd verb resolves to no name");
 
@@ -974,12 +1017,12 @@ int main(void) {
     {
         cat_frame(g_frame, 9);            /* a CAT_WRITE that does not exist */
         CHECK(far_send(&a2, g_frame, 16, 319) == 0,
-              "the sidecar sends verb 9 (a write verb that does not exist)");
+              "the sidecar sends verb 9 (a verb outside the table)");
         char reply[512];
         int n = far_recv(&a2, reply, sizeof reply, NULL);
         CHECK(n > 0 && reply_u16(reply, 12) == CAT_FLAG_ERROR &&
               reply_u16(reply, 16) == CAT_ERR_UNKNOWN,
-              "an unknown verb is refused CAT_ERR_UNKNOWN — a write path is "
+              "an unknown verb is refused CAT_ERR_UNKNOWN — a CAT_WRITE is "
               "answered like any other unknown, not specially");
         CHECK(strstr(reply + 18, "verb 9") != NULL,
               "the unknown verb is rendered WITH ITS NUMBER");
@@ -1035,6 +1078,192 @@ int main(void) {
         n = far_recv(&a2, reply, sizeof reply, NULL);
         CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_SHAPE,
               "a zero-length name is CAT_ERR_SHAPE");
+    }
+
+    /* ── 12b. CAT_APP_INSTALL: the one write verb, and the authority it
+     *        CANNOT widen. Every clause below is about a field the request
+     *        does not carry: the partition, the uid, the type it may not
+     *        choose, and the entry it may not overwrite. The descriptor the
+     *        channel registered with is the only identity this verb has, and
+     *        the clauses assert that the catalog agrees. */
+    {
+        char reply[512];
+        struct ProcessDescriptor before = proc_table[0];   /* pid 200 */
+
+        /* (a) The happy path: a declared PROGRAM in the CALLER's partition. */
+        uint32_t len = install_req(g_frame, "tenant.hello", OBJ_TYPE_PROGRAM, 4);
+        CHECK(far_send(&a2, g_frame, len, 330) == 0,
+              "the tenant installs an app by name");
+        int n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_OK,
+              "the install answers CAT_OK — one write verb, one success path");
+        CHECK(reply_u32(reply, 26) == 1,
+              "the reply states partition 1, the channel's — the descriptor's, "
+              "not a number the wire had any way to send");
+        CHECK(reply_u32(reply, 30) == 1001,
+              "the reply states uid 1001, the descriptor's owner_uid");
+        struct SLSObjectEntry* app = obj_by_name("tenant.hello");
+        CHECK(app != 0 && app->active,
+              "the catalog holds the installed entry (a reply alone would not "
+              "prove a write happened)");
+        CHECK(app && app->type == OBJ_TYPE_PROGRAM &&
+              app->partition_id == 1 && app->owner_uid == 1001,
+              "the entry is a PROGRAM in partition 1 owned by uid 1001");
+        CHECK(app && app->base_vaddr == 0 && app->size_pages == 4 &&
+              app->storage_tier == STORAGE_TIER_L2_DRAM && !app->uses_rowstore,
+              "the entry declares four L2 pages and NO image — install stores "
+              "metadata only, by design (durability is a later increment)");
+        CHECK(app && (app->perm_mask & ~(PERM_READ | PERM_WRITE | PERM_OWNER)) == 0,
+              "the entry carries no permission bit beyond READ|WRITE|OWNER — "
+              "the install did not mint authority into the object either");
+        CHECK(proc_table[0].owner_uid == before.owner_uid &&
+              proc_table[0].partition_id == before.partition_id &&
+              proc_table[0].sidecar_authority == before.sidecar_authority &&
+              proc_table[0].pid == before.pid,
+              "the successful install left the caller's descriptor unchanged — "
+              "uid, partition, sidecar_authority and pid are all what they were");
+
+        /* (b) A trailing, partition-shaped tail is IGNORED, not read: this is
+         *     what 'the partition is never taken from the request' means in
+         *     a form a regression would have to break to pass. */
+        len = install_req(g_frame, "tenant.tail", OBJ_TYPE_PROGRAM, 2);
+        g_frame[len + 0] = 2; g_frame[len + 1] = 0;      /* "partition 2" */
+        g_frame[len + 2] = 0; g_frame[len + 3] = 0;
+        CHECK(far_send(&a2, g_frame, len + 4, 331) == 0,
+              "an install whose frame carries a trailing partition field");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_OK && reply_u32(reply, 26) == 1,
+              "the trailing bytes are not a partition: the entry is still "
+              "partition 1, so the stamp cannot be steered by the wire");
+        app = obj_by_name("tenant.tail");
+        CHECK(app && app->partition_id == 1,
+              "and the catalog entry itself is partition 1 too");
+    }
+
+    /* ── 12c. CAT_APP_INSTALL: every way it refuses to widen authority ────
+     * Each refusal is checked for BOTH halves: the status the caller sees,
+     * and the catalog's own count — a refusal that created an entry anyway
+     * would be the authority break wearing an error code. */
+    {
+        char reply[512];
+        uint32_t cnt = object_catalog_count;
+        struct ProcessDescriptor before = proc_table[0];
+
+        /* (a) The TYPE is a checked claim. DB_TABLE and SYSTEM_METADATA are
+         *     the two a tenant would pick to escape this surface: a table the
+         *     SQL layer would accept, and the metadata row the catalog itself
+         *     refuses to anyone but its owner. */
+        uint32_t len = install_req(g_frame, "tenant.tbl", OBJ_TYPE_DB_TABLE, 2);
+        CHECK(far_send(&a2, g_frame, len, 332) == 0, "an install claiming DB_TABLE");
+        int n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_TYPE &&
+              strstr(reply + 18, "CAT_APP_INSTALL") != NULL,
+              "a DB_TABLE install is CAT_ERR_TYPE, by name — a tenant cannot "
+              "mint a table through the app path");
+
+        len = install_req(g_frame, "tenant.meta", OBJ_TYPE_SYSTEM_METADATA, 1);
+        CHECK(far_send(&a2, g_frame, len, 333) == 0,
+              "an install claiming SYSTEM_METADATA");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_TYPE,
+              "a SYSTEM_METADATA install is CAT_ERR_TYPE — the type this "
+              "surface refuses to read is not one it writes either");
+        CHECK(object_catalog_count == cnt,
+              "neither refused type created a catalog entry");
+
+        /* (b) A name taken SOMEWHERE ELSE is CAT_ERR_EXIST, and the other
+         *     partition's object is untouched: no shadowing install, because
+         *     program_spawn() resolves a PROGRAM by name globally. */
+        len = install_req(g_frame, "other.secret", OBJ_TYPE_PROGRAM, 2);
+        CHECK(far_send(&a2, g_frame, len, 334) == 0,
+              "the tenant installs a name partition 2 already owns");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_EXIST,
+              "a name taken in another partition is CAT_ERR_EXIST — the one "
+              "cross-partition answer, made so a second entry cannot shadow it");
+        struct SLSObjectEntry* foreign = obj_by_name("other.secret");
+        CHECK(foreign && foreign->partition_id == 2 &&
+              foreign->type == OBJ_TYPE_DB_TABLE && foreign->owner_uid == 1002,
+              "and partition 2's entry is byte-for-byte the one it was — the "
+              "tenant's install wrote NOTHING into it");
+        CHECK(object_catalog_count == cnt,
+              "the refused cross-partition install created no entry");
+
+        /* (c) A name already in the caller's OWN partition is refused too. */
+        len = install_req(g_frame, "app.users", OBJ_TYPE_PROGRAM, 2);
+        CHECK(far_send(&a2, g_frame, len, 335) == 0, "a name already in its own partition");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_EXIST,
+              "a name the caller already has is CAT_ERR_EXIST, not an overwrite");
+        struct SLSObjectEntry* existing = obj_by_name("app.users");
+        CHECK(existing && existing->type == OBJ_TYPE_DB_TABLE &&
+              existing->partition_id == 1,
+              "the existing object still is its own type — the install did not "
+              "retype or replace it");
+
+        /* (d) IDENTITY: the descriptor decides, and the two ways it can
+         *     disagree with the channel are both PERM, both before a write. */
+        len = install_req(g_frame, "tenant.ghost", OBJ_TYPE_PROGRAM, 1);
+        CHECK(far_send(&g_fill[2], g_frame, len, 336) == 0,
+              "partition 5's channel installs (its descriptor says partition 9)");
+        n = far_recv(&g_fill[2], reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_PERM &&
+              strstr(reply + 18, "not in this channel's partition") != NULL,
+              "a descriptor in another partition is PERM — a registration that "
+              "outlived its partition cannot write into the new one");
+
+        len = install_req(g_frame, "tenant.ghost", OBJ_TYPE_PROGRAM, 1);
+        CHECK(far_send(&g_fill[1], g_frame, len, 337) == 0,
+              "partition 4's channel installs (its pid has no descriptor)");
+        n = far_recv(&g_fill[1], reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_PERM &&
+              strstr(reply + 18, "pid no longer stands") != NULL,
+              "a pid with no live descriptor is PERM — no identity, no write");
+        CHECK(obj_by_name("tenant.ghost") == 0,
+              "neither refused identity left an entry behind");
+
+        /* (e) Shape: the bounds the request itself carries, by name. */
+        len = install_req(g_frame, "tenant bad", OBJ_TYPE_PROGRAM, 1);
+        CHECK(far_send(&a2, g_frame, len, 338) == 0, "a name with a space");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_SHAPE,
+              "a name with a space is CAT_ERR_SHAPE — the catalog's own name "
+              "rule, refused rather than mangled");
+
+        len = install_req(g_frame, "tenant.zero", OBJ_TYPE_PROGRAM, 0);
+        CHECK(far_send(&a2, g_frame, len, 339) == 0, "an install of zero pages");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_SHAPE,
+              "zero pages is CAT_ERR_SHAPE — an app with no pages has no image");
+
+        cat_frame(g_frame, 6);
+        CHECK(far_send(&a2, g_frame, 16, 340) == 0, "a bodyless install");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_SHAPE,
+              "a bodyless CAT_APP_INSTALL is CAT_ERR_SHAPE");
+
+        cat_frame(g_frame, 6);
+        g_frame[16] = 60;                    /* claims 60 bytes, carries none */
+        g_frame[17] = OBJ_TYPE_PROGRAM;
+        put_u16(g_frame + 18, 1);
+        CHECK(far_send(&a2, g_frame, 20, 341) == 0,
+              "an install whose name length runs off the frame");
+        n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_SHAPE,
+              "an over-long name length is CAT_ERR_SHAPE, not a buffer read");
+
+        /* (f) The authority it did not take: the caller's descriptor is the
+         *     same one, and the registry minted no capability. This is the
+         *     clause that says "a tenant installs without becoming more". */
+        CHECK(proc_table[0].owner_uid == before.owner_uid &&
+              proc_table[0].partition_id == before.partition_id &&
+              proc_table[0].sidecar_authority == before.sidecar_authority &&
+              proc_table[0].pid == before.pid,
+              "no install attempt changed the caller's descriptor — uid, "
+              "partition, sidecar_authority and pid are all what they were");
+        CHECK(env_catalog_service_count() == ENV_CATALOG_SERVICE_MAX,
+              "and it minted no new capability — the registry holds exactly "
+              "the channels it held before");
     }
 
     /* ── 13. the symmetric clause: partition 2 sees ITS objects, not ours ── */
@@ -1382,6 +1611,26 @@ int main(void) {
           "the refusal counter counted the refusals above");
     CHECK(env_catalog_dropped() == 1,
           "the drop counter counted exactly the one non-CAT frame");
+
+    /* ── 16. the capacity bound the caller SEES (install note G7) ──────────
+     * A full catalog refuses the install by name instead of silently failing
+     * a write, and it does so LAST — after the shape, identity, type and
+     * duplicate gates — because a caller told "full" when the real answer is
+     * "your name is taken" learns the wrong thing. */
+    {
+        for (uint32_t i = 0; i < CATALOG_MAX_OBJECTS; i++)
+            object_catalog[i].active = 1;
+        object_catalog_count = CATALOG_MAX_OBJECTS;
+        char reply[512];
+        uint32_t len = install_req(g_frame, "tenant.overflow", OBJ_TYPE_PROGRAM, 1);
+        CHECK(far_send(&a2, g_frame, len, 342) == 0,
+              "a tenant installs into a completely full catalog");
+        int n = far_recv(&a2, reply, sizeof reply, NULL);
+        CHECK(n > 0 && reply_u16(reply, 16) == CAT_ERR_FULL &&
+              strstr(reply + 18, "no free slot") != NULL,
+              "a full catalog answers CAT_ERR_FULL by name — G7's ceiling is "
+              "visible to the caller, not a silent no-op");
+    }
 
     printf("\nenv_catalog_host_test: %d passed, %d failed\n",
            checks_passed, checks_failed);

@@ -65,11 +65,18 @@
 #       QUERY arm, because every one of these properties is a property of
 #       WHERE the line sits. A gate moved after execution still compiles
 #       and still looks like a gate;
-#   Q3. IT IS STILL READ-ONLY: exactly one sql_execute() call site, exactly
-#       five verbs in the table, the unknown-verb refusal intact, and the
+#   Q3. ONE execution site, SIX verbs: exactly one sql_execute() call site,
+#       exactly six verbs in the table (the five reads plus the install
+#       note's CAT_APP_INSTALL), the unknown-verb refusal intact, and the
 #       reply sent at the length the CURSOR wrote (g.off) — the last is the
 #       bug this clause set was written beside: sending the pre-fetch `off`
-#       hands a client a head that promises rows the bytes do not carry.
+#       hands a client a head that promises rows the bytes do not carry;
+#   Q4. THE INSTALL VERB STAMPS, IT DOES NOT ASK: CAT_APP_INSTALL exists on
+#       the kernel side, resolves the caller from proc_table, refuses any
+#       type but PROGRAM, and stamps partition_id from the channel's own
+#       partition — after the identity and type gates, by POSITION, because
+#       a gate that moved below the create still compiles and still looks
+#       like a gate.
 #
 # ─── What this guard does NOT do ──────────────────────────────────────────
 # It has no live arm: §9.1 names a source guard, and the verbs are executed
@@ -491,27 +498,74 @@ else
 fi
 clause "$c11" Q2 "CAT_QUERY's gates run in order: parse, resolve inside the registered partition, uid off proc_table, policy, then execute"
 
-# ── Q3. STILL READ-ONLY, and the reply is the length the cursor wrote ─────
-# §9.1's whole first-cut argument is that a read-only surface has no
-# write-path permission question to get wrong. Three teeth keep it that
-# way, and the fourth keeps the page honest: the send length is g.off (the
-# offset the cursor advanced to), not the pre-fetch `off`, because a head
-# that reports rows the bytes do not carry is a parse failure waiting to be
-# blamed on the client.
+# ── Q3. ONE execution site, SIX verbs, the cursor's own length ───────────
+# §9.1's first cut was read-only, and the install note's G1 added exactly
+# ONE write verb on top of it. These teeth keep that arithmetic honest: a
+# second sql_execute() would be a path the gate above never admitted, a
+# seventh verb would be a surface no increment answered for, and the send
+# length must stay g.off (the offset the cursor advanced to), not the
+# pre-fetch `off` — a head that reports rows the bytes do not carry is a
+# parse failure waiting to be blamed on the client.
 c12=$fail
 NSQL="$(grep -cF 'sql_execute(uid,' "$ENV" 2>/dev/null)"
 if [ "$NSQL" != "1" ]; then
     bad "Q3. env_catalog.c: expected exactly ONE sql_execute() call site, found $NSQL — a second would be a path that runs a statement the gate above never admitted"
 fi
-NVERBS="$(grep -cE '\{ [0-9], "CAT_[A-Z]+" \},' "$ENV" 2>/dev/null)"
-if [ "$NVERBS" != "5" ]; then
-    bad "Q3. env_catalog.c: expected exactly FIVE verbs in the table, found $NVERBS — a sixth would be a surface §9.1 did not answer for"
+NVERBS="$(grep -cE '\{ [0-9], "CAT_[A-Z_]+" \},' "$ENV" 2>/dev/null)"
+if [ "$NVERBS" != "6" ]; then
+    bad "Q3. env_catalog.c: expected exactly SIX verbs in the table (five reads plus CAT_APP_INSTALL), found $NVERBS — a seventh would be a verb §9.1 and the install note did not answer for"
 fi
 has "$ENV" 'cat_refuse(e, ty, tag, CAT_ERR_UNKNOWN, 0)' ||
     bad "Q3. env_catalog.c: the unknown-verb refusal is gone — a verb outside the table would be answered something else"
 has "$ENV" 'cat_send(e, cat_reply, g.off, tag);' ||
     bad "Q3. env_catalog.c: the CAT_QUERY reply is not sent at g.off — sending the pre-fetch offset hands back a head that promises rows the bytes do not carry"
-clause "$c12" Q3 "one execution site, five verbs, unknown still refused, and the reply sent at the cursor's own length"
+clause "$c12" Q3 "one execution site, six verbs, unknown still refused, and the reply sent at the cursor's own length"
+
+# ── Q4. THE INSTALL VERB IS THE ONE THE NOTE OWNS ────────────────────────
+# The install note's first increment is a brokered write verb that stamps
+# partition_id from the PROCESS DESCRIPTOR, never from the request, and that
+# cannot be widened into another type. Each of those is a property of source
+# POSITION or of an exact line, so each is pinned here rather than assumed:
+# an identity check moved below the create would be a check after the write,
+# and a stamp that read a wire field would look identical everywhere else.
+i_arm() {
+    awk 'index($0, "case CAT_VERB_APP_INSTALL:") { grab = 1 }
+         grab && /^    default:/ { exit }
+         grab { print }' "$1"
+}
+c13=$fail
+IARM="$(i_arm "$ENV")"
+if [ -z "$IARM" ]; then
+    bad "Q4. env_catalog.c: the CAT_VERB_APP_INSTALL arm is gone — the note's one write verb has no code"
+else
+    has "$HDR" '#define CAT_VERB_APP_INSTALL 6u' ||
+        bad "Q4. env_catalog.h: CAT_VERB_APP_INSTALL is not defined as 6 — the verb the host test and a client would send has no number"
+    has "$ENV" '{ 6, "CAT_APP_INSTALL" },' ||
+        bad "Q4. env_catalog.c: the verb table no longer names CAT_APP_INSTALL — a refusal could not render it BY NAME"
+    hasstr "$IARM" 'proc_table[i].pid == e->pid' ||
+        bad "Q4. env_catalog.c: the install no longer resolves the caller from the channel's pid — the descriptor's identity is the only identity it has"
+    hasstr "$IARM" 'if (caller->partition_id != e->partition) {' ||
+        bad "Q4. env_catalog.c: the descriptor's partition is no longer checked against the channel's — a stale registration could write into the new partition"
+    hasstr "$IARM" 'if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {' ||
+        bad "Q4. env_catalog.c: the TYPE gate is gone — a caller could mint a DB_TABLE or a SYSTEM_METADATA row through the install path"
+    hasstr "$IARM" 'o->partition_id  = e->partition;' ||
+        bad "Q4. env_catalog.c: the partition stamp is gone or no longer reads the channel's partition — the note's rule is stamp from the descriptor, never the request"
+    hasstr "$IARM" 'cat_refuse(e, ty, tag, CAT_ERR_FULL,' ||
+        bad "Q4. env_catalog.c: the catalog-full refusal is gone — G7's ceiling would become a silent no-op"
+    # ORDER: identity, then type, then the stamp. Each is a position check
+    # because all three still compile when reordered.
+    a="$(lines "$IARM" 'for (int i = 0; i < PROC_MAX; i++) {')"
+    b="$(lines "$IARM" 'if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {')"
+    c="$(lines "$IARM" 'o->partition_id  = e->partition;')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ -z "$c" ] || [ "$a" -ge "$b" ] || [ "$b" -ge "$c" ]; then
+        bad "Q4. env_catalog.c: the install must check the identity, then the type, before it stamps and creates — a gate after the write is not a gate"
+    fi
+fi
+NSTAMP="$(grep -cF 'o->partition_id  = e->partition;' "$ENV" 2>/dev/null)"
+if [ "$NSTAMP" != "1" ]; then
+    bad "Q4. env_catalog.c: expected exactly ONE partition stamp from the channel, found $NSTAMP — a second would be a write path whose partition comes from somewhere else"
+fi
+clause "$c13" Q4 "CAT_APP_INSTALL stamps the channel's partition after the identity and type gates, and refuses a full catalog by name"
 
 echo ""
 if [ "$fail" -eq 0 ]; then

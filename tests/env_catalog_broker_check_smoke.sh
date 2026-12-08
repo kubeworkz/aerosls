@@ -41,8 +41,11 @@
 #       boundary lookup each deleted once, and the parse/lookup pair
 #       genuinely SWAPPED (the mutation order teeth exist for: a gate
 #       moved still compiles and still looks like a gate);
-#   Q3. read-only posture: a sixth verb, a second execution site, the
-#       unknown-verb refusal, and the send length (g.off -> off).
+#   Q3. one execution site, SIX verbs, the unknown-verb refusal, and the
+#       send length (g.off -> off);
+#   Q4. the install verb: the partition stamp deleted, and the TYPE gate
+#       neutralised — the two lines that make 'stamps from the descriptor,
+#       never the request' and 'cannot widen the type' true.
 #
 # Mutations run on COPIES (seed() below): the real tree is never touched,
 # and the baseline run on an unmutated copy — plus the final run on the
@@ -145,7 +148,8 @@ echo "  C1. the cap: the tenant manifest names kernel.env.catalog (and the syste
 echo "  C2. the client: four verbs, the status word, the refusal text, and the wiring to a command"
 echo "  Q1. CAT_QUERY on both halves, with matching numbers and a reachable sql subcommand"
 echo "  Q2. the QUERY arm's gates in order (parse -> lookup -> uid -> policy -> execute)"
-echo "  Q3. read-only: five verbs, one execution site, and the reply sent at g.off"
+echo "  Q3. one execution site, six verbs, and the reply sent at g.off"
+echo "  Q4. the install verb: stamp deleted, TYPE gate neutralised"
 echo "========================================================================"
 echo
 
@@ -443,8 +447,8 @@ sed -i 's/cat_send(e, cat_reply, g.off, tag);/cat_send(e, cat_reply, off, tag);/
 tooth send-length-rewound Q3 "the reply would promise rows its bytes do not carry" "$W/t47"
 
 seed "$W/t48"
-sed -i '/    { 5, "CAT_QUERY" },/a\    { 6, "CAT_WRITE" },' "$W/t48/kernel/env_catalog.c"
-tooth sixth-verb-added Q3 "the table grew a verb §9.1 did not answer for" "$W/t48"
+sed -i '/    { 5, "CAT_QUERY" },/a\    { 7, "CAT_WRITE" },' "$W/t48/kernel/env_catalog.c"
+tooth seventh-verb-added Q3 "the table grew a verb §9.1 did not answer for" "$W/t48"
 
 seed "$W/t49"
 sed -i '/sql_execute(uid, (const char\*)cat_sql, &cat_result)/a\        sql_execute(uid, retry_sql, &cat_result); /* plausible re-run */' \
@@ -454,6 +458,16 @@ tooth second-execution-site Q3 "a statement could run through a path the gate ab
 seed "$W/t50"
 sed -i '/cat_refuse(e, ty, tag, CAT_ERR_UNKNOWN, 0);/d' "$W/t50/kernel/env_catalog.c"
 tooth unknown-refusal-gone Q3 "a verb outside the table would be answered something else" "$W/t50"
+
+# ─── Q4. the install verb's stamp and its TYPE gate ──────────────────────
+seed "$W/t51"
+sed -i '/o->partition_id  = e->partition;/d' "$W/t51/kernel/env_catalog.c"
+tooth install-stamp-gone Q4 "the partition stamp is gone" "$W/t51"
+
+seed "$W/t52"
+sed -i 's/if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {/if (0) {/' \
+    "$W/t52/kernel/env_catalog.c"
+tooth install-type-gate-off Q4 "the TYPE gate is gone" "$W/t52"
 
 echo
 echo "────────────────────────────────────────────────────────────────────────"

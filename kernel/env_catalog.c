@@ -42,6 +42,7 @@ static const struct { uint16_t ty; const char* name; } cat_verbs[] = {
     { 3, "CAT_STAT" },
     { 4, "CAT_READ" },
     { 5, "CAT_QUERY" },
+    { 6, "CAT_APP_INSTALL" },
 };
 
 const char* env_catalog_verb_name(uint16_t ty) {
@@ -353,6 +354,19 @@ static uint32_t cat_strnlen(const char* s, uint32_t max) {
 static int cat_streq(const char* a, const char* b) {
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
+}
+
+/* The catalog's object_id is FNV-1a of the name (object_catalog.c's own
+ * rule); an install must mint the same id a valloc of that name would, or
+ * two entries for one name would carry different ids and the loader's
+ * name-keyed lookups would disagree with the catalog's. */
+static uint64_t cat_fnv1a(const uint8_t* s, uint32_t len) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (uint32_t i = 0; i < len; i++) {
+        h ^= (uint8_t)s[i];
+        h *= 0x00000100000001B3ULL;
+    }
+    return h;
 }
 
 /* ─── CAT_QUERY: one page of rows ──────────────────────────────────────────
@@ -856,12 +870,158 @@ static void cat_handle(struct EnvCatalogSvc* e, uint32_t plen, uint32_t tag) {
         return;
     }
 
+    case CAT_VERB_APP_INSTALL: {
+        /* The install note's G1: the ONE write verb, and the narrowest write
+         * the object model has. Read env_catalog.h's CAT_APP_INSTALL section
+         * for what each gate is for; the ordering below is that section, in
+         * code. Every authority field comes from kernel state — the wire
+         * states a name, a type it must earn, and a page count. */
+
+        /* 1. SHAPE: {name_len u8, type u8, size_pages u16, name[name_len]}. */
+        if (plen < CAT_HDR + 4) { cat_refuse(e, ty, tag, CAT_ERR_SHAPE, 0); return; }
+        uint32_t nlen      = (uint32_t)cat_buf[CAT_HDR + 0];
+        uint8_t  want_type = cat_buf[CAT_HDR + 1];
+        uint16_t want_pg   = cat_get_u16(cat_buf + CAT_HDR + 2);
+        if (nlen == 0 || nlen >= CAT_MAX_NAME || CAT_HDR + 4 + nlen > plen) {
+            cat_refuse(e, ty, tag, CAT_ERR_SHAPE,
+                       "the name length does not fit the frame");
+            return;
+        }
+        /* The catalog's own name rule (object_catalog.c's cat_valid_name):
+         * reject by name rather than mangle. A space or a C0 control byte
+         * would mint a name the export/import grammar could not read back. */
+        for (uint32_t i = 0; i < nlen; i++) {
+            uint8_t c = cat_buf[CAT_HDR + 4 + i];
+            if (c < 0x20u || c == 0x20u) {
+                cat_refuse(e, ty, tag, CAT_ERR_SHAPE,
+                           "the name has a space or control character, which "
+                           "the catalog refuses");
+                return;
+            }
+        }
+        if (want_pg == 0) {
+            cat_refuse(e, ty, tag, CAT_ERR_SHAPE,
+                       "an app of zero pages has no image to install");
+            return;
+        }
+
+        /* 2. IDENTITY: the channel's pid and partition, off proc_table — the
+         *    same defence-in-depth check CAT_QUERY makes, for the same
+         *    reason: a registration that outlived its partition must not
+         *    write into the next one. */
+        struct ProcessDescriptor* caller = 0;
+        for (int i = 0; i < PROC_MAX; i++) {
+            if (proc_table[i].active && proc_table[i].pid == e->pid) {
+                caller = &proc_table[i];
+                break;
+            }
+        }
+        if (!caller) {
+            cat_refuse(e, ty, tag, CAT_ERR_PERM,
+                       "the caller's pid no longer stands");
+            return;
+        }
+        if (caller->partition_id != e->partition) {
+            cat_refuse(e, ty, tag, CAT_ERR_PERM,
+                       "the caller's process is not in this channel's partition");
+            return;
+        }
+        uint32_t uid = caller->owner_uid;
+
+        /* 3. TYPE: a checked claim, not a parameter. A caller that could
+         *    choose the type could mint a row this surface itself refuses to
+         *    read (SYSTEM_METADATA) or a table the SQL layer would treat as
+         *    real (DB_TABLE). PROGRAM is the only type an install makes. */
+        if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {
+            cat_refuse(e, ty, tag, CAT_ERR_TYPE,
+                       "an install creates a PROGRAM, not the type the "
+                       "request named");
+            return;
+        }
+
+        /* 4. NAME: unique across EVERY partition, not only this one.
+         *    program_spawn() resolves a PROGRAM by name over the whole
+         *    catalog, so a second entry would be an ambiguity the loader
+         *    resolves for the tenant — a shadowing install. The cost is the
+         *    one cross-partition answer this surface makes, and
+         *    env_catalog.h says why it is the lesser evil. */
+        uint32_t n = object_catalog_count;
+        if (n > CATALOG_MAX_OBJECTS) n = CATALOG_MAX_OBJECTS;
+        for (uint32_t i = 0; i < n; i++) {
+            const struct SLSObjectEntry* o = &object_catalog[i];
+            if (o->active && cat_name_eq(o->name, cat_buf + CAT_HDR + 4, nlen)) {
+                cat_refuse(e, ty, tag, CAT_ERR_EXIST,
+                           "the name already exists somewhere in the catalog, "
+                           "and a program name resolves globally at the loader");
+                return;
+            }
+        }
+
+        /* 5. CAPACITY: a free slot, or an append below the ceiling. G7 in
+         *    the install note is why the caller SEES this bound by name. */
+        int slot = -1;
+        for (uint32_t i = 0; i < n; i++) {
+            if (!object_catalog[i].active) { slot = (int)i; break; }
+        }
+        int appended = 0;
+        if (slot < 0) {
+            if (n >= CATALOG_MAX_OBJECTS) {
+                cat_refuse(e, ty, tag, CAT_ERR_FULL,
+                           "the catalog has no free slot");
+                return;
+            }
+            slot = (int)n;
+            appended = 1;
+        }
+
+        /* 6. CREATE: the stamp is here, and only here. No frames are taken,
+         *    no bytes are stored, no capability is minted and the caller's
+         *    descriptor is not touched — the entry is a declared PROGRAM
+         *    with no image, which program_spawn() refuses to run. */
+        struct SLSObjectEntry* o = &object_catalog[slot];
+        o->object_id = cat_fnv1a(cat_buf + CAT_HDR + 4, nlen);
+        for (uint32_t i = 0; i < OBJECT_NAME_LEN; i++)
+            o->name[i] = '\0';
+        for (uint32_t i = 0; i < nlen; i++)
+            o->name[i] = (char)cat_buf[CAT_HDR + 4 + i];
+        o->type          = OBJ_TYPE_PROGRAM;
+        o->base_vaddr    = 0;             /* no image: see this arm's head */
+        o->size_pages    = want_pg;
+        o->owner_uid     = uid;
+        o->storage_tier  = STORAGE_TIER_L2_DRAM;
+        o->owner_role    = catalog_get_role(uid);
+        o->perm_mask     = PERM_READ | PERM_WRITE | PERM_OWNER;
+        o->active        = 1;
+        o->partition_id  = e->partition;  /* THE stamp: the descriptor's, never the wire's */
+        o->uses_rowstore = 0;
+        o->database_id   = 0;
+        if (appended) object_catalog_count = (uint32_t)slot + 1u;
+
+        cat_hdr(ty, CAT_OK, 0);
+        cat_wire_u32(cat_reply + CAT_BODY + 0,  (uint32_t)(o->object_id & 0xFFFFFFFFu));
+        cat_wire_u32(cat_reply + CAT_BODY + 4,  (uint32_t)(o->object_id >> 32));
+        cat_wire_u32(cat_reply + CAT_BODY + 8,  o->partition_id);
+        cat_wire_u32(cat_reply + CAT_BODY + 12, o->owner_uid);
+        cat_reply[CAT_BODY + 16] = (uint8_t)o->type;
+        cat_reply[CAT_BODY + 17] = (uint8_t)o->storage_tier;
+        cat_wire_u16(cat_reply + CAT_BODY + 18, (uint16_t)o->size_pages);
+        cat_served_total++;
+        kernel_serial_printf(
+            "[ENV-CATALOG] %s (partition %u, pid %u): app install '%s' -> "
+            "PROGRAM in partition %u (stamped from the descriptor), uid %u, "
+            "no image and no cap granted\n",
+            e->name, (unsigned)e->partition, (unsigned)e->pid, o->name,
+            (unsigned)o->partition_id, (unsigned)o->owner_uid);
+        cat_send(e, cat_reply, CAT_BODY + 20, tag);
+        return;
+    }
+
     default:
         /* Any verb outside the table: refused by number — the same
          * contract P2's increment 1 keeps for the types no increment
-         * defines. There is no write verb in this table at all, which is
-         * the point of §9's first cut; a CAT_WRITE asking here is refused
-         * like any other unknown, not specially. */
+         * defines. Verb 6 is CAT_APP_INSTALL (the one write verb); a
+         * CAT_WRITE asking here is still refused like any other unknown,
+         * not specially. */
         cat_refuse(e, ty, tag, CAT_ERR_UNKNOWN, 0);
         return;
     }

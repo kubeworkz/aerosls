@@ -45,13 +45,70 @@
  *             the REAL SQL engine (sql_parse/sql_execute), which is how a
  *             rowstore-backed table is read — see the CAT_QUERY section.
  *
- * There is no write verb. Not "write is refused" — the verb does not exist
- * in the table, and a type outside the table is refused BY NAME with its
- * number, which is how P2's increment 1 already handles the verbs no
- * increment builds. A read-only surface has no write-path permission
- * question to get wrong, which is exactly why it is the right first cut:
- * the hard part of interop is the ISOLATION, and isolation is fully
- * exercised by reading.
+ * The first cut had no write verb at all: a type outside the table is
+ * refused BY NAME with its number, which is how P2's increment 1 already
+ * handles the verbs no increment builds. A read-only surface has no
+ * write-path permission question to get wrong, which is exactly why it was
+ * the right first cut: the hard part of interop is the ISOLATION, and
+ * isolation is fully exercised by reading.
+ *
+ * ─── CAT_APP_INSTALL: the ONE write verb, and what it cannot do ───────────
+ * The tenant app-install note's first increment (G1) needs a write path that
+ * a tenant can reach without widening what it may do. This is that path, and
+ * it is deliberately the narrowest write the object model has: it DECLARES a
+ * PROGRAM-shaped catalog row in the caller's own partition. It does not
+ * write bytes, does not grant a capability, does not choose a type and does
+ * not choose a partition.
+ *
+ * THE REQUEST CARRIES NO IDENTITY. Its body is {name_len u8, type u8,
+ * size_pages u16, name[]} — no partition field, no uid field, no owner role,
+ * no permissions. Every one of those is read off state the kernel already
+ * holds: the partition is the one this channel REGISTERED with, which
+ * cap_create_sidecar() filled from pd->partition_id; the uid is that same
+ * descriptor's owner_uid. The install note's rule is "stamps partition_id
+ * from the process descriptor, never from the request", and the strongest
+ * form of that rule is a request that has nothing to stamp.
+ *
+ * THE GATES, in the order the arm runs them:
+ *
+ *   1. SHAPE    — {name_len 1..CAT_MAX_NAME-1, a 4-byte head, the name}. A
+ *                 name the catalog's own rule refuses (a space or a C0
+ *                 control character) is refused here, BY NAME.
+ *   2. IDENTITY — the channel's pid must still have a descriptor, and that
+ *                 descriptor's partition must equal the channel's. This is
+ *                 the same defence-in-depth check CAT_QUERY makes: a
+ *                 registration that outlived the partition it was minted in
+ *                 must not be able to write into the new one.
+ *   3. TYPE     — the wire NAMES a type, and it must be OBJ_TYPE_PROGRAM.
+ *                 Any other type is CAT_ERR_TYPE, by name. A write verb
+ *                 that let the caller choose the type would let it mint a
+ *                 SYSTEM_METADATA row (which every reader refuses by name)
+ *                 or a DB_TABLE (which the SQL layer would then treat as
+ *                 real), so the type is a checked claim, not a parameter.
+ *   4. NAME     — the name must not already exist in ANY partition. This is
+ *                 the one place this surface answers across the boundary,
+ *                 and it does so for a reason: program_spawn() resolves a
+ *                 PROGRAM by name across the whole catalog, so a second
+ *                 entry with an existing name is an ambiguity the loader
+ *                 would resolve for the tenant. CAT_ERR_EXIST is the
+ *                 answer, and the alternative (a shadowing entry) is worse
+ *                 than the confirmation it costs.
+ *   5. CAPACITY — a free (inactive) slot, or an append below
+ *                 CATALOG_MAX_OBJECTS; otherwise CAT_ERR_FULL. G7 in the
+ *                 install note is why this is a bound the caller SEES.
+ *   6. CREATE   — type PROGRAM, partition = the channel's, owner_uid = the
+ *                 descriptor's, base_vaddr 0, tier L2_DRAM, perm_mask
+ *                 READ|WRITE|OWNER. No frames, no bytes, no capability, and
+ *                 no change to the caller's descriptor.
+ *
+ * WHAT THIS VERB DOES NOT DO, stated so a reader does not infer it: the
+ * entry carries NO IMAGE. It is not spawnable, because program_spawn()
+ * refuses an object whose binary was never uploaded ("has no binary"), and
+ * the bytes stay a separate, later increment (G2/G3: digest, durability,
+ * attestation). It grants no capability: a tenant that installs an app is
+ * still a tenant with the five caps its manifest compiled. The reply states
+ * the partition and uid the KERNEL stamped, so a client can see the answer
+ * the boundary is computed from rather than trusting it.
  *
  * THE BOUNDARY: partition_id, and absence rather than denial.
  * Every verb is answered against object_catalog[] entries whose
@@ -186,6 +243,12 @@
 #define CAT_VERB_STAT  3u
 #define CAT_VERB_READ  4u
 #define CAT_VERB_QUERY 5u   /* the SQL path: a read of a row-set table */
+/* The ONE write verb: declare a PROGRAM row in the caller's own partition.
+ * Request body: {name_len u8, type u8, size_pages u16, name[name_len]} — no
+ * partition, no uid, no role, no perms. Reply body: {object_id u64,
+ * partition u32, owner_uid u32, type u8, tier u8, size_pages u16}. See the
+ * header's CAT_APP_INSTALL section for every gate and why it is ordered so. */
+#define CAT_VERB_APP_INSTALL 6u
 
 #define CAT_FLAG_ERROR 0x0001u
 
@@ -208,6 +271,12 @@
  * statement: a parse error, an unknown column, a constraint. The engine's
  * own message renders after the refusal suffix, so the caller sees why. */
 #define CAT_ERR_QUERY 5u
+/* CAT_APP_INSTALL refused because the name is already taken — in this
+ * partition, or in any other, which is the one cross-partition answer this
+ * surface makes and the header says why. */
+#define CAT_ERR_EXIST 6u
+/* CAT_APP_INSTALL refused because the catalog has no free slot. */
+#define CAT_ERR_FULL 7u
 /* The verb is outside the table entirely: refused by name, by number. */
 #define CAT_ERR_UNKNOWN 9u
 
