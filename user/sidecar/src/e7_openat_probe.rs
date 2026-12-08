@@ -3,10 +3,11 @@
 //! The companion of `e7_thread_probe.rs` and `e7_futex_probe.rs`. This
 //! sidecar spawns one more Linux-personality child through the REAL create
 //! path; that child clones one sibling, and the SIBLING forwards openat(257)
-//! and close(3) across the group's channel pair. The leader never forwards,
-//! so the live boot measures exactly what I4 adds: a cloned thread parks on
-//! the group's forward lease, the sidecar answers, and the reply is applied
-//! to and wakes the CHILD (fd >= 3, close == 0).
+//! and close(3) across its OWN channel pair (P1-A mints one pair per thread at
+//! clone and the sidecar registers it). The leader never forwards, so the live
+//! boot measures exactly what I4 adds: a cloned thread forwards and parks on
+//! its own pair, the sidecar answers, and the reply is applied to and wakes
+//! the CHILD (fd >= 3, close == 0).
 //!
 //! Payload placement is `e7_futex_probe.rs`'s, two 4 KiB slots lower than the
 //! thread probe: all three probes are embedded in this binary and copied into
