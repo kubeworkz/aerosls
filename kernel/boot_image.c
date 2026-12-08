@@ -72,7 +72,7 @@ static uint16_t boot_le16(const uint8_t* p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
 
-/* Walk a newc archive for the entry `name`. On success *out_off/*out_size
+/* Walk a newc archive for the entry `name`. On success *out_off / *out_size
  * hold the entry's DATA offset and size within the archive. Mirrors the
  * reference parser in user/bootimage/src/newc.rs (and the header's field
  * table): 110-byte header, name padded to 4, data padded to 4, and a
