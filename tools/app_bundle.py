@@ -460,7 +460,14 @@ def _resolve_dim(dim, defs):
 
 
 def _layout(text, name, defs, cache):
-    """Compute (size, align, offsets) for one struct, C rules, no packing."""
+    """Compute (size, align, offsets) for one struct, C rules, no packing.
+
+    Every non-blank declaration line must be understood: a line this parser
+    cannot read is a REFUSAL, not a skip. Skipping one would leave the pinned
+    size and offsets green while the header described a field the tool never
+    accounted for (a bitfield, a comma declaration, a wrapped line) -- the
+    exact silent drift this pin exists to catch.
+    """
     if name in cache:
         return cache[name]
     body = _struct_body(text, name)
@@ -471,9 +478,13 @@ def _layout(text, name, defs, cache):
     align = 1
     offsets = {}
     for line in body.splitlines():
+        if not line.strip():
+            continue
         field = _FIELD_RE.match(line)
         if not field:
-            continue
+            _refuse(AB_REFUSE_PIN,
+                    "struct %s: unrecognised declaration %r"
+                    % (name, line.strip()))
         type_name, field_name, dim = field.groups()
         type_name = " ".join(type_name.split())
         if type_name in _C_TYPE:

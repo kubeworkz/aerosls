@@ -11,7 +11,8 @@
 #
 #   * pin teeth — a bumped record version, and a widened chans array, which
 #     moves the record's size and the zeroed run without touching any magic
-#     number a reader would look at;
+#     number a reader would look at; a declaration the field regex cannot
+#     parse, which a skipping parser would count as zero bytes and call green;
 #   * canonical-form tooth — dropping state_lba from the zeroed runs leaves two
 #     bundles that differ only in placement digesting differently;
 #   * refusal tooth — a reader that stops checking a part digest turns a
@@ -149,7 +150,21 @@ t5() {
 import requests'
 }
 
-# ── Tooth 6 (vacuity control): the unmutated copy is GREEN ─────────────────
+# ── Tooth 6: a declaration the field regex cannot parse is not skipped ────
+# A bitfield is valid C, invisible to _FIELD_RE, and zero bytes to a parser
+# that just moves on -- so the pinned size and offsets would all still match.
+# The pin must refuse it by name instead.
+t6() {
+    build_root "$TMP/root" || return 2
+    mutate "$TMP/root/kernel/env_ckpt.h" \
+        '    uint32_t n_tasks;
+    uint32_t n_regions;' \
+        '    uint32_t extra : 8;
+    uint32_t n_tasks;
+    uint32_t n_regions;'
+}
+
+# ── Tooth 7 (vacuity control): the unmutated copy is GREEN ─────────────────
 build_root "$TMP/root" || { echo "ABORT: cannot build the control root" >&2; exit 2; }
 if out="$(bash "$GUARD" "$TMP/root" 2>&1)"; then
     echo "PASS  vacuity: unmutated tree is green"
@@ -161,6 +176,8 @@ else
 fi
 
 tooth "record version pins against EnvCkptRecord" "AB_REFUSE_PIN" t1
+# The pin must name the struct it could not finish, not just exit 1.
+tooth "unparsed declaration refuses by name"      "struct EnvCkptRecord: unrecognised declaration" t6
 tooth "widened chans moves the pinned layout"     "AB_REFUSE_PIN" t2
 tooth "state_lba stays out of the canonical form" "canonical form is recording placement" t3
 tooth "part digest refusal stays named"           "AB_REFUSE_RECORD_DIGEST" t4
