@@ -266,7 +266,12 @@ fn touch_cookie() {
 }
 
 pub(crate) fn klog(tag: &[u8], val: u32, extra: &[u8]) {
-    let mut msg = [0u8; 96];
+    /* 192, not 96: the shim's refusal lines carry a request's own words
+     * (openat's dirfd/flags/path, mmap's len/prot/flags) behind
+     * `child=<name>`, and E7 TG-1's census question is answered by that
+     * tail — a truncated line would hide the fact it exists to record.
+     * tag (<=24) + 8 hex + a space + extra + '\n' must fit. */
+    let mut msg = [0u8; 192];
     let n = tag.len().min(24);
     msg[..n].copy_from_slice(&tag[..n]);
     let mut off = n;
@@ -277,7 +282,7 @@ pub(crate) fn klog(tag: &[u8], val: u32, extra: &[u8]) {
     }
     msg[off] = b' ';
     off += 1;
-    let ne = extra.len().min(95 - off);
+    let ne = extra.len().min(msg.len() - 1 - off);
     msg[off..off + ne].copy_from_slice(&extra[..ne]);
     off += ne;
     msg[off] = b'\n';

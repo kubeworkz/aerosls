@@ -1806,7 +1806,14 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
              * mode args[3]. The path payload is identical because the
              * kernel's plan reads openat's pathname from args[1]. */
             let at = num == LINUX_OPENAT;
-            if at && args[0] as i64 != LINUX_AT_FDCWD {
+            /* Linux's dirfd is an `int`, and the u64 that crosses here
+             * carries it ZERO-EXTENDED: a caller's `mov edi, -100` leaves
+             * the top 32 bits clear, so AT_FDCWD arrives as
+             * 0x00000000FFFFFF9C. The comparison is therefore at 32-bit
+             * signed width — comparing `args[0] as i64` refused a LEGAL
+             * AT_FDCWD, which TG-1's first instrumented gate boot measured
+             * (Go's runtime open of the THP hint file, answered ENOSYS). */
+            if at && args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {
                 return Answer::Reply(0, E_NOSYS);
             }
             let base = if at { 1 } else { 0 };
@@ -2925,6 +2932,64 @@ fn push_bytes(buf: &mut [u8], off: usize, src: &[u8]) -> usize {
     off + n
 }
 
+/// Signed decimal at `off`: an openat dirfd is Linux's `int`, and its
+/// interesting values are NEGATIVE (`AT_FDCWD` is -100), so the sign is
+/// part of the fact being recorded. `unsigned_abs` keeps even i64::MIN
+/// printable.
+fn dec_i_into(buf: &mut [u8], off: usize, v: i64) -> usize {
+    if v < 0 {
+        let off = push_bytes(buf, off, b"-");
+        dec_into(buf, off, v.unsigned_abs())
+    } else {
+        dec_into(buf, off, v as u64)
+    }
+}
+
+/// A hexadecimal word at `off` WITHOUT the fixed 16-digit padding
+/// `hex_into` prints for addresses: a flag word reads as itself
+/// (`0x88000`), not as a wall of zeroes. Zero prints as `0`.
+fn hex_short_into(buf: &mut [u8], off: usize, v: u64) -> usize {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut off = off;
+    let mut started = false;
+    for i in (0..16u32).rev() {
+        let nib = ((v >> (i * 4)) & 0xF) as usize;
+        if nib != 0 || started || i == 0 {
+            off = push_bytes(buf, off, &[DIGITS[nib]]);
+            started = true;
+        }
+    }
+    off
+}
+
+/// The openat refusal line: ` -> ENOSYS openat dirfd=<signed> flags=0x<hex>`
+/// plus any bit outside the measured set by name and the pathname the
+/// kernel attached. TG-1's live run answered exactly ONE required number
+/// with ENOSYS — 257 — so this line's job is to say WHICH of the arm's
+/// refusals fired from the request itself rather than from a re-reading of
+/// the arm's source: a dirfd that is not `AT_FDCWD` reads as its own signed
+/// value, an unmeasured flag bit reads as `unmeasured=0x…`, and a pathname
+/// the NUL rule cannot read reads as `<unreadable>`. Nothing here
+/// re-decides the answer; it records the words that produced it.
+fn fmt_openat_refusal_line(buf: &mut [u8], dirfd: i64, flags: u32,
+                           payload: &[u8]) -> usize {
+    let mut off = push_bytes(buf, 0, b" -> ENOSYS openat dirfd=");
+    off = dec_i_into(buf, off, dirfd);
+    off = push_bytes(buf, off, b" flags=0x");
+    off = hex_short_into(buf, off, flags as u64);
+    let unmeasured = flags & !LO_KNOWN;
+    if unmeasured != 0 {
+        off = push_bytes(buf, off, b" unmeasured=0x");
+        off = hex_short_into(buf, off, unmeasured as u64);
+    }
+    off = push_bytes(buf, off, b" path=\"");
+    match path_arg(payload, 0) {
+        Some(p) => off = push_bytes(buf, off, p.as_bytes()),
+        None => off = push_bytes(buf, off, b"<unreadable>"),
+    }
+    push_bytes(buf, off, b"\"\n")
+}
+
 /// One ENOSYS/protocol log line, host-build tolerant (entry.rs's klog is
 /// the target-feature serial path; on host fakes the answers still run,
 /// they just stay quiet).
@@ -3031,7 +3096,11 @@ fn gate_copy_sum_log(bytes: u64, crc: u32) {
 fn enosys_log(tag_num: u32, child: &[u8], extra: &[u8]) {
     #[cfg(feature = "target")]
     {
-        let mut line = [0u8; 72];
+        /* 192, not 72: the measured refusals carry their request's
+         * own words (openat's dirfd/flags/path, mmap's len/prot/flags)
+         * behind `child=<name>`, and a truncated line would hide the
+         * fact it exists to record. */
+        let mut line = [0u8; 192];
         let mut off = 0;
         line[off..off + 6].copy_from_slice(b"child=");
         off += 6;
@@ -3389,6 +3458,22 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                         let mut ex = [0u8; 56];
                         let n = fmt_mmap_refusal_line(
                             &mut ex, E_NOSYS, args[1], args[2], args[3]);
+                        enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+                    } else if num == LINUX_OPENAT {
+                        /* E7 TG-1's measurement: 257 is the ONE required
+                         * number the live gate answered ENOSYS, and the
+                         * generic line named only the number. The request's
+                         * own words ride it — dirfd (signed), the raw flag
+                         * word, any unmeasured bit, and the pathname — so
+                         * "the shim refused this shape" is READ off the run,
+                         * never reconstructed from the arm's source. */
+                        let mut ex = [0u8; 128];
+                        /* openat's args are (dirfd, pathname, flags, mode):
+                         * the dirfd is an int (32-bit signed), and the
+                         * flag word lives one argument above `open`'s. */
+                        let n = fmt_openat_refusal_line(
+                            &mut ex, (args[0] as u32 as i32) as i64,
+                            args[2] as u32, payload);
                         enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
                     } else {
                         enosys_log(num as u32, &name_buf[..nlen], b" -> ENOSYS\n");
@@ -4908,6 +4993,32 @@ mod tests {
         assert_eq!(&buf[..n],
                    b" ok mmap -> 0x0000000000001234 len=8192 prot=1\n",
                    "len and prot are the request's words, not constants");
+    }
+
+    #[test]
+    fn openat_refusal_line_names_the_request_that_was_refused() {
+        /* TG-1's one required ENOSYS: the line must carry the four facts
+         * that decide which refusal fired — the dirfd (signed: AT_FDCWD
+         * is -100), the raw flag word, the unmeasured bits by name, and
+         * the pathname. */
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, LINUX_AT_FDCWD, 0x88000,
+                                        b"/boot/sidecars.cpio\0");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=-100 flags=0x88000 path=\"/boot/sidecars.cpio\"\n",
+                   "an AT_FDCWD open with measured flags reads as itself");
+
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, 5, 0x82000, b"/x\0");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=5 flags=0x82000 unmeasured=0x2000 path=\"/x\"\n",
+                   "a non-AT_FDCWD dirfd and an unmeasured bit each read as themselves");
+
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, LINUX_AT_FDCWD, 0, b"/no-nul");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=-100 flags=0x0 path=\"<unreadable>\"\n",
+                   "a pathname the NUL rule cannot read is named, not guessed");
     }
 
     #[test]
