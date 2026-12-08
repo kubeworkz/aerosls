@@ -1008,9 +1008,16 @@ I1–I5 named these; the three live probes are the shipped runtime guards.
   required to redden its own clause and leave the other six green;
 - `tests/go_thread_gate_check.sh` — TG-1's gate: the source and ELF pins, plus
   G1.1–G1.8 over a boot transcript (`--log`), with G1.5's two checksums
-  recomputed rather than quoted and G1.8 defaulting to
-  `evidence/e7_gate_reboot.log` when that recording is present (`--firstuser-log`
-  overrides it; with neither the clause is reported NOT EXERCISED). It asserts
+  recomputed rather than quoted and G1.8 defaulting to the newest recording in
+  `evidence/` — the undated `e7_gate_reboot.log` increment-21 capture or its
+  date-suffixed `e7_gate_reboot_<YYYY-MM-DD>.log` successors, which take
+  precedence so a boot made after a shim change is the one asserted
+  (`--firstuser-log` overrides both; with neither the clause is reported NOT
+  EXERCISED). `evidence/e7_gate_reboot_2026-12-08.log` is such a successor:
+  the same resume half measured after the openat dirfd fix (7264ab4), one
+  invocation, two boots, the tenant adopted at `rip=0x8057ab7` and its copy
+  finishing with one `Done (524288 bytes, 504 sparse holes, 4 kept)`, no
+  second `Copying`, no `[FAULT]`, reaped by name at 152 frames. It asserts
   a recording; it does not build or boot one, and it does not implement §6.2's
   failure teeth (those are kernel-side breaks, each its own build);
 - `tests/thread_group_ckpt_check.sh` — TG-2, reusing the E7 gate harness shape.

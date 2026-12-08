@@ -60,9 +60,12 @@
 #         between them and no fault in the window
 #   G1.8  the single-threaded gate's own transcript must show its `[backup]
 #         Done:` and no fault. That transcript is `--firstuser-log FILE`, or —
-#         when none is named and the file is present — the committed
-#         `evidence/e7_gate_reboot.log`, so the last recording in the tree is
-#         asserted instead of merely cited. With neither, the clause is
+#         when none is named — the NEWEST committed recording under
+#         `evidence/`: `e7_gate_reboot.log` or a date-suffixed
+#         `e7_gate_reboot_<YYYY-MM-DD>.log` (the last such name wins), so a
+#         capture made after a shim change supersedes the one before it
+#         without deleting it — the older record is still where the design
+#         doc quotes its numbers from. With no recording, the clause is
 #         reported as NOT EXERCISED with the reason, never as green (the
 #         profile that prints the Go gate's markers suppresses the firstuser
 #         probes, so the two halves are separate boots).
@@ -71,7 +74,7 @@
 #   (no arguments)          the source clauses over this tree
 #   --log FILE              the source clauses, then G1.1–G1.7 over a serial log
 #   --firstuser-log FILE    also assert G1.8's live half in that transcript
-#                           (default: evidence/e7_gate_reboot.log when present)
+#                           (default: the newest evidence/e7_gate_reboot*.log)
 #   positional ROOT         the source clauses over another tree
 #
 # Exit: 0 all clauses green, 1 a clause is violated, 2 a prerequisite is
@@ -100,26 +103,37 @@ while [ $# -gt 0 ]; do
         --firstuser-log)   FIRST="${2:-}"; shift 2 ;;
         --firstuser-log=?*) FIRST="${1#--firstuser-log=}"; shift ;;
         -h|--help)         sed -n '2,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*)                echo "ABORT: unknown argument '$1' (usage: $0 [ROOT] [--log FILE] [--firstuser-log FILE]; G1.8 defaults to evidence/e7_gate_reboot.log)" >&2; exit 2 ;;
+        -*)                echo "ABORT: unknown argument '$1' (usage: $0 [ROOT] [--log FILE] [--firstuser-log FILE]; G1.8 defaults to the newest evidence/e7_gate_reboot*.log)" >&2; exit 2 ;;
         *)                 ROOT="$1"; shift ;;
     esac
 done
 cd "$ROOT" || exit 2
 
-# G1.8's recording is the committed boot unless one is named: the e7_go_gate
-# profile suppresses the firstuser probes, so asserting G1.8 always needs a
-# second transcript, and the last one's is in the tree. The fallback applies
-# only when the file is actually present — a tree without it reports the
-# clause NOT EXERCISED rather than borrowing another tree's boot, and an
+# G1.8's recording is the NEWEST committed boot, not a fixed name: the
+# e7_go_gate profile suppresses the firstuser probes, so asserting G1.8 always
+# needs a second transcript, and a capture made after a change to the shim has
+# to be able to supersede the one before it — while the older record stays in
+# the tree, because the design doc quotes its numbers. Two names are eligible:
+# the undated `e7_gate_reboot.log` and its date-suffixed
+# `e7_gate_reboot_<YYYY-MM-DD>.log` successors. Nothing else counts (a stray
+# `e7_gate_reboot-notes.log` is not a recording), and the glob expands sorted,
+# so the last eligible name is the newest. A tree with no recording reports
+# the clause NOT EXERCISED rather than borrowing another tree's boot, and an
 # explicit --firstuser-log always wins.
 FIRST_SOURCE=""
+FIRST_NAME=""
 if [ -z "$FIRST" ]; then
-    if [ -s "$ROOT/evidence/e7_gate_reboot.log" ]; then
-        FIRST="$ROOT/evidence/e7_gate_reboot.log"
-        FIRST_SOURCE=default
-    fi
+    for f in "$ROOT"/evidence/e7_gate_reboot*.log; do
+        [ -s "$f" ] || continue
+        case "${f##*/}" in
+            e7_gate_reboot.log|e7_gate_reboot_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log)
+                FIRST="$f"; FIRST_NAME="${f##*/}" ;;
+        esac
+    done
+    if [ -n "$FIRST" ]; then FIRST_SOURCE=default; fi
 else
     FIRST_SOURCE=explicit
+    FIRST_NAME="${FIRST##*/}"
 fi
 
 fails=0
@@ -490,13 +504,13 @@ assert_log() {
             bad "G1.8. the single-threaded gate's transcript has no '[backup] Done:' — that gate did not complete"
         else
             case "$FIRST_SOURCE" in
-                default) ok "G1.8. the single-threaded firstuser gate still completed in its own boot ('[backup] Done:', no [FAULT]) — asserted from the committed evidence/e7_gate_reboot.log, which is the default because no --firstuser-log was given" ;;
+                default) ok "G1.8. the single-threaded firstuser gate still completed in its own boot ('[backup] Done:', no [FAULT]) — asserted from the newest committed recording, evidence/$FIRST_NAME, which is the default because no --firstuser-log was given" ;;
                 *)       ok "G1.8. the single-threaded firstuser gate still completed in its own boot ('[backup] Done:', no [FAULT])" ;;
             esac
         fi
     else
         unrun=$(( unrun + 1 ))
-        note "G1.8 NOT EXERCISED: no --firstuser-log was given and this tree has no evidence/e7_gate_reboot.log to fall back on, and the e7_go_gate profile suppresses the firstuser probes so it cannot ride this transcript. Pass the single-threaded gate's boot log to assert it."
+        note "G1.8 NOT EXERCISED: no --firstuser-log was given and this tree has no evidence/e7_gate_reboot*.log recording to fall back on, and the e7_go_gate profile suppresses the firstuser probes so it cannot ride this transcript. Pass the single-threaded gate's boot log to assert it."
     fi
 }
 
@@ -518,7 +532,7 @@ if [ "$fails" -ne 0 ]; then
     exit 1
 fi
 if [ "$unrun" -ne 0 ]; then
-    echo "go_thread_gate_check: TG-1's source clauses hold${LOG:+ and G1.1–G1.7 hold for this transcript}; $unrun clause(s) not exercised (G1.8 has no recording: no --firstuser-log and no evidence/e7_gate_reboot.log)."
+    echo "go_thread_gate_check: TG-1's source clauses hold${LOG:+ and G1.1–G1.7 hold for this transcript}; $unrun clause(s) not exercised (G1.8 has no recording: no --firstuser-log and no evidence/e7_gate_reboot*.log)."
 else
     echo "go_thread_gate_check: TG-1's source clauses hold${LOG:+ and G1.1–G1.8 hold for this transcript/recording}."
 fi
