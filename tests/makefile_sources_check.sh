@@ -25,10 +25,17 @@ SEARCH_DIRS="kernel net drivers arch/x86"
 # Deliberate exclusions, each with a reason. Anything NOT listed here and
 # not in X86_C_SRC is a finding, so this list is the only place a "we meant
 # to leave that out" can hide -- and it has to say why.
+#
+# Single quotes, not double: these reasons are PROSE and one of them quotes a
+# command (`make arm64-elf`). In double quotes the shell runs what a backtick
+# pair encloses, so merely starting the guard launched a build and printed its
+# output into the reason -- and a build command in a reason string is exactly
+# the "verification step that runs something it was only describing" this file
+# exists to catch. Nothing in these values is meant to expand.
 declare -A EXCLUDED=(
-  ["kernel/kernel_riscv.c"]="RISC-V port, not in the x86 image"
-  ["kernel/kernel_arm64.c"]="AArch64 kernel main (M4a, plan doc §6/§10.187) — built by `make arm64-elf`, not the x86 image"
-  ["kernel/simi_arm.c"]="AArch64 translator staging copy (M3 kernel half, plan doc §6/§10.180) — linked into the arm64 kernel by M4b; its honesty is enforced by the byte-identity re-diff + freestanding-compile gates, not by the x86 image"
+  ["kernel/kernel_riscv.c"]='RISC-V port, not in the x86 image'
+  ["kernel/kernel_arm64.c"]='AArch64 kernel main (M4a, plan doc §6/§10.187) — built by `make arm64-elf`, not the x86 image'
+  ["kernel/simi_arm.c"]='AArch64 translator staging copy (M3 kernel half, plan doc §6/§10.180) — linked into the arm64 kernel by M4b; its honesty is enforced by the byte-identity re-diff + freestanding-compile gates, not by the x86 image'
 )
 
 echo "=== Makefile X86_C_SRC vs the tree ==="
