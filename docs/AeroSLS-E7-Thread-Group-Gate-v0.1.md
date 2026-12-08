@@ -928,7 +928,11 @@ recorded.
 - **G1.4** a direct futex wait and wake both occur; the waiter returns 0 and
   the waker gets 1;
 - **G1.5** the deterministic file/console copy produces the expected byte
-  count and checksum;
+  count and checksum, named by BOTH ends: the sidecar's destination close
+  prints `[GTG] copy bytes=<n> crc32=0x<hex>` (the bytes it accepted and their
+  CRC-32), and the fixture prints `GTG-COPY=<n>` plus `GTG-SUM=<16 hex>`
+  (FNV-1a-64 of the output read back through the fd class, with the input
+  hashed the same way and a disagreement printed as `GTG-COPY-ERR`);
 - **G1.6** no `[FAULT]`, no unexpected `ENOSYS` in the required set, and no
   `LSC_UNKNOWN` outside the census's named optional/tolerated set;
 - **G1.7** `exit_group(0)` reaps the whole group; exactly one address-space
@@ -1259,6 +1263,7 @@ a general Go runtime claim.
 | Checkpoint task slots and payload task | `kernel/env_ckpt.h`, `kernel/env_payload.{h,c}` |
 | Rust census and table | `tools/linux_syscall_census.txt`, `kernel/linux_abi.c` |
 | Go thread-gate fixture, counts census and its generator | `tools/go_thread_gate/`, `tools/go_thread_gate_census.txt`, `tools/go_thread_gate_counts_census.sh` |
+| Live Go gate fixture source and its committed static build | `tools/go_thread_gate_live/` (`main.go`, `go.mod`, `build.sh`), `user/sidecar/fixtures/go_thread_gate_live.elf` |
 | E7 gate and its teeth | `tests/e7_gate_check.sh`, `tests/e7_gate_evidence_check.sh` |
 | Go runtime contract (external) | Go 1.25.1 `src/runtime/os_linux.go`, `src/runtime/sys_linux_amd64.s` |
 
