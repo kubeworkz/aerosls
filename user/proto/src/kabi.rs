@@ -253,9 +253,10 @@ pub trait Kernel {
     }
 
     /// The same import asked by ADDRESS, for a caller that wants a destination
-    /// no slice can name — init's boot tooth asks for 0x1000, which no cap
-    /// covers, and the kernel must refuse it (AB_REFUSE_CAP). A real import
-    /// passes a buffer and a region its own MEM caps cover.
+    /// no slice can name — init's boot teeth ask for 0x1000, which no cap
+    /// covers, and for a range that starts inside its image cap and ends past
+    /// it; the kernel must refuse both (AB_REFUSE_CAP). A real import passes a
+    /// buffer and a region its own MEM caps cover.
     /// Default: unsupported (`ERR_NOTFOUND`).
     fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
                      image_dst: u64, image_cap: u32) -> Result<(u32, u32), i32> {

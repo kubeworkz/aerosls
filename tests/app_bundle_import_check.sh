@@ -20,19 +20,26 @@
 #      `[hello] done` — the imported image executed to completion, which is
 #      the only claim that matters.
 #   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
-#   G. The cap gate refuses an uncovered destination, on BOTH halves: the
+#   G. The cap gate refuses a destination no cap covers, on BOTH halves: the
 #      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
 #      not in a caller MEM cap)` and the same for the image. init asks for
 #      0x1000 on purpose before the real import, once per destination; before
-#      this gate existed, the verb copied the manifest or the image there. The
-#      real import must still succeed — D and E prove that.
+#      this gate existed, the verb copied the manifest or the image there.
+#   H. The cap gate refuses a destination that STARTS inside a MEM cap and
+#      ENDS past it. init asks for `image_base + image_cap - 512`, so the
+#      start is inside the image cap it minted and the 856-byte image runs
+#      344 bytes past the cap's end. Both destinations are covered, so the
+#      refusal is the range check alone. The real import must still
+#      succeed — D and E prove that.
 #
 # ─── What it does NOT prove (stated here so no one reads more into a pass) ──
-# The over-quota refusal and the bad-digest refusal are NOT exercised here:
-# both need a bundle the guest does not have, and this gate boots the ISO as
-# it ships. Those paths are covered by the named refusals in
-# `tests/app_bundle_kernel_check.sh` (host) and by the kernel's own named log
-# lines, not by a boot.
+# The bad-digest refusal and the declared-buffer-too-small refusal are NOT
+# exercised here: they need a bundle or a request the guest does not have, and
+# this gate boots the ISO as it ships. tests/app_import_kernel_check.sh covers
+# them on the host against the real verb and reader — a name byte flipped
+# (AB_REFUSE_DIGEST), a declared buffer one byte short (AB_REFUSE_ARGS) — plus
+# more cap shapes than the boot asks for, and checks that none of them copies a
+# byte. H here proves the over-quota range refusal on a real boot.
 #
 # The markers are matched with `grep -a` on the serial log. The serial wire is
 # not byte-faithful under load (see tests/phase5_boot_markers.py), so a marker
@@ -155,9 +162,21 @@ grep -a -q '\[APP\] cap probe: uncovered manifest address refused, as expected' 
 grep -a -q '\[APP\] cap probe: uncovered image region refused, as expected' "$LOG" \
     || { show_tail; fail "G/probe: init did not see the image probe refused"; }
 
+# H. The over-quota destination — starts inside the image cap, ends past it.
+#    The refusing address is the one init named, so this cannot pass on a
+#    refusal of some other range.
+overq="$(grep -a -o '\[APP\] cap probe: over-quota image dst 0x[0-9a-f]* refused, as expected' "$LOG" | head -1)"
+[ -n "$overq" ] \
+    || { show_tail; fail "H/probe: init did not see the over-quota image probe refused"; }
+overq_dst="$(printf '%s\n' "$overq" | grep -a -o '0x[0-9a-f]*' | head -1)"
+n="$(grep -a -c "\[BUNDLE\] import refused: AB_REFUSE_CAP (image dst $overq_dst not in a caller MEM cap)" "$LOG")"
+[ "$n" = "1" ] \
+    || { show_tail; fail "H/cap: expected exactly 1 AB_REFUSE_CAP refusal for the over-quota dst $overq_dst, saw $n"; }
+
 # F. No OTHER refusal anywhere.
 grep -a '\[BUNDLE\] import refused' "$LOG" \
-    | grep -a -v 'AB_REFUSE_CAP (\(manifest\|image\) dst 0x1000' >/dev/null \
+    | grep -a -v 'AB_REFUSE_CAP (\(manifest\|image\) dst 0x1000' \
+    | grep -a -v "AB_REFUSE_CAP (image dst $overq_dst" >/dev/null \
     && { show_tail; fail "F/refused: the kernel refused an import this boot"; }
 
 echo "B OK: kernel bound boot/app.bundle ($bundle_bytes bytes) from the initrd"
@@ -165,5 +184,6 @@ echo "C OK: kernel verified it and staged manifest 236 + image 856 (digest agree
 echo "D OK: init patched image/heap into the manifest and launched the sidecar"
 echo "E OK: the imported app ran — '[hello] starting' once, '[hello] done'"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
+echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "F OK: no other import refusal"
 echo "app_bundle_import_check: OK (bound, verified, staged, re-keyed, launched, app ran)"

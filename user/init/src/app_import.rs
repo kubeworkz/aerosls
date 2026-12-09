@@ -23,8 +23,10 @@
 //!     `budget` MEM cap from init's own BIB, and
 //!   * the image region gets a MEM cap (R|W) minted over it right after
 //!     `alloc_region_in` returns it.
-//! `cap_probe()` asks the verb for an uncovered address first, so a real boot
-//! shows the AB_REFUSE_CAP refusal; its failure is expected and ignored.
+//! Three probes ask the verb for a destination it must refuse, so a real boot
+//! shows the AB_REFUSE_CAP refusal three ways: an uncovered manifest buffer,
+//! an uncovered image region, and an image range that starts inside the image
+//! cap and ends past it. Their failures are expected and ignored.
 //!
 //! The bundle's own identity digest is NOT recomputed: it was taken over the
 //! canonical form, which zeroes the placement facts (kernel/app_bundle.h,
@@ -153,6 +155,28 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
         )),
         Err(_) => log_fmt(format_args!(
             "[APP] cap probe: uncovered image region refused, as expected\n"
+        )),
+    }
+
+    // Over-quota tooth: a destination that STARTS inside the image MEM cap and
+    // ENDS past it. The image the bundle carries (856 B) is smaller than the
+    // last 512 bytes of the cap, so that start is covered and the range still
+    // runs off the end. Both destinations are covered this time, so a refusal
+    // can only be the range check — not a missing cap.
+    let over_quota = image_base + image_frames_cap as u64 - 512;
+    match RealKernel.app_import_at(
+        manifest.as_mut_ptr() as u64,
+        MANIFEST_MAX as u32,
+        over_quota,
+        image_frames_cap,
+    ) {
+        Ok(_) => log_fmt(format_args!(
+            "[APP] cap probe: WARNING — the verb accepted an over-quota image dst 0x{:x}\n",
+            over_quota
+        )),
+        Err(_) => log_fmt(format_args!(
+            "[APP] cap probe: over-quota image dst 0x{:x} refused, as expected\n",
+            over_quota
         )),
     }
 

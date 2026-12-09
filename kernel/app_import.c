@@ -7,8 +7,8 @@
  *
  * The order matters. Verify FIRST, then check the caller's capacities, then
  * copy. A refused import therefore touches neither destination buffer: the
- * test for a bad digest can leave a canary in the image region and see it
- * still there.
+ * host gate for a bad digest (tests/app_import_kernel_check.sh) leaves a
+ * canary in the image region and sees it still there.
  *
  * ─── Why a MEM cap covers each destination ────────────────────────────────
  * init runs in ring 3, so an address in its request is just a number: the
@@ -17,9 +17,10 @@
  * therefore the caller's OWN capability table: each destination range must be
  * inside a VALID CAP_TYPE_MEM cap the caller holds with CAP_PERM_W. Nothing
  * else can name memory for this verb. A range no cap covers is refused by
- * name (AB_REFUSE_CAP) before a byte is copied, and the boot tooth in
- * user/init/src/app_import.rs asks for exactly that (a manifest buffer at
- * 0x1000, which no cap covers) so the refusal is seen on a real boot.
+ * name (AB_REFUSE_CAP) before a byte is copied, and the boot teeth in
+ * user/init/src/app_import.rs ask for exactly that (a manifest buffer at
+ * 0x1000, which no cap covers; then a range that starts inside the image cap
+ * and ends past it) so the refusal is seen on a real boot.
  */
 
 #include "app_import.h"
