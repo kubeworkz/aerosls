@@ -262,6 +262,7 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/checkpoint_mgr.c \
               kernel/checkpoint_delta.c \
               kernel/env_ckpt.c \
+              kernel/app_bundle.c \
               kernel/env_storage.c \
               kernel/env_payload.c \
               kernel/env_migrate.c \
