@@ -3181,20 +3181,31 @@ a client a head promising rows its bytes do not carry.
   the subcommand and the trait method removed, the send length rewound, a
   sixth verb added, a second execution site added, the unknown refusal
   removed. 51 teeth, 0 lost, on both controls.
-- **Live:** `tests/env_catalog_live_check.sh` gained section 9: seed a table
-  the documented three-step way under the bearer uid (valloc → schema set →
-  table create → `INSERT`), then through `env attach` — the page carrying the
-  run-unique cell value and its own `page 0: 1 row(s), 1 total` head; a
-  `DROP TABLE` refused by name with *"only SELECT is served on this
+- **Live:** `tests/env_catalog_live_check.sh` gained section 8 for the one
+  write verb: `catalog install NAME PAGES` driven into a created environment,
+  its reply carrying the kernel's own partition and owner uid, the row
+  visible to list and stat, a duplicate name refused by name, and a zero-page
+  install stopped at the caller as a usage error. Section 9 then reboots that
+  node in place (`POST /api/node/reboot`, which takes no checkpoint) and
+  requires what a reboot alone can settle: the boot's `[PERSIST] Catalog
+  restored` line, the name still in `GET /api/objects`, a fresh environment in
+  the restored partition, the same `stat` metadata, and a second install
+  still refused EXIST — the installed row is on NVMe, not in the array the
+  reset wiped. The reboot arm sits **between the install and the SQL seed on
+  purpose**: the install is then the last catalog writer before the reset, so
+  no later valloc can take a snapshot that carries the row for it, and the
+  arm fails by name if `persist_catalog()` is removed (measured: with the
+  call deleted and the kernel rebuilt, the arm failed on the restored
+  `stat`/EXIST rows; with it back, every clause passed). Section 10 is the
+  SQL arm, seeded and read on the environment the reboot left behind: a table
+  seeded the documented three-step way under the bearer uid (valloc → schema
+  set → table create → `INSERT`), then through `env attach` — the page
+  carrying the run-unique cell value and its own `page 0: 1 row(s), 1 total`
+  head; a `DROP TABLE` refused by name with *"only SELECT is served on this
   surface"* **and the row still there afterwards** (a refusal that executed
   first would look identical in a transcript that shows only the refusal);
   and a foreign table answered `NOENT` — not `PERM`, not rows. This is also
   the first live exercise of the policy check, which only this verb runs.
-  The install arm is section 8, ahead of it: `catalog install NAME PAGES`
-  driven into the same environment, its reply carrying the kernel's own
-  partition and owner uid, the row visible to list and stat, a duplicate name
-  refused by name, and a zero-page install stopped at the caller as a usage
-  error.
 
 The first cut's own "live arm" bullet is settled by the same increment: the
 client now reaches the wire inside a created environment, driven by E6's

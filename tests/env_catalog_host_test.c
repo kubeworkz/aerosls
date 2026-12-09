@@ -45,6 +45,8 @@
  *     in another partition or a dead pid is CAT_ERR_PERM, no entry is
  *     created by any refusal, and the caller's own descriptor and the
  *     service registry are unchanged afterwards — the verb grants no cap.
+ *     A successful install also SNAPSHOTS the catalog (persist_catalog()),
+ *     which is what makes the row outlive a reboot.
  *   - A non-CAT magic on a catalog channel is dropped, never answered.
  *
  * WHAT IS FAKED HERE, AND WHY THAT IS THE RIGHT THING TO PIN. The SQL
@@ -99,6 +101,14 @@ static int checks_failed = 0;
  * definition is in kernel/process.c — a file this test deliberately does not
  * link. Same reasoning as net_socket_service_host_test.c. */
 void kernel_yield_to_ring3(uint32_t budget_ticks) { (void)budget_ticks; }
+
+/* kernel/env_catalog.c's install arm snapshots object_catalog[] before it
+ * replies (kernel/persist.h). persist.c is not linked here — it owns the
+ * whole NVMe layout — so the call is counted instead: the clause that reads
+ * this counter is about the ORDER (a durable write before an answered
+ * install), which a stub can prove as well as the real writer. */
+static int persist_catalog_calls = 0;
+void persist_catalog(void) { persist_catalog_calls++; }
 
 /* ─── cap.c link stubs (the same set net_socket_service_host_test.c uses) ── */
 char _kernel_image_end[1];
@@ -1112,7 +1122,10 @@ int main(void) {
         CHECK(app && app->base_vaddr == 0 && app->size_pages == 4 &&
               app->storage_tier == STORAGE_TIER_L2_DRAM && !app->uses_rowstore,
               "the entry declares four L2 pages and NO image — install stores "
-              "metadata only, by design (durability is a later increment)");
+              "metadata only");
+        CHECK(persist_catalog_calls == 1,
+              "the successful install snapshotted the catalog exactly once — "
+              "the row is on NVMe, not only in object_catalog[]");
         CHECK(app && (app->perm_mask & ~(PERM_READ | PERM_WRITE | PERM_OWNER)) == 0,
               "the entry carries no permission bit beyond READ|WRITE|OWNER — "
               "the install did not mint authority into the object either");

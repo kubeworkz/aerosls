@@ -23,6 +23,12 @@
 #include "cursor.h"
 #include "rowstore.h"
 #include "process.h"
+/* CAT_APP_INSTALL is a WRITE, and it is the one the tenant can see: the row
+ * it declares must outlive this node's memory. persist_catalog() is the same
+ * snapshot sys_sls_valloc()/sys_sls_vfree() take of object_catalog[], and
+ * persist_restore_all() reads it back at boot — so the install does not
+ * depend on a later checkpoint that may never run. */
+#include "persist.h"
 #include "../user/permissions.h"   /* PERM_READ — the policy bit CAT_QUERY checks */
 #include <stddef.h>
 
@@ -996,6 +1002,13 @@ static void cat_handle(struct EnvCatalogSvc* e, uint32_t plen, uint32_t tag) {
         o->uses_rowstore = 0;
         o->database_id   = 0;
         if (appended) object_catalog_count = (uint32_t)slot + 1u;
+
+        /* 7. PERSIST: the snapshot is what makes this row survive a reboot.
+         *    A declared app that vanished on the next boot would be a row in
+         *    memory only, and the tenant has no way to tell the difference
+         *    from a successful install until the node restarts. Written
+         *    BEFORE the reply, so an answered install is a durable one. */
+        persist_catalog();
 
         cat_hdr(ty, CAT_OK, 0);
         cat_wire_u32(cat_reply + CAT_BODY + 0,  (uint32_t)(o->object_id & 0xFFFFFFFFu));
