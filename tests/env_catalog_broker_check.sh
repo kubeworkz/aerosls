@@ -580,8 +580,9 @@ clause "$c13" Q4 "CAT_APP_INSTALL stamps the channel's partition after the ident
 # cross: the number on BOTH sides, the encoder that lays out the body, the
 # trait method the applet dispatches through, the client's send, and the
 # `install` arm with its own shape checks. The live guard
-# (tests/env_catalog_live_check.sh) drives info/list/stat/read/sql — five
-# read verbs — so nothing there would notice this arm going away.
+# (tests/env_catalog_live_check.sh, section 8) now drives install too, but it
+# needs a running cluster; this clause is the half that runs on a build, and
+# the one that notices the arm going away before anything is booted.
 #
 # The two ORDER teeth are the ones that matter most: a client that sent
 # first and checked the shape afterwards would still refuse the bad name,
