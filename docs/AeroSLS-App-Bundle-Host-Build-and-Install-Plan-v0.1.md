@@ -38,7 +38,7 @@ blocker sits.
 
 | # | Must exist | State | Blocker |
 |---|---|---|---|
-| P1 | **A build host that can build and boot the kernel** | **Present, in WSL.** `x86_64-elf-gcc` 13.3.0, `ld`, `objcopy`, `nasm` 2.16.01, `qemu-system-x86_64` 8.2.2 and `grub-mkrescue` all resolve. A compile of `kernel/env_catalog.c` with the Makefile's `X86_CFLAGS` exits 0 with no warning. | None for building. Git Bash has none of these tools, so the build runs in WSL. A full `make` and a QEMU boot of this plan's work have not been run yet. |
+| P1 | **A build host that can build and boot the kernel** | **Present, in WSL.** `x86_64-elf-gcc` 13.3.0, `ld`, `objcopy`, `nasm` 2.16.01, `qemu-system-x86_64` 8.2.2 and `grub-mkrescue` all resolve. `make -B -j4 x86-iso` completes: 261 C sources and 7 asm sources compile, the kernel links, and the ISO is written, with exit 0 and 0 errors (304 warnings, mostly in `net/http.c` and the QEMU TCG headers). | None for building. Git Bash has none of these tools, so the build runs in WSL. A QEMU boot of this plan's work has not been run yet. |
 | P2 | **The A0 bundle format**, with a host-side reader and writer | **Landed.** `tools/app_bundle.py`, `tests/app_bundle_check.sh`, `tests/app_bundle_smoke.sh`; both green | None. The kernel import still has to read the same bytes. |
 | P3 | **A cold-class install verb**: image + manifest + digest → regions + extent + `CREATE_SIDECAR` (310) | Not written | G2. No path today accepts an app's bytes. |
 | P4 | **A placement gate at import time**, called before the first frame is taken | Exists (327), not yet wired to an import | A1/A2. |
