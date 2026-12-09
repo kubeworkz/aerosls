@@ -1,0 +1,141 @@
+# AeroSLS App Bundles — Build on a Host, Install, Launch v0.1
+
+**Status:** Plan only. No code accompanies it.
+**Follows:** `docs/AeroSLS-App-Bundle-Plan-v0.1.md` (the format, the bundle
+classes and the A0–A6 order), `docs/AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md`
+(the eight gaps).
+**Scope:** one path, end to end: build a bundle on a build host, carry it in,
+install it into a tenant partition, launch it. It covers the **cold** class
+only, because that is the class that may cross a partition boundary (§4.1 of the
+bundle plan).
+**Does not do:** warm captures (A3/A4), the warm pool (A6), signing (A5),
+dependency resolution, dynamic linking, threads.
+
+---
+
+## 0. Where the tree stands today
+
+- **`CAT_APP_INSTALL` (G1) is landed and durable.** It writes a `PROGRAM` row
+  into the catalog, stamped with the channel's partition and owner, and
+  snapshots the catalog before it replies. That row is a **name and a page
+  count**. It carries no image.
+- **So install has one half.** The catalog knows the app exists; nothing on
+  disk holds its bytes (G2). A bundle supplies those bytes.
+- The pieces an import must call already exist: `SYS_SLS_CREATE_SIDECAR` (310),
+  `SYS_SLS_PLACEMENT_CAN_HOLD` (327), `env_storage_attach()` /
+  `env_storage_write()`, `env_ckpt_record()`, `env_ckpt_register_from()`. What
+  does not exist is the import step that binds them to a bundle.
+
+---
+
+## 1. What must exist before this plan can run
+
+Nothing below is built yet. Each row names the missing thing and where the
+blocker sits.
+
+| # | Must exist | State | Blocker |
+|---|---|---|---|
+| P1 | **A build host that can build and boot the kernel** | Absent on this machine | `gcc`, `binutils` (`objcopy`) and `qemu-system-x86_64` are not installed; `setup-toolchain.sh` needs a 20–40 minute from-source build. The same gap is already recorded in `tests/run_guard_smokes.sh`. |
+| P2 | **The A0 bundle format**, with a host-side reader and writer | Not written | Increment A0. It runs on this host, so it can be done first. |
+| P3 | **A cold-class install verb**: image + manifest + digest → regions + extent + `CREATE_SIDECAR` (310) | Not written | G2. No path today accepts an app's bytes. |
+| P4 | **A placement gate at import time**, called before the first frame is taken | Exists (327), not yet wired to an import | A1/A2. |
+| P5 | **A fresh extent per import**, written under the importing key | `env_storage_*` exists; the import does not | A1/A2. |
+| P6 | **A transport for the bundle into the tenant** | Undecided | Bundle plan §7 Q1: a host file keeps the quota story clean; a stream slot (8 × 64 MiB) allows install with no host access, but sits outside the partition page quota. |
+| P7 | **A signed manifest**, if the install is tenant-facing | Not written (`signature: None`) | G4, and only needed for A5. |
+| P8 | **A defined "start state"** for the app | Open question | Bundle plan §7 Q2: a ready marker is honest but app-specific; capture at the first parked `poll` is generic. |
+| P9 | **Room for the bundle**: ~9 MiB (record + 8 MiB payload slot + 1 MiB extent) | Quota-dependent | `ENV_STORAGE_MAX` is 8 stores, 1 MiB each; the import must refuse over-quota before the first frame. |
+
+---
+
+## 2. The steps
+
+Each step has one exit gate. A gate that cannot run here says so.
+
+### Step 1 — Build and capture on the host
+
+Build the app as a static, non-PIE `ET_EXEC` against the manifest that will
+travel with it. Boot a scratch environment with that image, let it reach the
+start state (P8), then run the capture sequence the checkpoint already uses:
+quiesce, capture the payload, release the capture.
+
+**Gate:** the captured state re-pours on the same placement and the app keeps
+running. Needs a build host (P1).
+
+### Step 2 — Serialize and digest
+
+Write the four parts in the fixed canonical order: header, record, payload,
+extent. Zero the placement fields (`partition_id`, `index`, `chans`,
+`console_id`, `state_lba`, `sequence`) before hashing. Stamp each part with its
+own digest and the format version.
+
+**Gate:** A0's round trip. Read the bundle back byte for byte; a changed digest
+or version is refused by name. **This gate runs on this host.**
+
+### Step 3 — Carry the bundle in
+
+Pick one transport (P6). For the first cut, recommend a host file copied to the
+node, so the quota story stays clean.
+
+**Gate:** the file arrives with a matching digest, and a truncated file is
+refused before any frame is taken.
+
+### Step 4 — Import into the tenant partition
+
+In this order, so a refusal costs nothing:
+
+1. Check the placement gate (327).
+2. Allocate the regions, charged to the partition.
+3. Allocate a fresh extent; copy the bytes in; re-stamp `state_lba`.
+4. Verify the bundle digest.
+5. Re-key the record: fresh payload slot under the importing key, re-minted
+   channels, renumbered sequence.
+6. Store the record with `env_ckpt_record()` / `env_ckpt_register_from()`.
+7. Install the catalog row. `CAT_APP_INSTALL` (G1) already does this; the
+   import must reuse it, not write a second path.
+
+**Gate:** a cold bundle imports and boots in the tenant environment; an
+over-quota import and a bad digest both refuse before any frame is taken; the
+imported record is refused by the crash-recovery path by name, because a bundle
+is an app, not a reboot.
+
+### Step 5 — Launch
+
+Start the environment the same way a boot does: replay the record through the
+create path, then resume. For a cold bundle the sidecars boot fresh; the extent
+comes back as bytes, not pointers.
+
+**Gate:** the app runs its workload, writes a file, and sees that file after a
+reboot of the node.
+
+### Step 6 — Show the two refusals
+
+Prove the negative side once, so the checks have teeth:
+
+- A bundle in the **warm** class imported at a different placement is refused
+  with `EP_REFUSE_PLACEMENT` and writes no byte.
+- An unsigned bundle is refused at a tenant-facing install (A5 only).
+
+---
+
+## 3. Order and cost
+
+1. P2 / Step 2 (A0) — host work, days, runs here.
+2. P1 — build host. Everything after this needs it.
+3. P3 + Step 4 (A1) — the first useful result: a prebuilt app installs and
+   launches with no capture.
+4. Then P5/P4 re-keying and the refusal gates (A2).
+5. A3/A4 (warm) only after the cold path is green. A5 (signing) and A6 (pool)
+   after that.
+
+---
+
+## 4. What would make this wrong
+
+- **A compiler in the runtime.** Not in this plan. Build stays on the host. The
+  per-environment extent (1 MiB), the per-file cap (136,192 bytes) and the
+  4 MiB heap do not hold a toolchain, and there is no `execve`.
+- **Rebasing the regions.** The payload refuses a pour at a different base by
+  name. A bundle that carries captured memory is portable only to a matching
+  placement. Do not relax that rule to widen portability.
+- **A second install path.** If the import writes its own catalog row, the two
+  paths drift. Reuse `CAT_APP_INSTALL`.
