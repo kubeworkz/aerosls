@@ -2278,6 +2278,13 @@ uint64_t do_syscall(uint64_t num, void* arg) {
     case SYS_SLS_ALLOC_REGION:
         return sys_sls_alloc_region((struct SLSAllocRegionRequest*)arg);
 
+    // ─── App-Bundles A1b: stage a cold bundle for init (330) ────────────
+    // The kernel verifies boot/app.bundle from the initrd with the A1a
+    // reader and copies the manifest + image into memory init owns; init
+    // creates the sidecar. Gated inside the callee (sidecar_authority).
+    case SYS_SLS_APP_IMPORT:
+        return sys_sls_app_import((struct SLSAppImportRequest*)arg);
+
     // ─── POSIX-Environments P3 increment 1: the placement gate (327) ────
     // "Can partition P hold N more frames?" — the pre-flight that lets a
     // create refuse by name (ENV_ERR_CAPACITY) before the first frame is

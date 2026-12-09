@@ -55,7 +55,7 @@ pub const NET_SOCKET_PEER: &str = "kernel.net.socket";
 /// entry: its manifest is built at spawn time by the DM (the handed-off
 /// NIC's BAR0 is only known on the target), so the archive carries just
 /// the bytes.
-pub const ENTRY_PATHS: [&str; 13] = [
+pub const ENTRY_PATHS: [&str; 14] = [
     crate::layout::INIT_BIN_PATH,
     crate::layout::INIT_MANIFEST_PATH,
     crate::layout::DM_BIN_PATH,
@@ -68,8 +68,102 @@ pub const ENTRY_PATHS: [&str; 13] = [
     crate::layout::NET_MANIFEST_PATH,
     crate::layout::E1000_BIN_PATH,
     crate::layout::ROOTFS_BIN_PATH,
+    crate::layout::APP_BUNDLE_PATH,
     crate::layout::LAYOUT_PATH,
 ];
+
+/// The fixture app's registry name — the NAME record inside the cold bundle's
+/// packed 310 manifest. Distinct from every boot sidecar so the registry
+/// cannot clash with a driver the same boot also registers.
+pub const APP_MANIFEST_NAME: &str = "aerosls.app.hello.0";
+
+/// A1b: the packed 310 manifest a cold bundle carries for the fixture app.
+///
+/// budget + console, the two caps a freestanding ring-3 program needs, and
+/// nothing else. The two addresses the kernel only learns at import are
+/// deliberately ZERO here:
+///   * the budget MEM cap's base — init allocates the app's heap region and
+///     patches it, and
+///   * the `image_kaddr` footer — init stages the image into a region it
+///     allocated and patches it.
+/// Both are patched (with the body CRC) by `user/init/src/app_import.rs`, so
+/// the bundle is placement-free and the digest it was signed with survives
+/// import. `image_size` is the real size: init checks it against the staged
+/// region rather than trusting the footer alone.
+pub fn build_app_manifest(image_size: u32) -> Vec<u8> {
+    let caps = [
+        Some(ManifestCap {
+            name: "budget",
+            rights: 0x3, // R | W
+            kind: CapKind::Mem {
+                base: 0, // patched at import
+                size: crate::layout::APP_HEAP_BYTES,
+            },
+        }),
+        Some(ManifestCap {
+            name: "console",
+            rights: 0x7, // R | W | send
+            kind: CapKind::Chan {
+                peer: Some(CONSOLE_PEER),
+                flags: 0,
+            },
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    let m = Manifest {
+        version_major: 1,
+        version_minor: 0,
+        flags: 0,
+        name: Some(APP_MANIFEST_NAME),
+        personality: Some("aerosls.app.v1"),
+        image: Some(Image {
+            offset: 0,
+            size: image_size,
+            entry: 0,
+        }),
+        budget: Some(Budget {
+            mem_bytes: crate::layout::APP_HEAP_BYTES,
+            stack_bytes: 16 * 1024,
+            heap_initial: 64 * 1024,
+        }),
+        cpu: Some(Cpu {
+            share: 50,
+            preemptible: true,
+        }),
+        limits: Some(Limits {
+            max_tasks: 1,
+            max_fds: 0,
+            max_channels: 16,
+            max_open_files: 0,
+            chan_queue_depth: 16,
+        }),
+        caps,
+        n_caps: 2,
+        bootstrap: Some(Bootstrap {
+            console: Some("console"),
+            debug: None,
+            log_level: 1,
+        }),
+        flags_value: Some(0),
+        argenv: None,
+        signature: None,
+    };
+    // Footer image_kaddr = 0 (patched at import), then total_len + CRC.
+    pack_with_footer(&m, 0)
+}
 
 /// `build_manifest` + the 8-byte `image_kaddr` footer, with `total_len` and
 /// the body CRC patched to cover records + footer — exactly what the
@@ -693,6 +787,7 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
         place(crate::layout::NET_MANIFEST_PATH, net_manifest_ph.len(), &mut off);
         place(crate::layout::E1000_BIN_PATH, spec.e1000_bin.len(), &mut off);
         place(crate::layout::ROOTFS_BIN_PATH, rootfs_img.len(), &mut off);
+        place(crate::layout::APP_BUNDLE_PATH, spec.app_bundle.len(), &mut off);
         let layout_size = layout_file_size();
         place(crate::layout::LAYOUT_PATH, layout_size, &mut off);
     }
@@ -734,6 +829,7 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
     newc::write_entry(&mut archive, crate::layout::NET_MANIFEST_PATH, &net_manifest);
     newc::write_entry(&mut archive, crate::layout::E1000_BIN_PATH, &spec.e1000_bin);
     newc::write_entry(&mut archive, crate::layout::ROOTFS_BIN_PATH, &rootfs_img);
+    newc::write_entry(&mut archive, crate::layout::APP_BUNDLE_PATH, &spec.app_bundle);
     newc::write_entry(&mut archive, crate::layout::LAYOUT_PATH, layout_text.as_bytes());
     newc::finish(&mut archive);
 
@@ -854,7 +950,8 @@ mod tests {
         assert!(es[5].data.len() > 24);
         assert!(es[7].data.len() > 24);
         assert!(es[9].data.len() > 24); // net.manifest
-        assert!(es[12].data.starts_with(b"AEROSLS-BOOT-LAYOUT 1\n"));
+        assert_eq!(es[12].name, crate::layout::APP_BUNDLE_PATH);
+        assert!(es[13].data.starts_with(b"AEROSLS-BOOT-LAYOUT 1\n"));
         // The archive offsets recorded in entry_offsets match the parser's.
         let mut off = 0usize;
         for (i, e) in es.iter().enumerate() {
@@ -1002,7 +1099,7 @@ mod tests {
     #[test]
     fn layout_file_records_regions_and_files() {
         let b = built();
-        let text = String::from_utf8(b.archive_entry(ENTRY_PATHS[12])).unwrap();
+        let text = String::from_utf8(b.archive_entry(ENTRY_PATHS[13])).unwrap();
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some("AEROSLS-BOOT-LAYOUT 1"));
         assert_eq!(lines.next().unwrap(), format!("base {:016x}", b.layout.base_phys));

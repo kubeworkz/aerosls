@@ -28,6 +28,7 @@
 
 extern crate alloc;
 
+pub mod app_import;
 pub mod chan;
 pub mod demo;
 pub mod dm_manifest;

@@ -263,6 +263,7 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/checkpoint_delta.c \
               kernel/env_ckpt.c \
               kernel/app_bundle.c \
+              kernel/app_import.c \
               kernel/env_storage.c \
               kernel/env_payload.c \
               kernel/env_migrate.c \
@@ -1190,8 +1191,34 @@ SIDECAR_ARCHIVE_STAMP ?= $(SIDECAR_CPIO).sha256
 # stamps (the E3 image gets its own), TRACKED for the same reason they are: the
 # committed archive ships from trees that never run the packer.
 SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
+# ── A1b: the cold app bundle the initrd carries ────────────────────────────
+# `boot/app.bundle` is a cold bundle: a packed 310 manifest + the app image,
+# signed by tools/app_bundle.py (A0) and verified by the kernel's reader
+# (A1a) at import (SYS_SLS_APP_IMPORT, 330). The app is a freestanding
+# ring-3 program (hello.bin), built by the user-programs rules above; its
+# manifest pins BUDGET + CONSOLE with both addresses ZERO, because init
+# allocates the regions and patches the footer/C RC at import. Nothing in
+# this chain touches the bundle format in C or in this Makefile: the tool
+# writes it, the kernel reads it.
+APP_IMAGE_BIN ?= user/examples/hello.bin
+APP_MANIFEST  ?= build/app.manifest
+APP_BUNDLE    ?= build/app.bundle
+
+$(APP_MANIFEST): $(APP_IMAGE_BIN)
+	@mkdir -p $(dir $@)
+	$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
+		app-manifest --image "$(APP_IMAGE_BIN)" --out "$@"
+
+$(APP_BUNDLE): $(APP_MANIFEST) $(APP_IMAGE_BIN)
+	@mkdir -p $(dir $@)
+	python3 tools/app_bundle.py write --record-fixture \
+		--payload "$(APP_IMAGE_BIN)" --manifest "$(APP_MANIFEST)" --out "$@" \
+		--name hello --app-version 0.1 --arch x86_64
+	@echo "[SELFHOST] cold app bundle: $@ ($$(wc -c < $@) bytes)"
 
 .PHONY: selfhost-bootimage
+# The cold bundle must exist BEFORE the pack runs: it is an archive entry.
+selfhost-bootimage: $(APP_BUNDLE)
 selfhost-bootimage:
 	@echo "[SELFHOST] building the init + DM + POSIX + ramdisk + network + e1000_driver sidecars for x86_64-unknown-none..."
 	@# A FAILED build here is FATAL -- do not relax it into a warning. The next
@@ -1263,6 +1290,7 @@ selfhost-bootimage:
 		--init "$(SIDECAR_INIT_BIN)" --dm "$(SIDECAR_DM_BIN)" \
 		--posix "$(SIDECAR_POSIX_BIN)" --ramdisk "$(SIDECAR_RAMDISK_BIN)" \
 		--net "$(SIDECAR_NET_BIN)" --e1000 "$(SIDECAR_E1000_BIN)" -o "$(SIDECAR_CPIO)" \
+		--app-bundle "$(APP_BUNDLE)" \
 		$(BOOTIMAGE_QUIET)
 	@echo "[SELFHOST] boot image: $(SIDECAR_CPIO) (load as an initrd at the bootloader's module path)"
 	@# The stamps, written HERE because this is the only target that packs an

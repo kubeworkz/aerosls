@@ -116,6 +116,7 @@ struct AppBundleRun { uint32_t off; uint32_t len; };
 #define AB_REFUSE_ARGS           14   /* no buffer, or no view to fill */
 #define AB_REFUSE_FLAGS          15   /* a flags bit this format does not define */
 #define AB_REFUSE_MANIFEST       16   /* the cold split does not add up */
+#define AB_REFUSE_CAP            17   /* import destination not in a caller MEM cap */
 
 /* A verified bundle, split into its parts. The pointers address the caller's
  * buffer; nothing is copied except the fixed-size text fields. */

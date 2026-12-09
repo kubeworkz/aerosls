@@ -11,6 +11,7 @@
 #include "cap.h"            /* SIDECAR_* manifest wire format + CAP_NONE */
 #include "frame_pool.h"     /* frame_pool_reserve_range */
 #include "kernel_io.h"      /* kernel_serial_print/printf */
+#include "app_import.h"     /* A1b: app_bundle_boot_capture */
 #include "process.h"        /* proc_table, PROC_BLOCKED, ProcessDescriptor */
 #include "linux_thread.h"   /* LINUX_GROUP_NONE: this parent is never a group member */
 #include "boot_params.h"     /* E1: boot_params_unified_mode() */
@@ -518,6 +519,11 @@ void launch_init_sidecar(void) {
             "[SIDECAR] boot image parse failed (%d) — init sidecar not launched\n", r);
         return;
     }
+
+    /* A1b: remember the cold app bundle's span inside the archive, so
+     * SYS_SLS_APP_IMPORT (330) can verify and stage it for init. Missing
+     * is not an error — the shipped image has carried no bundle before. */
+    app_bundle_boot_capture(archive, alen);
     kernel_serial_printf(
         "[SIDECAR] boot image: init @0x%llx (%llu B) dm @0x%llx (%llu B) "
         "posix @0x%llx (%llu B) ramdisk @0x%llx (%llu B) net @0x%llx (%llu B) "

@@ -1364,6 +1364,38 @@ struct SLSPlacementCanHoldRequest {
 };
 uint64_t sys_sls_placement_can_hold(struct SLSPlacementCanHoldRequest* req);
 
+/* ─── SYS_SLS_APP_IMPORT (330) — App-Bundles A1b ────────────────────────
+ * "Verify the cold bundle in the initrd and stage its two parts where I can
+ * read them." init cannot read the initrd (ring 3), so the kernel verifies
+ * `boot/app.bundle` with the A1a reader and copies the packed 310 manifest
+ * into `manifest_dst` and the app image into `image_dst`. Both addresses
+ * are init's own: the manifest buffer is on init's stack, the image region
+ * is one init allocated with SYS_SLS_ALLOC_REGION. Nothing is created and
+ * nothing is patched here — init patches the manifest footer (image_kaddr)
+ * and calls create_sidecar_in, because only init knows its region's base.
+ *
+ * Reply: on success `(manifest_len << 32) | image_len`; on refusal
+ * `-(int64_t)AB_REFUSE_*` (kernel/app_bundle.h), the same named code the
+ * kernel logs on the serial wire. A refusal copies nothing, so both buffers
+ * are untouched. Gated to the sidecar creator tree (`sidecar_authority`),
+ * like every other placement call.
+ *
+ * Both destinations must also be covered by one of the CALLER'S OWN MEM caps
+ * (CAP_TYPE_MEM, CAP_PERM_W), because the verb writes to them. An address no
+ * caller cap covers is refused AB_REFUSE_CAP by name — without this, a ring-3
+ * caller could pass a kernel address and the manifest or image would be
+ * copied into it. */
+#define SYS_SLS_APP_IMPORT 330
+struct SLSAppImportRequest {
+    uint64_t manifest_dst;    /* kaddr of the caller's manifest buffer */
+    uint32_t manifest_cap;    /* bytes available there */
+    uint32_t _pad0;           /* request stays 8-byte aligned */
+    uint64_t image_dst;       /* kaddr of the caller's image region */
+    uint32_t image_cap;       /* bytes available there */
+    uint32_t _pad1;
+};
+uint64_t sys_sls_app_import(struct SLSAppImportRequest* req);
+
 /* ─── SYS_SLS_SIDECAR_PID (322) — POSIX-Environments E5 ──────────────────
  * Resolve a sidecar NAME to its pid within `partition` (0 if no sidecar of
  * that name is live), exposing the registry lookup cap_create_sidecar()'s

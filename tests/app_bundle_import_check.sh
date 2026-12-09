@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# tests/app_bundle_import_check.sh — A1b's exit gate: the initrd's cold bundle
+# is imported on a real boot, and the app it carries runs.
+#
+# ─── What this proves, in order ─────────────────────────────────────────────
+#   A. The fixture bundle exists, is the archive's `boot/app.bundle`, and the
+#      A0 tool reads it as a COLD bundle (manifest + image, not one blob).
+#   B. The BOOT shows the kernel binding the entry out of the initrd:
+#      `[BUNDLE] bound boot/app.bundle: <n> bytes`, with <n> equal to the
+#      bundle file's own size.
+#   C. The BOOT shows the kernel VERIFYING it with the A1a reader and staging
+#      it: `[BUNDLE] staged name=hello v=0.1 digest=<hex> manifest=236
+#      image=856 ...`. The digest must be the one the host tool computed for
+#      the same file, so a reader that verifies its own wrong canonical form
+#      can never pass.
+#   D. The BOOT shows init re-keying the placement and creating the sidecar:
+#      `[APP] manifest patched: image=0x... (856 B) ...` and
+#      `[APP] launched: CHAN_R=`.
+#   E. The BOOT shows the APP RUNNING: `[hello] starting` exactly once and
+#      `[hello] done` — the imported image executed to completion, which is
+#      the only claim that matters.
+#   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
+#   G. The cap gate refuses an uncovered destination, on BOTH halves: the
+#      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
+#      not in a caller MEM cap)` and the same for the image. init asks for
+#      0x1000 on purpose before the real import, once per destination; before
+#      this gate existed, the verb copied the manifest or the image there. The
+#      real import must still succeed — D and E prove that.
+#
+# ─── What it does NOT prove (stated here so no one reads more into a pass) ──
+# The over-quota refusal and the bad-digest refusal are NOT exercised here:
+# both need a bundle the guest does not have, and this gate boots the ISO as
+# it ships. Those paths are covered by the named refusals in
+# `tests/app_bundle_kernel_check.sh` (host) and by the kernel's own named log
+# lines, not by a boot.
+#
+# The markers are matched with `grep -a` on the serial log. The serial wire is
+# not byte-faithful under load (see tests/phase5_boot_markers.py), so a marker
+# split by one dropped byte reads as absent. This gate takes ONE boot with a
+# generous window and reports the whole log tail on failure instead of
+# retrying; the flake guard is where repeated boots belong.
+#
+# ─── Before running ────────────────────────────────────────────────────────
+#   make selfhost-bootimage && make -B -j4 x86-iso
+# The first packs the bundle into sidecars.cpio (the ISO boots the committed
+# archive otherwise), the second rebuilds the kernel with the import verb.
+#
+# Usage: tests/app_bundle_import_check.sh [iso]
+# Exit: 0 all clauses hold, 1 one failed, 2 a precondition is missing.
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT" || { echo "ABORT: cannot enter $ROOT" >&2; exit 2; }
+ISO="${1:-$ROOT/sls_operating_system.iso}"
+BUNDLE="$ROOT/build/app.bundle"
+LOG="/tmp/app_bundle_import_boot.log"
+DISK="/tmp/app_bundle_import_disk.img"
+WINDOW="${APP_IMPORT_WINDOW:-150}"
+TOOL="tools/app_bundle.py"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# ─── Preconditions ─────────────────────────────────────────────────────────
+command -v qemu-system-x86_64 >/dev/null 2>&1 || {
+    echo "ABORT: qemu-system-x86_64 is not on PATH; this is a boot gate." >&2
+    echo "       Run it on the build host (WSL); see note P1." >&2
+    exit 2; }
+command -v python3 >/dev/null 2>&1 || {
+    echo "ABORT: python3 is not on PATH, so the A0 tool cannot read the fixture." >&2
+    exit 2; }
+[ -f "$ISO" ] || { echo "ABORT: $ISO not found; run make -B -j4 x86-iso" >&2; exit 2; }
+[ -f "$BUNDLE" ] || {
+    echo "ABORT: $BUNDLE not found — it is a build artifact:" >&2
+    echo "       run make selfhost-bootimage (it packs build/app.bundle)." >&2
+    exit 2; }
+
+# ─── A. The fixture, as the host reads it ─────────────────────────────────
+bundle_bytes="$(wc -c < "$BUNDLE" | tr -d ' ')"
+read_out="$(python3 "$TOOL" read "$BUNDLE" 2>&1)" \
+    || fail "A/read: the A0 tool refused the fixture: $read_out"
+case "$read_out" in
+    *"cold      manifest 236 bytes, image 856 bytes"*) ;;
+    *) fail "A/cold: the fixture is not the expected cold split: $read_out" ;;
+esac
+host_digest="$(python3 "$TOOL" read --digest-only "$BUNDLE" 2>&1)" \
+    || fail "A/digest: the tool could not digest the fixture: $host_digest"
+grep -a -q 'boot/app.bundle' sidecars.cpio \
+    || fail "A/initrd: sidecars.cpio has no boot/app.bundle — repack with make selfhost-bootimage"
+echo "A OK: fixture cold (manifest 236 + image 856), $bundle_bytes bytes, digest ${host_digest:0:16}…, packed in sidecars.cpio"
+
+# ─── B-F. One boot, polled until the app is done ──────────────────────────
+rm -f "$LOG" "$DISK"
+truncate -s 2G "$DISK" || fail "boot: cannot make the disk image"
+qemu-system-x86_64 -cdrom "$ISO" \
+    -drive id=disk,file="$DISK",if=none,format=raw \
+    -device nvme,drive=disk,serial=slsdev0 \
+    -netdev user,id=net0 -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
+    -display none -monitor none -serial "file:$LOG" \
+    -m 4G -smp 4 -boot d >/dev/null 2>&1 &
+qpid=$!
+trap 'kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null' EXIT
+
+deadline=$(( $(date +%s) + WINDOW ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    if [ -f "$LOG" ] && grep -a -q '\[hello\] done' "$LOG"; then break; fi
+    kill -0 "$qpid" 2>/dev/null || break
+    sleep 0.5
+done
+kill "$qpid" 2>/dev/null
+wait "$qpid" 2>/dev/null
+[ -f "$LOG" ] || fail "boot: QEMU wrote no serial log"
+
+show_tail() {
+    echo "--- serial log tail ---" >&2
+    grep -a "BUNDLE\|\[APP\]\|\[hello\]" "$LOG" | tail -20 >&2
+    echo "--- end ---" >&2
+}
+
+# B. The kernel bound the entry, at its real size.
+bound="$(grep -a -o '\[BUNDLE\] bound boot/app.bundle: [0-9]* bytes' "$LOG" | head -1)"
+[ -n "$bound" ] || { show_tail; fail "B/bound: the kernel never bound boot/app.bundle"; }
+[ "${bound##*: }" = "$bundle_bytes bytes" ] \
+    || fail "B/size: kernel saw '${bound##*: }', the file is $bundle_bytes bytes"
+
+# C. The kernel verified it, and agrees with the host tool on the digest.
+staged="$(grep -a -o '\[BUNDLE\] staged name=hello v=0.1 digest=[0-9a-f]*' "$LOG" | head -1)"
+[ -n "$staged" ] || { show_tail; fail "C/staged: the kernel never staged the bundle (was it refused?)"; }
+kernel_digest="${staged##*digest=}"
+[ "$kernel_digest" = "$host_digest" ] \
+    || fail "C/digest: kernel staged ${kernel_digest:0:16}…, the host tool says ${host_digest:0:16}…"
+grep -a -q '\[BUNDLE\] staged .* manifest=236 image=856' "$LOG" \
+    || { show_tail; fail "C/split: the staged split is not manifest=236 image=856"; }
+
+# D. init re-keyed the placement and created the sidecar.
+grep -a -q '\[APP\] manifest patched: image=0x[0-9a-f]* (856 B) heap=0x[0-9a-f]* (65536 B)' "$LOG" \
+    || { show_tail; fail "D/patch: init did not patch the manifest's placement facts"; }
+grep -a -q '\[APP\] launched: CHAN_R=[0-9]*' "$LOG" \
+    || { show_tail; fail "D/launch: create_sidecar_in returned no messenger handles"; }
+
+# E. The app RAN — once.
+runs="$(grep -a -c '\[hello\] starting' "$LOG")"
+[ "$runs" = "1" ] || { show_tail; fail "E/run: '[hello] starting' appears $runs times, expected 1"; }
+grep -a -q '\[hello\] done' "$LOG" \
+    || { show_tail; fail "E/done: the app started but never finished"; }
+
+# G. The cap gate refused the uncovered probe destinations (checked before F,
+#    because those lines ARE `import refused` lines by design).
+for part in 'manifest dst 0x1000' 'image dst 0x1000'; do
+    n="$(grep -a -c "\[BUNDLE\] import refused: AB_REFUSE_CAP ($part not in a caller MEM cap)" "$LOG")"
+    [ "$n" = "1" ] \
+        || { show_tail; fail "G/cap: expected exactly 1 AB_REFUSE_CAP refusal for '$part', saw $n"; }
+done
+grep -a -q '\[APP\] cap probe: uncovered manifest address refused, as expected' "$LOG" \
+    || { show_tail; fail "G/probe: init did not see the manifest probe refused"; }
+grep -a -q '\[APP\] cap probe: uncovered image region refused, as expected' "$LOG" \
+    || { show_tail; fail "G/probe: init did not see the image probe refused"; }
+
+# F. No OTHER refusal anywhere.
+grep -a '\[BUNDLE\] import refused' "$LOG" \
+    | grep -a -v 'AB_REFUSE_CAP (\(manifest\|image\) dst 0x1000' >/dev/null \
+    && { show_tail; fail "F/refused: the kernel refused an import this boot"; }
+
+echo "B OK: kernel bound boot/app.bundle ($bundle_bytes bytes) from the initrd"
+echo "C OK: kernel verified it and staged manifest 236 + image 856 (digest agrees with A0)"
+echo "D OK: init patched image/heap into the manifest and launched the sidecar"
+echo "E OK: the imported app ran — '[hello] starting' once, '[hello] done'"
+echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
+echo "F OK: no other import refusal"
+echo "app_bundle_import_check: OK (bound, verified, staged, re-keyed, launched, app ran)"

@@ -1,0 +1,61 @@
+/*
+ * app_import.h — increment A1b of docs/AeroSLS-App-Bundle-Plan-v0.1.md:
+ * the kernel side of importing a cold bundle, for init.
+ *
+ * ─── Why the kernel and not init ─────────────────────────────────────────
+ * A cold bundle carries a packed 310 manifest and the app's image bytes in
+ * the initrd (`boot/app.bundle`). init runs in ring 3 and cannot read the
+ * initrd, so it cannot verify the bundle, and it must not be trusted to.
+ * The kernel therefore does the two things only it can:
+ *
+ *   1. remember where the bundle lives inside the captured initrd
+ *      (app_bundle_boot_capture, called from launch_init_sidecar), and
+ *   2. verify it with the A1a reader and stage it into memory init OWNS
+ *      (sys_sls_app_import, SYS_SLS_APP_IMPORT 330): the manifest into a
+ *      buffer init passes, the image into a region init allocated with
+ *      alloc_region_in. init then patches the manifest's footer (image
+ *      address + CRC), because only init knows where it placed the region.
+ *
+ * The verb is gated exactly like every other placement call: the caller must
+ * hold `sidecar_authority`, so only the sidecar creator tree can reach it.
+ * Each destination is also gated by the caller's OWN capability table: the
+ * manifest buffer and the image region must each lie inside a CAP_TYPE_MEM cap
+ * the caller holds with CAP_PERM_W. An address no cap covers is refused by
+ * name (AB_REFUSE_CAP) before a byte is copied, so a ring-3 caller cannot use
+ * this verb to write to an arbitrary kernel address.
+ * A refusal is a NAMED code: the caller gets -(int64_t)AB_REFUSE_*, and the
+ * kernel logs app_bundle_refusal_name() on the serial wire, so a boot gate
+ * can require the right refusal rather than "something failed".
+ *
+ * ─── What this file does NOT do ──────────────────────────────────────────
+ * It does not create the sidecar, and it does not patch the manifest. Both
+ * are init's calls (create_sidecar_in, and the manifest footer is init's
+ * knowledge of its own region). The kernel's job ends when the bytes are in
+ * memory init can read.
+ */
+
+#ifndef SLS_APP_IMPORT_H
+#define SLS_APP_IMPORT_H
+
+#include <stdint.h>
+
+#include "cap.h"
+
+/* The initrd entry the import reads. One bundle per boot: this is A1's test
+ * vehicle, not a general install surface (that is A5). */
+#define AB_APP_ENTRY "boot/app.bundle"
+
+/* Remember where `boot/app.bundle` lives inside the initrd the bootloader
+ * handed us. Called once per boot from launch_init_sidecar(), after the
+ * archive parsed cleanly. Returns 1 when the entry was found, 0 otherwise;
+ * the initrd is NOT copied — the verb re-reads the entry through this span,
+ * so the module memory must stay untouched (it does: it is bootloader
+ * memory, and nothing in the kernel allocates below _kernel_image_end). */
+int app_bundle_boot_capture(const uint8_t* archive, uint32_t len);
+
+/* SYS_SLS_APP_IMPORT (330). See kernel/cap.h for the request and the reply
+ * encoding. Not a general-purpose reader: refuses a plain (non-cold) bundle
+ * by name, because a bundle with no manifest has nothing to create from. */
+uint64_t sys_sls_app_import(struct SLSAppImportRequest* req);
+
+#endif /* SLS_APP_IMPORT_H */

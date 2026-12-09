@@ -83,6 +83,7 @@ const char* app_bundle_refusal_name(int code) {
     case AB_REFUSE_ARGS:           return "AB_REFUSE_ARGS";
     case AB_REFUSE_FLAGS:          return "AB_REFUSE_FLAGS";
     case AB_REFUSE_MANIFEST:       return "AB_REFUSE_MANIFEST";
+    case AB_REFUSE_CAP:            return "AB_REFUSE_CAP";
     default:                       return "AB_REFUSE_UNKNOWN";
     }
 }

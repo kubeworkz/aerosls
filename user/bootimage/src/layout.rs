@@ -84,6 +84,10 @@ pub const NET_HEAP_BYTES: u64 = 512 * 1024;
 /// driver's budget cap against this region at spawn time).
 pub const E1000_HEAP_BYTES: u64 = 512 * 1024;
 
+/// A1b: the fixture app's budget heap — declared by the cold bundle's
+/// manifest and patched to the region init allocates at import (64 KiB).
+pub const APP_HEAP_BYTES: u64 = 64 * 1024;
+
 /// The device registry region: `4 + MAX_DEVICES(16) × 64` = 1028 bytes
 /// (devreg.rs), rounded to one page.
 pub const REGISTRY_BYTES: u64 = 4096;
@@ -119,6 +123,12 @@ pub const NET_BIN_PATH: &str = "boot/net.bin";
 pub const NET_MANIFEST_PATH: &str = "boot/net.manifest";
 pub const E1000_BIN_PATH: &str = "boot/e1000.bin";
 pub const ROOTFS_BIN_PATH: &str = "boot/rootfs.bin";
+/// A1b: a cold app bundle (cold header + record + packed 310 manifest +
+/// image + extent), written by `tools/app_bundle.py write --manifest`. Kept
+/// as an opaque blob here: the format belongs to the A0 tool and the kernel
+/// reader, never to this builder. The kernel's import verb (330) reads it
+/// out of the archive and stages it for init.
+pub const APP_BUNDLE_PATH: &str = "boot/app.bundle";
 pub const LAYOUT_PATH: &str = "boot/layout";
 
 /// The driver has NO `boot/e1000.manifest`: its manifest is built at spawn
@@ -204,6 +214,10 @@ pub struct BootImageSpec {
     pub net_bin: Vec<u8>,
     /// The drv.e1000.0 driver flat binary (spawned by the DM, not init).
     pub e1000_bin: Vec<u8>,
+    /// A1b: the cold app bundle bytes (`boot/app.bundle`). Empty on a build
+    /// that did not ask for one; the entry is then zero-length and the
+    /// kernel's import verb refuses by name rather than reading nothing.
+    pub app_bundle: Vec<u8>,
     /// Size of init's budget heap region.
     pub init_heap_bytes: u64,
     /// Size of the DM's budget heap region.
@@ -257,6 +271,7 @@ impl BootImageSpec {
             ramdisk_bin,
             net_bin,
             e1000_bin,
+            app_bundle: Vec::new(),
             init_heap_bytes: INIT_HEAP_BYTES,
             dm_heap_bytes: DM_HEAP_BYTES,
             posix_heap_bytes: POSIX_HEAP_BYTES,

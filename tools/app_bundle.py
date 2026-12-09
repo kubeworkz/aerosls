@@ -656,11 +656,28 @@ class _Precondition(Exception):
     pass
 
 
+def _synthesize_record():
+    """A stamped, all-zero EnvCkptRecord — the A1b fixture's record.
+
+    The cold import path stages the manifest and the image and never reads the
+    record, so the fixture only has to satisfy the record's own identity: the
+    magic, the version and the size the header declares. Building it HERE, in
+    the tool that owns the format, keeps the record layout out of the Makefile.
+    """
+    rec = bytearray(RECORD_SIZE)
+    struct.pack_into("<Q", rec, 0, RECORD_MAGIC)
+    struct.pack_into("<I", rec, 8, RECORD_VERSION)
+    struct.pack_into("<I", rec, 12, RECORD_SIZE)
+    return bytes(rec)
+
+
 def _cmd_write(args):
     manifest = _read_file(args.manifest) if args.manifest else b""
+    record = _synthesize_record() if args.record_fixture else _read_file(args.record)
+    extent = _read_file(args.extent) if args.extent else b""
     bundle = build_bundle(
-        _read_file(args.record), _read_file(args.payload),
-        _read_file(args.extent), args.name, args.app_version, args.arch,
+        record, _read_file(args.payload),
+        extent, args.name, args.app_version, args.arch,
         args.captured_partition, args.captured_index, args.flags, manifest)
     _write_file(args.out, bundle)
     print("wrote %s (%d bytes)" % (args.out, len(bundle)))
@@ -722,8 +739,12 @@ def main(argv):
 
     write = sub.add_parser("write", help="serialize a bundle")
     write.add_argument("--record")
+    write.add_argument("--record-fixture", action="store_true",
+                       help="ignore --record and synthesize a stamped, all-zero"
+                            " EnvCkptRecord (the A1b import fixture)")
     write.add_argument("--payload")
-    write.add_argument("--extent")
+    write.add_argument("--extent",
+                       help="optional; omitted means a zero-length extent")
     write.add_argument("--out")
     write.add_argument("--name", default="app")
     write.add_argument("--app-version", default="0.1")

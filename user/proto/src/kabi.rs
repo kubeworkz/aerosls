@@ -239,6 +239,42 @@ pub trait Kernel {
         Err(ERR_NOTFOUND)
     }
 
+    /// Verify the initrd's cold app bundle and stage its two parts
+    /// (`SYS_SLS_APP_IMPORT`, 330 — App-Bundles A1b). The packed 310 manifest
+    /// is copied into `manifest`; the app image into the caller-allocated
+    /// region at `image_dst`. Returns `(manifest_len, image_len)`, or the
+    /// named AB_REFUSE_* code (positive, as everywhere in this ABI) — the
+    /// kernel logs the name. Gated to the sidecar creator tree.
+    /// Default: unsupported (`ERR_NOTFOUND`), for fakes with no initrd.
+    fn app_import(&self, manifest: &mut [u8], image_dst: u64, image_cap: u32)
+        -> Result<(u32, u32), i32> {
+        self.app_import_at(manifest.as_mut_ptr() as u64, manifest.len() as u32,
+                           image_dst, image_cap)
+    }
+
+    /// The same import asked by ADDRESS, for a caller that wants a destination
+    /// no slice can name — init's boot tooth asks for 0x1000, which no cap
+    /// covers, and the kernel must refuse it (AB_REFUSE_CAP). A real import
+    /// passes a buffer and a region its own MEM caps cover.
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
+                     image_dst: u64, image_cap: u32) -> Result<(u32, u32), i32> {
+        let _ = (manifest_dst, manifest_cap, image_dst, image_cap);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Mint a MEM cap over a physical region the caller already owns
+    /// (`SYS_SLS_CAP_CREATE_MEM`, 289 — kernel/cap.h). Returns the caller's
+    /// new slot index, or a negative CAP_E* code. The import verb (330)
+    /// refuses a destination that none of the caller's own MEM caps covers,
+    /// so init mints a cap over a region it allocated before handing that
+    /// address to the verb. Default: unsupported (`ERR_NOTFOUND`).
+    fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)
+        -> Result<u16, i32> {
+        let _ = (phys_base, npages, perm);
+        Err(ERR_NOTFOUND)
+    }
+
     /// Allocate a contiguous physical region of `nframes` frames, aligned to
     /// `align_frames` frames (a power of two; 1 = any boundary), charged to
     /// the caller's partition (`SYS_SLS_ALLOC_REGION`). Returns the base
@@ -445,6 +481,7 @@ mod abi {
     const SYS_IRQ_MASK: u64 = 318;
     const SYS_BOOT_GEN: u64 = 319;
     const SYS_CAP_REVOKE: u64 = 294;
+    const SYS_CAP_CREATE_MEM: u64 = 289;
     const SYS_ALLOC_REGION: u64 = 320;
     const SYS_FREE_REGION: u64 = 321;
     // POSIX-Environments P3 increment 1: the placement gate (kernel/cap.h).
@@ -452,6 +489,9 @@ mod abi {
     // E7 (Linux ABI Shim Design §3.3): the LINUX-personality create.
     const SYS_LINUX_SPAWN: u64 = 328;
     const SYS_NOW_NS: u64 = 329;
+    /// App-Bundles A1b: verify the cold bundle in the initrd and stage its
+    /// manifest + image into memory the caller owns (kernel/cap.h).
+    const SYS_APP_IMPORT: u64 = 330;
     const SYS_SIDECAR_PID: u64 = 322;
     const SYS_ENV_STORAGE_ATTACH: u64 = 323;
     const SYS_ENV_STORAGE_RESTORE: u64 = 324;
@@ -519,6 +559,16 @@ mod abi {
         align_frames: u64,
         target_partition: u32,
         _pad: u32,
+    }
+
+    /// SLSCapCreateMemRequest (kernel/cap.h) — the region's physical base,
+    /// its length in frames, and the rights to mint.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapCreateMemReq {
+        phys_base: u64,
+        npages: u32,
+        perm: u32,
     }
 
     /// SLSFreeRegionRequest (kernel/cap.h) — the same shape as
@@ -1124,6 +1174,18 @@ mod abi {
         unsafe { sls_syscall(SYS_ALLOC_REGION, &req as *const AllocRegionReq as u64) }
     }
 
+    /// `k_cap_create_mem`: syscall 289 — mint a MEM cap over a region the
+    /// caller owns. Returns the new slot index, or a negative CAP_E* code.
+    #[no_mangle]
+    pub extern "C" fn k_cap_create_mem(phys_base: u64, npages: u32, perm: u32) -> u64 {
+        let req = CapCreateMemReq {
+            phys_base,
+            npages,
+            perm,
+        };
+        unsafe { sls_syscall(SYS_CAP_CREATE_MEM, &req as *const CapCreateMemReq as u64) }
+    }
+
     /// `k_free_region_in`: syscall 321 — release a region the allocator handed
     /// out (POSIX-Environments E5). Returns 0 when the kernel released it and 1
     /// on any refusal, which never touches the frame bitmap.
@@ -1150,6 +1212,37 @@ mod abi {
         frames: u64,
         target_partition: u32,
         _pad: u32,
+    }
+
+    /// `k_app_import`: syscall 330 — verify `boot/app.bundle` from the initrd
+    /// with the kernel's A1a reader and copy the packed 310 manifest into
+    /// `manifest` and the app image into the region at `image_dst`. Reply:
+    /// `(manifest_len << 32) | image_len` on success, or the two's complement
+    /// of the named AB_REFUSE_* code — so a caller tests the sign, and the
+    /// kernel logs the name. The request layout is kernel/cap.h's
+    /// SLSAppImportRequest, field for field.
+    #[repr(C)]
+    struct AppImportReq {
+        manifest_dst: u64,
+        manifest_cap: u32,
+        _pad0: u32,
+        image_dst: u64,
+        image_cap: u32,
+        _pad1: u32,
+    }
+
+    #[no_mangle]
+    pub extern "C" fn k_app_import(manifest_dst: *mut u8, manifest_cap: u32,
+                                   image_dst: u64, image_cap: u32) -> u64 {
+        let req = AppImportReq {
+            manifest_dst: manifest_dst as u64,
+            manifest_cap,
+            _pad0: 0,
+            image_dst,
+            image_cap,
+            _pad1: 0,
+        };
+        unsafe { sls_syscall(SYS_APP_IMPORT, &req as *const AppImportReq as u64) }
     }
 
     #[no_mangle]
@@ -1496,6 +1589,31 @@ mod abi {
 
         fn placement_can_hold(&self, target_partition: u32, frames: u64) -> bool {
             k_placement_can_hold(target_partition, frames) != 0
+        }
+
+        /// A1b: the reply is `(manifest_len << 32) | image_len`, or the two's
+        /// complement of a named AB_REFUSE_* code. Splitting it here keeps
+        /// the sign test in one place instead of at every caller.
+        fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
+                         image_dst: u64, image_cap: u32) -> Result<(u32, u32), i32> {
+            let rc = k_app_import(manifest_dst as *mut u8, manifest_cap,
+                                  image_dst, image_cap);
+            let signed = rc as i64;
+            if signed < 0 {
+                return Err((-signed) as i32);
+            }
+            Ok(((rc >> 32) as u32, (rc & 0xFFFF_FFFF) as u32))
+        }
+
+        fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)
+            -> Result<u16, i32> {
+            let rc = k_cap_create_mem(phys_base, npages, perm);
+            let signed = rc as i64;
+            if signed < 0 {
+                Err((-signed) as i32)
+            } else {
+                Ok(rc as u16)
+            }
         }
 
         fn env_storage_attach(&self, partition_id: u32, index: u32,
