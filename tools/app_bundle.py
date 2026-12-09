@@ -100,21 +100,21 @@ OFF_RESERVED = 304
 OFF_MANIFEST_LEN = 304   # u64 at the head of the reserved run (A1b, cold)
 OFF_MANIFEST_ZONE = 312  # everything from here to the end of the header is zero
 
-# ─── A1b: the cold class, as a FLAG ────────────────────────────────────────
+# ─── A1b: the cold class, as a LENGTH ──────────────────────────────────────
 # A cold bundle must carry a packed 310 sidecar manifest AND the app's image
 # bytes, because cap_create_sidecar() runs from a manifest and there is no
 # execve. Rather than move every header field (which would break every A0
-# reader for a content change), the cold layout rides the flags word and the
-# head of the reserved run:
+# reader for a content change), the cold layout rides only the head of the
+# reserved run:
 #
-#     flags bit 0 set  =>  payload = manifest || image
-#     reserved[0..8]   =>  manifest_len (u64), only meaningful with that bit
+#     reserved[0..8]   =>  manifest_len (u64); zero means a plain bundle
+#     nonzero          =>  payload = manifest || image
 #
-# A1a's kernel reader refuses the bit as an unknown flag (AB_REFUSE_FLAGS), so
-# an old reader cannot silently treat a cold bundle as a blob of image bytes
-# it does not understand.
-AB_FLAG_MANIFEST = 0x1
-AB_KNOWN_FLAGS = AB_FLAG_MANIFEST
+# There is no flag to disagree with the length. A1a's kernel reader zero-checks
+# that whole run, so an old reader refuses a cold bundle by name instead of
+# treating it as a blob of image bytes it does not understand. No flag bit is
+# defined yet, so any nonzero flags word is refused by name.
+AB_KNOWN_FLAGS = 0x0
 
 DIGEST_RUN = (OFF_DIGEST, DIGEST_LEN)
 PROVENANCE_RUNS = ((OFF_CAPTURED_PARTITION, 4), (OFF_CAPTURED_INDEX, 4))
@@ -305,11 +305,8 @@ def build_bundle(record, payload, extent, name, app_version, arch,
                 "flags 0x%x carry bits this format does not define" % flags)
     manifest_len = 0
     if manifest:
-        flags |= AB_FLAG_MANIFEST
         manifest_len = len(manifest)
         payload = manifest + payload
-    elif flags & AB_FLAG_MANIFEST:
-        _refuse(AB_REFUSE_MANIFEST, "the manifest flag is set but no manifest came")
     name_raw = _text_field(name, NAME_MAX, "app name")
     version_raw = _text_field(app_version, APP_VERSION_MAX, "app version")
     arch_raw = _text_field(arch, ARCH_MAX, "target arch")
@@ -383,9 +380,6 @@ def read_bundle(raw):
     if h["flags"] & ~AB_KNOWN_FLAGS:
         _refuse(AB_REFUSE_FLAGS,
                 "flags 0x%x carry bits this format does not define" % h["flags"])
-    if not (h["flags"] & AB_FLAG_MANIFEST) and manifest_len != 0:
-        _refuse(AB_REFUSE_MANIFEST,
-                "a plain bundle declares a %d-byte manifest" % manifest_len)
 
     total = HEADER_SIZE + h["record_len"] + h["payload_len"] + h["extent_len"]
     if total != len(raw):
@@ -427,9 +421,7 @@ def read_bundle(raw):
     # The cold split: payload = manifest || image. The manifest is opaque to
     # this tool (the kernel's 310 parser owns its shape); only its length is
     # the format's business, and it must fit inside the payload it shares.
-    if h["flags"] & AB_FLAG_MANIFEST:
-        if manifest_len == 0:
-            _refuse(AB_REFUSE_MANIFEST, "the manifest flag is set but the length is 0")
+    if manifest_len != 0:
         if manifest_len > len(payload):
             _refuse(AB_REFUSE_MANIFEST,
                     "manifest says %d bytes, payload holds %d"

@@ -108,10 +108,9 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
                      AB_RESERVED_LEN - (AB_MANIFEST_ZONE - AB_OFF_RESERVED)))
         return AB_REFUSE_RESERVED;
     uint32_t flags = ab_le32(raw + AB_OFF_FLAGS);
+    /* No flag bit is defined yet: the cold class is the manifest length alone. */
     if (flags & ~AB_KNOWN_FLAGS) return AB_REFUSE_FLAGS;
     uint64_t manifest_len = ab_le64(raw + AB_OFF_MANIFEST_LEN);
-    if (!(flags & AB_FLAG_MANIFEST) && manifest_len != 0)
-        return AB_REFUSE_MANIFEST;
 
     /* ── The declared parts must be exactly the file ────────────────────── */
     uint64_t rl = ab_le64(raw + AB_OFF_RECORD_LEN);
@@ -156,9 +155,8 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
     }
 
     uint8_t want[AB_DIGEST_LEN];
-    if (flags & AB_FLAG_MANIFEST) {
-        if (manifest_len == 0 || manifest_len > (uint64_t)plen)
-            return AB_REFUSE_MANIFEST;
+    if (manifest_len != 0) {
+        if (manifest_len > (uint64_t)plen) return AB_REFUSE_MANIFEST;
         if ((uint32_t)manifest_len == plen) return AB_REFUSE_MANIFEST;
     }
 
@@ -202,7 +200,7 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
     out->captured_index = ab_le32(raw + AB_OFF_CAPTURED_INDEX);
     out->flags          = flags;
     out->manifest_len   = (uint32_t)manifest_len;
-    out->manifest       = (flags & AB_FLAG_MANIFEST) ? payload : 0;
+    out->manifest       = manifest_len != 0 ? payload : 0;
     out->image          = payload + out->manifest_len;
     out->image_len      = plen - out->manifest_len;
     for (uint32_t i = 0; i < AB_DIGEST_LEN; i++)

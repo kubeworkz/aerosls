@@ -66,20 +66,20 @@
 #define AB_OFF_MANIFEST_LEN       304   /* u64, head of the reserved run */
 #define AB_MANIFEST_ZONE          312   /* bytes here..end must be zero */
 
-/* ─── A1b: the cold class, as a FLAG ───────────────────────────────────────
+/* ─── A1b: the cold class, as a LENGTH ─────────────────────────────────────
  * A cold bundle carries a packed 310 sidecar manifest AND the app's image
  * bytes, because octet_create_sidecar() runs from a manifest and there is no
- * execve. The layout rides the flags word and the head of the reserved run,
- * so no header field moves:
+ * execve. The layout rides only the head of the reserved run, so no header
+ * field moves:
  *
- *   flags bit 0 set  =>  payload = manifest || image
- *   reserved[0..8]   =>  manifest_len (u64), only meaningful with that bit
+ *   reserved[0..8]   =>  manifest_len (u64); zero means a plain bundle
+ *   nonzero          =>  payload = manifest || image
  *
- * An A1a build refused that bit as an unknown flag; this one defines it and
- * still refuses any OTHER bit by name, so a newer bundle cannot be read as a
- * blob this code would mis-split. */
-#define AB_FLAG_MANIFEST          0x1u
-#define AB_KNOWN_FLAGS            0x1u
+ * One fact, one field: there is no flag to disagree with the length. An A0
+ * bundle writes the whole reserved run zero, so it stays byte-identical and
+ * reads as plain. The flags word defines no bits yet, so ANY nonzero value is
+ * refused by name: a newer bundle that claims one cannot be mis-split here. */
+#define AB_KNOWN_FLAGS            0x0u
 
 /* The record the header must describe, from kernel/env_ckpt.h. A1a reads the
  * record as bytes; it does not interpret fields beyond these, because the

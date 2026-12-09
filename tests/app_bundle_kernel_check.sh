@@ -204,8 +204,8 @@ expect rec-version    AB_REFUSE_RECORD_VERSION  168
 expect record-digest  AB_REFUSE_RECORD_DIGEST   $((512 + 32))
 expect payload-digest AB_REFUSE_PAYLOAD_DIGEST  $((512 + 784))
 
-# The cold class's own two refusals, and the unknown-flag tooth that keeps an
-# older reader from mis-splitting a newer bundle.
+# The cold class's refusals, and the unknown-flag tooth that keeps a reader
+# from mis-splitting a bundle whose flags word it does not know.
 cold_expect() {   # cold_expect <label> <code> <byte-offset> <value-hex>
     local label="$1" code="$2" off="$3" val="$4"
     cp "$TMP/cold.bundle" "$TMP/$label.bundle" || fail "C2/$label: copy failed"
@@ -221,19 +221,38 @@ PY
     "$EXE" "$TMP/$label.bundle" "$code" >/dev/null 2>"$TMP/$label.err" \
         || fail "C2/$label: kernel reader did not refuse with $code: $(cat "$TMP/$label.err")"
 }
-# flags = 0x05: a defined bit plus one this format does not know (offset 184).
-cold_expect unknown-flag AB_REFUSE_FLAGS 184 5
-# manifest_len = 0xFFFF ... 0 (offset 304 low byte): larger than the payload.
-python3 - "$TMP/cold.bundle" "$TMP/big-manifest.bundle" <<'PY' || fail "C2/big-manifest: patch did not apply"
+# No flag bit is defined, so ANY nonzero flags word refuses by name (184).
+cold_expect unknown-flag AB_REFUSE_FLAGS 184 1
+
+# manifest_len (u64 at 304) is the only sign of a cold bundle, so the gate
+# leans on it three ways: larger than the payload, exactly the payload (a split
+# with no image left), and set on a plain bundle that was never re-signed.
+patch8() {   # patch8 <file> <offset> <decimal value>
+    python3 - "$1" "$2" "$3" <<'PY' || fail "C2/patch: did not apply to $1"
 import sys
-with open(sys.argv[1], "rb") as h:
+path, off, val = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, "rb") as h:
     d = bytearray(h.read())
-d[304:312] = b"\xff" * 8          # manifest_len (u64) beyond the payload
-with open(sys.argv[2], "wb") as h:
+d[off:off + 8] = val.to_bytes(8, "little")
+with open(path, "wb") as h:
     h.write(d)
 PY
-"$EXE" "$TMP/big-manifest.bundle" AB_REFUSE_MANIFEST >/dev/null 2>"$TMP/big.err" \
-    || fail "C2/big-manifest: kernel reader did not refuse with AB_REFUSE_MANIFEST: $(cat "$TMP/big.err")"
+}
+
+for case in "big-manifest:1099511627775" "no-image:1224"; do
+    label="${case%%:*}" value="${case#*:}"
+    cp "$TMP/cold.bundle" "$TMP/$label.bundle" || fail "C2/$label: copy failed"
+    patch8 "$TMP/$label.bundle" 304 "$value"
+    "$EXE" "$TMP/$label.bundle" AB_REFUSE_MANIFEST >/dev/null 2>"$TMP/$label.err" \
+        || fail "C2/$label: kernel reader did not refuse with AB_REFUSE_MANIFEST: $(cat "$TMP/$label.err")"
+done
+
+# The head is inside the identity digest, so you cannot turn a plain bundle
+# cold by hand: the length moves and the digest no longer matches.
+cp "$TMP/good.bundle" "$TMP/cold-head.bundle" || fail "C2/cold-head: copy failed"
+patch8 "$TMP/cold-head.bundle" 304 1
+"$EXE" "$TMP/cold-head.bundle" AB_REFUSE_DIGEST >/dev/null 2>"$TMP/cold-head.err" \
+    || fail "C2/cold-head: kernel reader did not refuse with AB_REFUSE_DIGEST: $(cat "$TMP/cold-head.err")"
 
 # Truncation is its own code: one byte short is a length refusal, not a
 # digest one, because the header still declares the parts it cannot find.
@@ -244,4 +263,4 @@ head -c 100 "$TMP/good.bundle" > "$TMP/short.bundle"
 "$EXE" "$TMP/short.bundle" AB_REFUSE_TRUNCATED >/dev/null 2>"$TMP/short.err" \
     || fail "D/short: kernel reader did not refuse with AB_REFUSE_TRUNCATED: $(cat "$TMP/short.err")"
 
-echo "app_bundle_kernel_check: OK (accept, digest agrees with A0, split, cold split, $(echo "magic version header-size reserved name-digest record-magic rec-version record-digest payload-digest" | wc -w) named refusals + cold flags/manifest + 2 truncations)"
+echo "app_bundle_kernel_check: OK (accept, digest agrees with A0, split, cold split, $(echo "magic version header-size reserved name-digest record-magic rec-version record-digest payload-digest" | wc -w) named refusals + cold flag/manifest x3 + 2 truncations)"
