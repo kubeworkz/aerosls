@@ -48,9 +48,13 @@
 # retrying; the flake guard is where repeated boots belong.
 #
 # ─── Before running ────────────────────────────────────────────────────────
-#   make selfhost-bootimage && make -B -j4 x86-iso
-# The first packs the bundle into sidecars.cpio (the ISO boots the committed
-# archive otherwise), the second rebuilds the kernel with the import verb.
+#   make -B -j4 x86-iso
+# That rebuilds the kernel (the import verb) and packs the ISO from the
+# COMMITTED sidecars.cpio. The fixture bundle (build/app.bundle) is a build
+# artifact and is not in the repo; when it is missing this gate builds it with
+# `make build/app.bundle`, which writes the fixture and leaves sidecars.cpio
+# alone, so one command works from a clean clone. Build that file by hand only
+# if you changed the app image or the manifest tool: `make build/app.bundle`.
 #
 # Usage: tests/app_bundle_import_check.sh [iso]
 # Exit: 0 all clauses hold, 1 one failed, 2 a precondition is missing.
@@ -76,9 +80,16 @@ command -v python3 >/dev/null 2>&1 || {
     echo "ABORT: python3 is not on PATH, so the A0 tool cannot read the fixture." >&2
     exit 2; }
 [ -f "$ISO" ] || { echo "ABORT: $ISO not found; run make -B -j4 x86-iso" >&2; exit 2; }
+# The fixture is a build artifact, so a clean clone has none. Build just that
+# file: its rule depends on the app image and the manifest tool, never on the
+# pack step, so this cannot repack sidecars.cpio or change its stamped bytes.
+if [ ! -f "$BUNDLE" ]; then
+    echo "A/fixture: $BUNDLE is missing — building it (sidecars.cpio is not repacked)"
+    CARGO_INCREMENTAL=0 make build/app.bundle || true
+fi
 [ -f "$BUNDLE" ] || {
     echo "ABORT: $BUNDLE not found — it is a build artifact:" >&2
-    echo "       run make selfhost-bootimage (it packs build/app.bundle)." >&2
+    echo "       make build/app.bundle writes it; that needs cargo on PATH." >&2
     exit 2; }
 
 # ─── A. The fixture, as the host reads it ─────────────────────────────────
