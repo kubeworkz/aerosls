@@ -97,6 +97,24 @@ OFF_NAME = 192
 OFF_APP_VERSION = 256
 OFF_ARCH = 288
 OFF_RESERVED = 304
+OFF_MANIFEST_LEN = 304   # u64 at the head of the reserved run (A1b, cold)
+OFF_MANIFEST_ZONE = 312  # everything from here to the end of the header is zero
+
+# ─── A1b: the cold class, as a FLAG ────────────────────────────────────────
+# A cold bundle must carry a packed 310 sidecar manifest AND the app's image
+# bytes, because cap_create_sidecar() runs from a manifest and there is no
+# execve. Rather than move every header field (which would break every A0
+# reader for a content change), the cold layout rides the flags word and the
+# head of the reserved run:
+#
+#     flags bit 0 set  =>  payload = manifest || image
+#     reserved[0..8]   =>  manifest_len (u64), only meaningful with that bit
+#
+# A1a's kernel reader refuses the bit as an unknown flag (AB_REFUSE_FLAGS), so
+# an old reader cannot silently treat a cold bundle as a blob of image bytes
+# it does not understand.
+AB_FLAG_MANIFEST = 0x1
+AB_KNOWN_FLAGS = AB_FLAG_MANIFEST
 
 DIGEST_RUN = (OFF_DIGEST, DIGEST_LEN)
 PROVENANCE_RUNS = ((OFF_CAPTURED_PARTITION, 4), (OFF_CAPTURED_INDEX, 4))
@@ -152,6 +170,8 @@ AB_REFUSE_PAYLOAD_DIGEST = "AB_REFUSE_PAYLOAD_DIGEST"
 AB_REFUSE_EXTENT_DIGEST = "AB_REFUSE_EXTENT_DIGEST"
 AB_REFUSE_DIGEST = "AB_REFUSE_DIGEST"
 AB_REFUSE_PIN = "AB_REFUSE_PIN"
+AB_REFUSE_FLAGS = "AB_REFUSE_FLAGS"
+AB_REFUSE_MANIFEST = "AB_REFUSE_MANIFEST"
 
 
 class BundleRefusal(Exception):
@@ -235,7 +255,8 @@ def _pack_header(h):
         h["record_version"], h["record_size"],
         h["captured_partition"], h["captured_index"],
         h["flags"], h["name_len"],
-        h["name"], h["app_version"], h["arch"], b"\x00" * 208)
+        h["name"], h["app_version"], h["arch"],
+        h["manifest_len"].to_bytes(8, "little") + b"\x00" * 200)
 
 
 def _unpack_header(raw):
@@ -270,8 +291,25 @@ def _text_field(value, limit, what):
 
 
 def build_bundle(record, payload, extent, name, app_version, arch,
-                 captured_partition=0, captured_index=0, flags=0):
-    """Serialize a bundle. Returns bytes; the digest is computed last."""
+                 captured_partition=0, captured_index=0, flags=0,
+                 manifest=b""):
+    """Serialize a bundle. Returns bytes; the digest is computed last.
+
+    `manifest` is the A1b cold class: its bytes go in front of `payload` (the
+    image), the header's flags word says so, and its length rides the head of
+    the reserved run. Empty means "a plain bundle", byte-for-byte what A0
+    wrote.
+    """
+    if flags & ~AB_KNOWN_FLAGS:
+        _refuse(AB_REFUSE_FLAGS,
+                "flags 0x%x carry bits this format does not define" % flags)
+    manifest_len = 0
+    if manifest:
+        flags |= AB_FLAG_MANIFEST
+        manifest_len = len(manifest)
+        payload = manifest + payload
+    elif flags & AB_FLAG_MANIFEST:
+        _refuse(AB_REFUSE_MANIFEST, "the manifest flag is set but no manifest came")
     name_raw = _text_field(name, NAME_MAX, "app name")
     version_raw = _text_field(app_version, APP_VERSION_MAX, "app version")
     arch_raw = _text_field(arch, ARCH_MAX, "target arch")
@@ -310,6 +348,7 @@ def build_bundle(record, payload, extent, name, app_version, arch,
         "captured_index": captured_index, "flags": flags,
         "name_len": len(name_raw), "name": name_raw,
         "app_version": version_raw, "arch": arch_raw,
+        "manifest_len": manifest_len,
     }
     header["digest"] = _sha(canonical_header(_pack_header(header)) +
                             rec_canon + payload + extent)
@@ -334,8 +373,19 @@ def read_bundle(raw):
         _refuse(AB_REFUSE_VERSION,
                 "bundle version %d, this format encodes %d"
                 % (h["version"], BUNDLE_VERSION))
-    if h["reserved"] != b"\x00" * 208:
-        _refuse(AB_REFUSE_RESERVED, "reserved bytes are not zero")
+    # A1b: the reserved run's head is the cold layout's manifest length. The
+    # rest of the run must still be zero, and a plain bundle must leave the
+    # whole run zero — so an A0 bundle and a cold bundle never share bytes
+    # under one version.
+    manifest_len, reserved_rest = struct.unpack_from("<Q", h["reserved"], 0)[0], h["reserved"][8:]
+    if reserved_rest != b"\x00" * 200:
+        _refuse(AB_REFUSE_RESERVED, "reserved bytes past the manifest length are not zero")
+    if h["flags"] & ~AB_KNOWN_FLAGS:
+        _refuse(AB_REFUSE_FLAGS,
+                "flags 0x%x carry bits this format does not define" % h["flags"])
+    if not (h["flags"] & AB_FLAG_MANIFEST) and manifest_len != 0:
+        _refuse(AB_REFUSE_MANIFEST,
+                "a plain bundle declares a %d-byte manifest" % manifest_len)
 
     total = HEADER_SIZE + h["record_len"] + h["payload_len"] + h["extent_len"]
     if total != len(raw):
@@ -374,6 +424,22 @@ def read_bundle(raw):
     if h["name_len"] == 0 or h["name_len"] > NAME_MAX:
         _refuse(AB_REFUSE_LENGTH, "name length %d out of range" % h["name_len"])
 
+    # The cold split: payload = manifest || image. The manifest is opaque to
+    # this tool (the kernel's 310 parser owns its shape); only its length is
+    # the format's business, and it must fit inside the payload it shares.
+    if h["flags"] & AB_FLAG_MANIFEST:
+        if manifest_len == 0:
+            _refuse(AB_REFUSE_MANIFEST, "the manifest flag is set but the length is 0")
+        if manifest_len > len(payload):
+            _refuse(AB_REFUSE_MANIFEST,
+                    "manifest says %d bytes, payload holds %d"
+                    % (manifest_len, len(payload)))
+        manifest, image = payload[:manifest_len], payload[manifest_len:]
+        if len(image) == 0:
+            _refuse(AB_REFUSE_MANIFEST, "the cold payload carries no image bytes")
+    else:
+        manifest, image = b"", payload
+
     rec_canon = canonical_record(record, rec_version)
 
     if _sha(rec_canon) != h["record_digest"]:
@@ -394,6 +460,7 @@ def read_bundle(raw):
                 % (h["digest"].hex(), want.hex()))
 
     return {"header": h, "record": record, "payload": payload,
+            "manifest": manifest, "image": image,
             "extent": extent, "digest": h["digest"]}
 
 
@@ -598,10 +665,11 @@ class _Precondition(Exception):
 
 
 def _cmd_write(args):
+    manifest = _read_file(args.manifest) if args.manifest else b""
     bundle = build_bundle(
         _read_file(args.record), _read_file(args.payload),
         _read_file(args.extent), args.name, args.app_version, args.arch,
-        args.captured_partition, args.captured_index, args.flags)
+        args.captured_partition, args.captured_index, args.flags, manifest)
     _write_file(args.out, bundle)
     print("wrote %s (%d bytes)" % (args.out, len(bundle)))
 
@@ -624,15 +692,21 @@ def _cmd_read(args):
         h["payload_len"], h["payload_digest"].hex()))
     print("extent    %d bytes, digest %s" % (
         h["extent_len"], h["extent_digest"].hex()))
+    if parsed["manifest"]:
+        print("cold      manifest %d bytes, image %d bytes" % (
+            len(parsed["manifest"]), len(parsed["image"])))
     print("captured  partition %d index %d" % (
         h["captured_partition"], h["captured_index"]))
 
 
 def _cmd_extract(args):
     parsed = read_bundle(_read_file(args.bundle))
-    parts = (("record", args.record or "record.bin"),
+    parts = [("record", args.record or "record.bin"),
              ("payload", args.payload or "payload.bin"),
-             ("extent", args.extent or "extent.bin"))
+             ("extent", args.extent or "extent.bin")]
+    if parsed["manifest"]:
+        parts.append(("manifest", "manifest.bin"))
+        parts.append(("image", "image.bin"))
     for key, name in parts:
         path = os.path.join(args.dir, name)
         _write_file(path, parsed[key])
@@ -665,6 +739,8 @@ def main(argv):
     write.add_argument("--captured-partition", type=int, default=0)
     write.add_argument("--captured-index", type=int, default=0)
     write.add_argument("--flags", type=int, default=0)
+    write.add_argument("--manifest", help="cold class: packed 310 manifest;\n"
+                       "its bytes are stored in front of --payload (the image)")
     write.set_defaults(func=_cmd_write)
 
     read = sub.add_parser("read", help="verify and describe a bundle")

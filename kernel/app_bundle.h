@@ -63,6 +63,23 @@
 #define AB_OFF_APP_VERSION        256
 #define AB_OFF_ARCH               288
 #define AB_OFF_RESERVED           304
+#define AB_OFF_MANIFEST_LEN       304   /* u64, head of the reserved run */
+#define AB_MANIFEST_ZONE          312   /* bytes here..end must be zero */
+
+/* ─── A1b: the cold class, as a FLAG ───────────────────────────────────────
+ * A cold bundle carries a packed 310 sidecar manifest AND the app's image
+ * bytes, because octet_create_sidecar() runs from a manifest and there is no
+ * execve. The layout rides the flags word and the head of the reserved run,
+ * so no header field moves:
+ *
+ *   flags bit 0 set  =>  payload = manifest || image
+ *   reserved[0..8]   =>  manifest_len (u64), only meaningful with that bit
+ *
+ * An A1a build refused that bit as an unknown flag; this one defines it and
+ * still refuses any OTHER bit by name, so a newer bundle cannot be read as a
+ * blob this code would mis-split. */
+#define AB_FLAG_MANIFEST          0x1u
+#define AB_KNOWN_FLAGS            0x1u
 
 /* The record the header must describe, from kernel/env_ckpt.h. A1a reads the
  * record as bytes; it does not interpret fields beyond these, because the
@@ -97,6 +114,8 @@ struct AppBundleRun { uint32_t off; uint32_t len; };
 #define AB_REFUSE_EXTENT_DIGEST  12
 #define AB_REFUSE_DIGEST         13
 #define AB_REFUSE_ARGS           14   /* no buffer, or no view to fill */
+#define AB_REFUSE_FLAGS          15   /* a flags bit this format does not define */
+#define AB_REFUSE_MANIFEST       16   /* the cold split does not add up */
 
 /* A verified bundle, split into its parts. The pointers address the caller's
  * buffer; nothing is copied except the fixed-size text fields. */
@@ -105,6 +124,10 @@ struct AppBundleView {
     uint32_t       record_len;
     const uint8_t* payload;
     uint32_t       payload_len;
+    const uint8_t* manifest;      /* cold class: payload[0..manifest_len) */
+    uint32_t       manifest_len;
+    const uint8_t* image;         /* cold class: payload[manifest_len..)  */
+    uint32_t       image_len;
     const uint8_t* extent;
     uint32_t       extent_len;
     uint32_t       captured_partition;   /* provenance, not identity */

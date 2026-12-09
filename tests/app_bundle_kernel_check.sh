@@ -118,6 +118,7 @@ python3 "$TOOL" write --record "$TMP/record.bin" --payload "$TMP/payload.bin" \
 got="$("$EXE" "$TMP/good.bundle" AB_OK 2>"$TMP/accept.err")" \
     || fail "B/accept: the kernel reader refused a bundle A0 wrote: $(cat "$TMP/accept.err")"
 kernel_digest="${got#OK }"
+kernel_digest="${kernel_digest%%$'\n'*}"   # the runner also prints the cold split
 tool_digest="$(python3 "$TOOL" read --digest-only "$TMP/good.bundle" 2>&1)" \
     || fail "B/digest: the tool could not read its own bundle: $tool_digest"
 [ "$kernel_digest" = "$tool_digest" ] \
@@ -139,6 +140,29 @@ cmp -s "$TMP/good.bundle" "$TMP/rebuilt.bundle" \
     || fail "C/split: the extracted parts do not rebuild the same bytes"
 "$EXE" "$TMP/rebuilt.bundle" AB_OK >/dev/null \
     || fail "C/split: the kernel reader refused the rebuilt bundle"
+
+# ─── C2. The cold class (A1b): payload = manifest || image ────────────────
+# The manifest is a stand-in for a packed 310 blob — this gate checks the
+# SPLIT, not the manifest's shape, because the kernel's 310 parser owns that.
+head -c 200 /dev/zero | tr '\0' 'M' > "$TMP/manifest.bin"
+python3 "$TOOL" write --record "$TMP/record.bin" --payload "$TMP/payload.bin" \
+    --extent "$TMP/extent.bin" --manifest "$TMP/manifest.bin" \
+    --out "$TMP/cold.bundle" --name demo-cold --app-version 0.1 --arch x86_64 \
+    >/dev/null 2>"$TMP/cold.err" \
+    || fail "C2/write: $(cat "$TMP/cold.err")"
+cold_out="$("$EXE" "$TMP/cold.bundle" AB_OK 2>&1)" \
+    || fail "C2/accept: the kernel reader refused a cold bundle A0 wrote: $cold_out"
+cold_split="$(printf '%s\n' "$cold_out" | sed -n 's/^COLD //p')"
+[ "$cold_split" = "200 1024" ] \
+    || fail "C2/split: kernel split the cold payload as '$cold_split', wrote 200+1024"
+
+mkdir "$TMP/coldx"
+python3 "$TOOL" extract "$TMP/cold.bundle" --dir "$TMP/coldx" >/dev/null 2>&1 \
+    || fail "C2/extract: the tool could not split its own cold bundle"
+cmp -s "$TMP/manifest.bin" "$TMP/coldx/manifest.bin" \
+    || fail "C2/split: the extracted manifest is not the bytes that went in"
+cmp -s "$TMP/payload.bin" "$TMP/coldx/image.bin" \
+    || fail "C2/split: the extracted image is not the bytes that went in"
 
 # ─── D. The refusals, each with the writer's own code ──────────────────────
 cat > "$TMP/mutate.py" <<'PY'
@@ -173,12 +197,43 @@ expect() {   # expect <label> <code> <offset> [xor]
 expect magic          AB_REFUSE_MAGIC           0
 expect version        AB_REFUSE_VERSION         8
 expect header-size    AB_REFUSE_HEADER_SIZE     12
-expect reserved       AB_REFUSE_RESERVED        304
+expect reserved       AB_REFUSE_RESERVED        320
 expect name-digest    AB_REFUSE_DIGEST          192
 expect record-magic   AB_REFUSE_RECORD_MAGIC    512
 expect rec-version    AB_REFUSE_RECORD_VERSION  168
 expect record-digest  AB_REFUSE_RECORD_DIGEST   $((512 + 32))
 expect payload-digest AB_REFUSE_PAYLOAD_DIGEST  $((512 + 784))
+
+# The cold class's own two refusals, and the unknown-flag tooth that keeps an
+# older reader from mis-splitting a newer bundle.
+cold_expect() {   # cold_expect <label> <code> <byte-offset> <value-hex>
+    local label="$1" code="$2" off="$3" val="$4"
+    cp "$TMP/cold.bundle" "$TMP/$label.bundle" || fail "C2/$label: copy failed"
+    python3 - "$TMP/$label.bundle" "$off" "$val" <<'PY' || fail "C2/$label: patch did not apply"
+import sys
+path, off, val = sys.argv[1], int(sys.argv[2]), int(sys.argv[3], 0)
+with open(path, "rb") as h:
+    d = bytearray(h.read())
+d[off] = val
+with open(path, "wb") as h:
+    h.write(d)
+PY
+    "$EXE" "$TMP/$label.bundle" "$code" >/dev/null 2>"$TMP/$label.err" \
+        || fail "C2/$label: kernel reader did not refuse with $code: $(cat "$TMP/$label.err")"
+}
+# flags = 0x05: a defined bit plus one this format does not know (offset 184).
+cold_expect unknown-flag AB_REFUSE_FLAGS 184 5
+# manifest_len = 0xFFFF ... 0 (offset 304 low byte): larger than the payload.
+python3 - "$TMP/cold.bundle" "$TMP/big-manifest.bundle" <<'PY' || fail "C2/big-manifest: patch did not apply"
+import sys
+with open(sys.argv[1], "rb") as h:
+    d = bytearray(h.read())
+d[304:312] = b"\xff" * 8          # manifest_len (u64) beyond the payload
+with open(sys.argv[2], "wb") as h:
+    h.write(d)
+PY
+"$EXE" "$TMP/big-manifest.bundle" AB_REFUSE_MANIFEST >/dev/null 2>"$TMP/big.err" \
+    || fail "C2/big-manifest: kernel reader did not refuse with AB_REFUSE_MANIFEST: $(cat "$TMP/big.err")"
 
 # Truncation is its own code: one byte short is a length refusal, not a
 # digest one, because the header still declares the parts it cannot find.
@@ -189,4 +244,4 @@ head -c 100 "$TMP/good.bundle" > "$TMP/short.bundle"
 "$EXE" "$TMP/short.bundle" AB_REFUSE_TRUNCATED >/dev/null 2>"$TMP/short.err" \
     || fail "D/short: kernel reader did not refuse with AB_REFUSE_TRUNCATED: $(cat "$TMP/short.err")"
 
-echo "app_bundle_kernel_check: OK (accept, digest agrees with A0, split, $(echo "magic version header-size reserved name-digest record-magic rec-version record-digest payload-digest" | wc -w) named refusals + 2 truncations)"
+echo "app_bundle_kernel_check: OK (accept, digest agrees with A0, split, cold split, $(echo "magic version header-size reserved name-digest record-magic rec-version record-digest payload-digest" | wc -w) named refusals + cold flags/manifest + 2 truncations)"

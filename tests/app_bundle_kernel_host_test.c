@@ -61,6 +61,9 @@ int main(int argc, char** argv) {
             snprintf(hex + 2 * i, 3, "%02x", view.digest[i]);
         }
         printf("OK %s\n", hex);
+        /* The cold split, so a caller can check the split itself: a plain
+         * bundle prints COLD 0 0. */
+        printf("COLD %u %u\n", view.manifest_len, view.image_len);
         snprintf(got, sizeof(got), "AB_OK");
     } else {
         printf("GOT %s\n", app_bundle_refusal_name(rc));

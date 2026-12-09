@@ -81,6 +81,8 @@ const char* app_bundle_refusal_name(int code) {
     case AB_REFUSE_EXTENT_DIGEST:  return "AB_REFUSE_EXTENT_DIGEST";
     case AB_REFUSE_DIGEST:         return "AB_REFUSE_DIGEST";
     case AB_REFUSE_ARGS:           return "AB_REFUSE_ARGS";
+    case AB_REFUSE_FLAGS:          return "AB_REFUSE_FLAGS";
+    case AB_REFUSE_MANIFEST:       return "AB_REFUSE_MANIFEST";
     default:                       return "AB_REFUSE_UNKNOWN";
     }
 }
@@ -99,8 +101,17 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
         return AB_REFUSE_HEADER_SIZE;
     if (ab_le32(raw + AB_OFF_VERSION) != AB_VERSION)
         return AB_REFUSE_VERSION;
-    if (!ab_all_zero(raw + AB_OFF_RESERVED, AB_RESERVED_LEN))
+    /* The reserved run's head is the cold layout's manifest length; the rest
+     * must be zero, or the header is carrying a field this code does not
+     * know about. */
+    if (!ab_all_zero(raw + AB_MANIFEST_ZONE,
+                     AB_RESERVED_LEN - (AB_MANIFEST_ZONE - AB_OFF_RESERVED)))
         return AB_REFUSE_RESERVED;
+    uint32_t flags = ab_le32(raw + AB_OFF_FLAGS);
+    if (flags & ~AB_KNOWN_FLAGS) return AB_REFUSE_FLAGS;
+    uint64_t manifest_len = ab_le64(raw + AB_OFF_MANIFEST_LEN);
+    if (!(flags & AB_FLAG_MANIFEST) && manifest_len != 0)
+        return AB_REFUSE_MANIFEST;
 
     /* ── The declared parts must be exactly the file ────────────────────── */
     uint64_t rl = ab_le64(raw + AB_OFF_RECORD_LEN);
@@ -145,6 +156,12 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
     }
 
     uint8_t want[AB_DIGEST_LEN];
+    if (flags & AB_FLAG_MANIFEST) {
+        if (manifest_len == 0 || manifest_len > (uint64_t)plen)
+            return AB_REFUSE_MANIFEST;
+        if ((uint32_t)manifest_len == plen) return AB_REFUSE_MANIFEST;
+    }
+
     sha256(record_canon, AB_RECORD_SIZE, want);
     if (!ab_same(want, raw + AB_OFF_RECORD_DIGEST, AB_DIGEST_LEN))
         return AB_REFUSE_RECORD_DIGEST;
@@ -183,7 +200,11 @@ int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out)
     out->extent_len     = elen;
     out->captured_partition = ab_le32(raw + AB_OFF_CAPTURED_PARTITION);
     out->captured_index = ab_le32(raw + AB_OFF_CAPTURED_INDEX);
-    out->flags          = ab_le32(raw + AB_OFF_FLAGS);
+    out->flags          = flags;
+    out->manifest_len   = (uint32_t)manifest_len;
+    out->manifest       = (flags & AB_FLAG_MANIFEST) ? payload : 0;
+    out->image          = payload + out->manifest_len;
+    out->image_len      = plen - out->manifest_len;
     for (uint32_t i = 0; i < AB_DIGEST_LEN; i++)
         out->digest[i] = raw[AB_OFF_DIGEST + i];
     ab_copy_text(out->name, sizeof(out->name), raw + AB_OFF_NAME, AB_NAME_MAX);
