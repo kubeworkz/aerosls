@@ -3181,7 +3181,7 @@ a client a head promising rows its bytes do not carry.
   the subcommand and the trait method removed, the send length rewound, a
   sixth verb added, a second execution site added, the unknown refusal
   removed. 51 teeth, 0 lost, on both controls.
-- **Live:** `tests/env_catalog_live_check.sh` gained section 8: seed a table
+- **Live:** `tests/env_catalog_live_check.sh` gained section 9: seed a table
   the documented three-step way under the bearer uid (valloc → schema set →
   table create → `INSERT`), then through `env attach` — the page carrying the
   run-unique cell value and its own `page 0: 1 row(s), 1 total` head; a
@@ -3190,6 +3190,11 @@ a client a head promising rows its bytes do not carry.
   first would look identical in a transcript that shows only the refusal);
   and a foreign table answered `NOENT` — not `PERM`, not rows. This is also
   the first live exercise of the policy check, which only this verb runs.
+  The install arm is section 8, ahead of it: `catalog install NAME PAGES`
+  driven into the same environment, its reply carrying the kernel's own
+  partition and owner uid, the row visible to list and stat, a duplicate name
+  refused by name, and a zero-page install stopped at the caller as a usage
+  error.
 
 The first cut's own "live arm" bullet is settled by the same increment: the
 client now reaches the wire inside a created environment, driven by E6's

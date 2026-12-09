@@ -6,7 +6,10 @@
 # environment through `env attach` — requiring every answer to come back on
 # the environment's own console — and then the fifth verb, `catalog sql`,
 # whose read-only promise (§9.1's first cut) is asserted where it can only
-# be asserted: live, with a real row-set table behind it.
+# be asserted: live, with a real row-set table behind it — and then the sixth
+# verb, `catalog install`, the ONE write, whose row must come back stamped
+# with the environment's own partition and then be readable through the
+# surface that just declared it.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # tests/env_catalog_broker_check.sh proves the §9.1 wiring from the SOURCE:
@@ -80,6 +83,19 @@
 #          and not rows — the partition boundary, enforced on a name the
 #          SQL path resolved for itself rather than one this file typed
 #          into a CAT_LIST.
+#  10. `catalog install NAME PAGES` — CAT_APP_INSTALL, the one write verb:
+#        · the reply names THIS partition and the channel's owner uid, both
+#          read from the process descriptor the cap was created with — a
+#          tenant that states neither authority field receives its own
+#          namespace back, and the row is then visible to list and stat;
+#        · a second install of the same name is refused BY NAME (EXIST), so
+#          this arm cannot shadow a program the loader resolves globally;
+#        · a zero-page install never reaches the service — it is a usage
+#          error at the caller and nothing is declared.
+#      What this surface CANNOT reach is said with the arm itself: the applet
+#      always sends type PROGRAM, so CAT_ERR_TYPE is a host-test gate, and the
+#      shape refusals are the client's own (tests/env_catalog_host_test.c §12c
+#      and catalog_client.rs's unit tests).
 #
 # Teeth: every assertion reads the answer out of the ENVIRONMENT's console.
 # A guard that never sent a verb, sent it to the node's own shell instead, or
@@ -89,10 +105,14 @@
 # Prerequisite: a running cluster (./run-cluster.sh --nodes 3), curl, python3
 # and AEROSLS_TOKEN — the /api routes sit behind the bearer-token gate.
 #
-# GUARD-KIND: runtime (needs a live cluster, never a build).
+# GUARD-KIND: runtime (needs a live cluster, never a build). Without one,
+# NOTHING here runs — not the five read verbs and not CAT_APP_INSTALL — so a
+# successful build is never evidence for any clause in this file. The offline
+# half is tests/env_catalog_broker_check.sh (clause Q5 for the install arm).
 #
 # Exit: 0 if every assertion held, 1 if one failed, 2 on a missing
-# prerequisite (no cluster, no token, no python3, no leader).
+# prerequisite (no cluster, no token, no python3, no leader). On exit 2 the
+# message says outright that no clause was checked.
 set -u
 cd "$(dirname "$0")/.."   # repo root
 
@@ -118,21 +138,23 @@ WAIT_ENVLIST=60      # the environment's console registering (E6's window)
 WAIT_VERB=30         # one verb's answer draining back through env attach
 WAIT_TEARDOWN=30     # the environment leaving the listing, best-effort
 
-command -v curl    >/dev/null 2>&1 || { echo "ABORT: curl not found." >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 || { echo "ABORT: python3 not found (JSON parsing)." >&2; exit 2; }
-[ -f "$PID_FILE" ] || {
-    echo "ABORT: no $PID_FILE -- is a cluster running? Start one first:" >&2
-    echo "       ./run-cluster.sh --nodes 3" >&2
-    exit 2
-}
-[ -n "$TOKEN" ] || {
-    echo "ABORT: AEROSLS_TOKEN is unset -- /api routes sit behind the bearer" >&2
-    echo "       token gate. Export AEROSLS_TOKEN=<token> and re-run." >&2
+# A missing prerequisite is not a pass. Say that no clause ran, so a build
+# that is green is never read as coverage of a guard that never started.
+prereq_fail() {   # $1 = reason
+    echo "ABORT: $1" >&2
+    echo "       No clause was checked: every arm in this file, CAT_APP_INSTALL" >&2
+    echo "       included, drives a LIVE cluster through env attach. For the source" >&2
+    echo "       half, run tests/env_catalog_broker_check.sh (clause Q5)." >&2
     exit 2
 }
 
+command -v curl    >/dev/null 2>&1 || prereq_fail "curl not found."
+command -v python3 >/dev/null 2>&1 || prereq_fail "python3 not found (JSON parsing)."
+[ -f "$PID_FILE" ] || prereq_fail "no $PID_FILE -- is a cluster running? Start one first: ./run-cluster.sh --nodes 3"
+[ -n "$TOKEN" ] || prereq_fail "AEROSLS_TOKEN is unset -- /api routes sit behind the bearer token gate. Export AEROSLS_TOKEN=<token> and re-run."
+
 NODE_IDS="$(awk '{print $1}' "$PID_FILE")"
-[ -n "$NODE_IDS" ] || { echo "ABORT: $PID_FILE is empty -- nothing to test." >&2; exit 2; }
+[ -n "$NODE_IDS" ] || prereq_fail "$PID_FILE is empty -- nothing to test."
 
 CURL_EXTRA=(-H "Authorization: Bearer $TOKEN")
 fail=0
@@ -186,7 +208,7 @@ PY
 # ─── hard failure: name it, show what the verb returned, let the trap tear
 # the run down (env + partition + the foreign object) on the way out ────────
 report_and_exit() {
-    echo "FAIL  the §9.1 live catalog surface (env create + attach + four verbs)" >&2
+    echo "FAIL  the §9.1 live catalog surface (env create + attach + six verbs)" >&2
     echo "      partition='${PART_ID:-none}' env='${ENV_ID:-none}' node='${NODE:-none}'" >&2
     if [ -n "$VERB_OUT" ]; then
         echo "      last verb output:" >&2
@@ -381,9 +403,7 @@ while :; do
     sleep "$POLL"
 done
 if [ -z "$leader" ]; then
-    echo "ABORT: no leader emerged within ${WAIT_CLUSTER}s. Nodes that answered:${up:- none}." >&2
-    echo "       Election needs a quorum -- is the cluster up? ./run-cluster.sh --nodes 3" >&2
-    exit 2
+    prereq_fail "no leader emerged within ${WAIT_CLUSTER}s; nodes that answered:${up:- none}. Election needs a quorum -- ./run-cluster.sh --nodes 3"
 fi
 NODE="$leader"
 L_PORT=$((HTTP_BASE + NODE))
@@ -575,7 +595,110 @@ else
     die_fail "\`catalog read $IN_OBJ nokey\` produced no refusal line in ${WAIT_VERB}s"
 fi
 
-# ─── 8. CAT_QUERY — a real row-store table read through the boundary ────────
+# ─── 8. CAT_APP_INSTALL — the one write verb, and the stamp it cannot fake ─
+# The verb this file never covered: five reads, then a write. What can be
+# asserted live is the kernel's OWN stamp, which is why no needle below is a
+# line this file typed: the partition and the owner uid come off the process
+# descriptor cap_create_sidecar() registered the channel with, so a tenant
+# that asks for no authority receives its own namespace back.
+#
+# The reach limits are stated here rather than implied: `catalog install`
+# always sends type PROGRAM (so CAT_ERR_TYPE is unreachable from this
+# surface), and the shape refusals are local to the applet and the client.
+# The host test proves those gates; this arm proves the path a tenant walks.
+APP="e91app_$RUN"
+APP_PAGES=2
+APP_TYPE=7          # CAT_OBJ_TYPE_PROGRAM — the only type an install makes
+
+if run_verb "catalog install $APP $APP_PAGES" "installed $APP:"; then
+    app_line="$(printf '%s' "$VERB_OUT" | grep -F "installed $APP:" | head -1)"
+    if printf '%s' "$app_line" | grep -Fq "PROGRAM in partition $PART_ID (stamped from this channel)"; then
+        echo "ok:   CAT_APP_INSTALL declared '$APP' in partition $PART_ID — the descriptor's stamp, never the wire's"
+    else
+        echo "FAILED: the install answered with another partition, or none: '$app_line'" >&2
+        fail=1
+    fi
+    APP_OWNER="$(printf '%s' "$app_line" | sed -n 's/.*owner uid \([0-9][0-9]*\),.*/\1/p')"
+    APP_TIER="$(printf '%s' "$app_line" | sed -n 's/.*tier \([0-9][0-9]*\)$/\1/p')"
+    if [ -n "$APP_OWNER" ] && printf '%s' "$app_line" | grep -Fq ", $APP_PAGES page(s), tier"; then
+        echo "ok:   the reply carries the channel's owner uid $APP_OWNER and the requested $APP_PAGES page(s)"
+    else
+        echo "FAILED: the install reply did not carry an owner uid and the page count: '$app_line'" >&2
+        fail=1
+    fi
+    expect "object id 0x" "the kernel stamped an object id on the declared row"
+    expect "no image, no capability" "the reply says what the row is NOT — a declaration, not a running app"
+else
+    die_fail "\`catalog install $APP $APP_PAGES\` never answered through env attach in ${WAIT_VERB}s — the one write verb is unreachable from this environment's console (last output: ${VERB_OUT:-<nothing>})"
+fi
+
+# The row is in THIS namespace: the list the tenant already reads names it,
+# with the PROGRAM type the kernel chose rather than the type the wire named.
+if run_verb "catalog list 0 8" "objects (partition $PART_ID)"; then
+    if printf '%s' "$VERB_OUT" | grep -Eq "  $APP +type=$APP_TYPE tier=$APP_TIER"; then
+        echo "ok:   \`catalog list 0 8\` carries '$APP' as type=$APP_TYPE (PROGRAM) tier=$APP_TIER — declared inside this partition"
+    else
+        echo "FAILED: the installed row is not in this partition's page as a PROGRAM:" >&2
+        printf '%s\n' "$VERB_OUT" | tail -20 | sed 's/^/        /' >&2
+        fail=1
+    fi
+else
+    die_fail "\`catalog list 0 8\` did not answer after the install in ${WAIT_VERB}s"
+fi
+
+# stat ties the stamp to the metadata a TENANT can read back: the owner uid
+# and the page count in the reply must be the ones the catalog reports.
+if run_verb "catalog stat $APP" "type="; then
+    if [ -n "$APP_OWNER" ] && printf '%s' "$VERB_OUT" | grep -Fq "type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER "; then
+        echo "ok:   \`catalog stat $APP\` reports type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER — the reply and the row agree"
+    else
+        echo "FAILED: CAT_STAT's metadata for '$APP' does not match the install reply (owner='${APP_OWNER:-?}'):" >&2
+        printf '%s\n' "$VERB_OUT" | tail -20 | sed 's/^/        /' >&2
+        fail=1
+    fi
+    reject "refused" "the row this surface declared is served, not refused"
+else
+    die_fail "\`catalog stat $APP\` never answered in ${WAIT_VERB}s — the install replied but left no row"
+fi
+
+# A second install of the same name: EXIST, refused BY NAME, because the
+# loader resolves a program name globally and a second entry would shadow.
+if run_verb "catalog install $APP $APP_PAGES" "CAT_APP_INSTALL refused by kernel.env.catalog"; then
+    expect "the name already exists somewhere in the catalog" "a duplicate name is refused BY NAME (EXIST) — no shadowing entry"
+    reject "installed $APP:" "…and nothing was declared the second time"
+else
+    die_fail "\`catalog install $APP\` a second time was not refused in ${WAIT_VERB}s — the unique-name gate is not live"
+fi
+
+# A zero-page install is the caller's own usage error (exit 2), never a
+# request the service answers: the kernel would give CAT_ERR_SHAPE.
+if run_verb "catalog install $APP 0" "pages must be at least 1"; then
+    expect "catalog: pages must be at least 1" "a zero-page install is refused at the caller as a usage error"
+    reject "installed $APP:" "…and the service was never asked, so nothing was declared"
+else
+    die_fail "\`catalog install $APP 0\` gave no usage refusal in ${WAIT_VERB}s"
+fi
+
+# The kernel's own serial line, written INSIDE the install arm before the
+# reply is sent. The console text could in principle be composed by the
+# client; this line cannot — its absence means the kernel arm never ran.
+KLOG="$CLUSTER_DIR/node$NODE.log"
+app_logged=0
+for i in $(seq 1 20); do
+    if grep -aFq "app install '$APP' -> PROGRAM in partition $PART_ID (stamped from the descriptor)" "$KLOG" 2>/dev/null; then
+        app_logged=1; break
+    fi
+    sleep 0.5
+done
+if [ "$app_logged" = 1 ]; then
+    echo "ok:   node $NODE's log carries the kernel's own install line for '$APP' (the arm ran, not just the client)"
+else
+    echo "FAILED: $KLOG has no '[ENV-CATALOG] … app install '$APP' …' line — the console answer did not come from the kernel arm:" >&2
+    grep -a "\[ENV-CATALOG\]" "$KLOG" 2>/dev/null | tail -10 | sed 's/^/        /' >&2
+    fail=1
+fi
+
+# ─── 9. CAT_QUERY — a real row-store table read through the boundary ────────
 # Seeded the way every other namespace above is seeded: through the node's
 # shell under the bearer uid, so valloc's partition_get_for_uid() lands the
 # object INSIDE this partition and the teardown's partition destroy takes it
@@ -655,8 +778,8 @@ else
     die_fail "\`catalog sql SELECT * FROM $OUT_OBJ\` was not refused in ${WAIT_VERB}s — a foreign name was either served or left silent"
 fi
 
-# ─── 9. teardown (the EXIT trap runs it from here either way) ─────────────
+# ─── 10. teardown (the EXIT trap runs it from here either way) ────────────
 [ "$fail" -eq 0 ] || report_and_exit
 
-echo "OK: §9.1's catalog surface answered end to end — a partition and an environment created in it, info/list/stat/read/sql driven into that environment through \`env attach\`, and every answer (all refusals included) came back on the environment's own console"
+echo "OK: §9.1's catalog surface answered end to end — a partition and an environment created in it, info/list/stat/read/sql and the one write verb (install) driven into that environment through \`env attach\`, and every answer (all refusals included) came back on the environment's own console"
 exit 0
