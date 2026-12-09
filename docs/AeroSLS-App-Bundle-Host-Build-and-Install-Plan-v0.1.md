@@ -33,12 +33,12 @@ dependency resolution, dynamic linking, threads.
 
 ## 1. What must exist before this plan can run
 
-Nothing below is built yet. Each row names the missing thing and where the
+Most of this is not built yet. Each row says which part is, and where the
 blocker sits.
 
 | # | Must exist | State | Blocker |
 |---|---|---|---|
-| P1 | **A build host that can build and boot the kernel** | Absent on this machine | `gcc`, `binutils` (`objcopy`) and `qemu-system-x86_64` are not installed; `setup-toolchain.sh` needs a 20–40 minute from-source build. The same gap is already recorded in `tests/run_guard_smokes.sh`. |
+| P1 | **A build host that can build and boot the kernel** | **Present, in WSL.** `x86_64-elf-gcc` 13.3.0, `ld`, `objcopy`, `nasm` 2.16.01, `qemu-system-x86_64` 8.2.2 and `grub-mkrescue` all resolve. A compile of `kernel/env_catalog.c` with the Makefile's `X86_CFLAGS` exits 0 with no warning. | None for building. Git Bash has none of these tools, so the build runs in WSL. A full `make` and a QEMU boot of this plan's work have not been run yet. |
 | P2 | **The A0 bundle format**, with a host-side reader and writer | **Landed.** `tools/app_bundle.py`, `tests/app_bundle_check.sh`, `tests/app_bundle_smoke.sh`; both green | None. The kernel import still has to read the same bytes. |
 | P3 | **A cold-class install verb**: image + manifest + digest → regions + extent + `CREATE_SIDECAR` (310) | Not written | G2. No path today accepts an app's bytes. |
 | P4 | **A placement gate at import time**, called before the first frame is taken | Exists (327), not yet wired to an import | A1/A2. |
@@ -62,7 +62,7 @@ start state (P8), then run the capture sequence the checkpoint already uses:
 quiesce, capture the payload, release the capture.
 
 **Gate:** the captured state re-pours on the same placement and the app keeps
-running. Needs a build host (P1).
+running. P1 is available in WSL; a full build and boot still has to be run.
 
 ### Step 2 — Serialize and digest
 
@@ -123,7 +123,8 @@ Prove the negative side once, so the checks have teeth:
 ## 3. Order and cost
 
 1. P2 / Step 2 (A0) — **done and green on this host.**
-2. P1 — build host. Everything after this needs it.
+2. P1 — build host: present in WSL. The first full `make` and boot still have
+   to be run there.
 3. P3 + Step 4 (A1) — the first useful result: a prebuilt app installs and
    launches with no capture.
 4. Then P5/P4 re-keying and the refusal gates (A2).
