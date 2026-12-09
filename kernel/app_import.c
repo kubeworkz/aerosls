@@ -70,9 +70,11 @@ int app_bundle_boot_capture(const uint8_t* archive, uint32_t len) {
 }
 
 /* True when one of `pid`'s own MEM caps, with write rights, spans
- * [dst, dst + len). Every MEM mint in this kernel creates a whole-object view
- * (off = 0), so the object's own range is the cap's range; the slot's OFF is
- * honoured anyway in case a derived view ever appears. */
+ * [dst, dst + len). The window tested is the CAP's view — CAP_OFF plus
+ * CAP_LEN, not the whole object — so a derived view that covers part of a
+ * bigger object grants only that part. The 12-bit LEN field stores 4096 pages
+ * as 0 (cap_word_make masks it), so a zero LEN means CAP_VIEW_MAX_PAGES; the
+ * view must still fit inside the object, as cap_map_page requires. */
 static int caller_mem_covers(uint32_t pid, uint64_t dst, uint32_t len) {
     if (len == 0) return 0;
     uint64_t end = dst + (uint64_t)len;
@@ -96,10 +98,14 @@ static int caller_mem_covers(uint32_t pid, uint64_t dst, uint32_t len) {
         struct CapObject* o = &cap_objects[obj];
         if (!o->active || o->kind != CAP_OBJ_KIND_MEM) continue;
 
-        uint64_t start = o->phys_base +
-                         (uint64_t)((w >> CAP_OFF_SHIFT) & CAP_OFF_MASK) * 4096u;
-        uint64_t oend = o->phys_base + (uint64_t)o->npages * 4096u;
-        if (dst >= start && end <= oend) ok = 1;
+        uint32_t off = (uint32_t)((w >> CAP_OFF_SHIFT) & CAP_OFF_MASK);
+        uint32_t npages = (uint32_t)((w >> CAP_LEN_SHIFT) & CAP_LEN_MASK);
+        if (npages == 0) npages = CAP_VIEW_MAX_PAGES;   /* 4096 wrapped to 0 */
+        if ((uint64_t)off + (uint64_t)npages > (uint64_t)o->npages) continue;
+
+        uint64_t start = o->phys_base + (uint64_t)off * 4096u;
+        uint64_t cend = start + (uint64_t)npages * 4096u;
+        if (dst >= start && end <= cend) ok = 1;
     }
     cap_unlock(&t->lock);
     return ok;
