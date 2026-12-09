@@ -570,6 +570,12 @@ pub const CAT_READ: u16 = 4;
 /// a SELECT is the only statement the service admits, so this verb's
 /// existence does not put a write verb in the table.
 pub const CAT_QUERY: u16 = 5;
+/// The ONE write verb: declare a `PROGRAM` row in the caller's own partition.
+/// The body names no partition, no uid, no role and no permission bits — the
+/// kernel stamps those from the process descriptor its channel was registered
+/// with — so this verb cannot widen a tenant's reach, only its namespace.
+/// See kernel/env_catalog.h's CAT_APP_INSTALL section for the gate order.
+pub const CAT_APP_INSTALL: u16 = 6;
 
 pub const CAT_FLAG_ERROR: u16 = 0x0001;
 
@@ -586,6 +592,13 @@ pub const CAT_ERR_TYPE: u16 = 4;
 /// refused the statement — the engine's own message arrives as the refusal
 /// text, so a caller sees the parse error rather than a number.
 pub const CAT_ERR_QUERY: u16 = 5;
+/// CAT_APP_INSTALL refused because the name is already taken — here or in
+/// another partition. The loader resolves a program name globally, so the
+/// answer is global too, and this is the one cross-partition answer §9.1
+/// makes.
+pub const CAT_ERR_EXIST: u16 = 6;
+/// CAT_APP_INSTALL refused because the catalog has no free slot.
+pub const CAT_ERR_FULL: u16 = 7;
 pub const CAT_ERR_UNKNOWN: u16 = 9;
 
 pub const CAT_MAX_NAME: usize = 64;   // OBJECT_NAME_LEN
@@ -608,6 +621,17 @@ pub const CAT_TEXT_CAP: usize = 192;
 pub const CAT_SQL_MAX: usize = 512;
 pub const CAT_QUERY_ROWS_MAX: u8 = 4;
 pub const CAT_QUERY_BODY_MAX: usize = 3072;
+
+/// The object type an install creates, mirrored from the kernel's
+/// `OBJ_TYPE_PROGRAM` (kernel/object_catalog.h). The request carries it so
+/// the service can REFUSE another type by name rather than silently
+/// substituting one; a client never has a reason to send anything else.
+pub const CAT_OBJ_TYPE_PROGRAM: u8 = 7;
+/// CAT_APP_INSTALL's reply body: `{object_id u64, partition u32,
+/// owner_uid u32, type u8, tier u8, size_pages u16}` (20 bytes). The
+/// partition and uid are the KERNEL's stamp, echoed back so the caller sees
+/// the answer its boundary was computed from instead of trusting it.
+pub const CAT_APP_REPLY: usize = 20;
 
 /// The 16-byte CAT_* frame header — the payload of a channel MSG envelope.
 #[repr(C)]
@@ -757,6 +781,8 @@ pub fn cat_status_name(status: u16) -> &'static str {
         CAT_ERR_SHAPE => "SHAPE",
         CAT_ERR_TYPE => "TYPE",
         CAT_ERR_QUERY => "QUERY",
+        CAT_ERR_EXIST => "EXIST",
+        CAT_ERR_FULL => "FULL",
         CAT_ERR_UNKNOWN => "UNKNOWN",
         _ => "?",
     }
@@ -994,6 +1020,62 @@ pub fn parse_cat_read_body(body: &[u8]) -> Option<CatValue> {
     Some(CatValue {
         key: alloc::vec::Vec::from(&body[4..key_end]),
         value: alloc::vec::Vec::from(&body[4 + CAT_MAX_KEY..val_end]),
+    })
+}
+
+/// CAT_APP_INSTALL's reply, decoded: the identity the kernel stamped on the
+/// new row and the metadata it now holds. There is no image and no
+/// capability behind this answer, so there is nothing else to report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatApp {
+    pub object_id: u64,
+    pub partition: u32,
+    pub owner_uid: u32,
+    pub obj_type: u8,
+    pub tier: u8,
+    pub size_pages: u16,
+}
+
+/// CAT_APP_INSTALL request body: `{name_len u8, type u8, size_pages u16,
+/// name[name_len]}`. Returns the body length, or None for a request the wire
+/// cannot carry or the service would refuse as CAT_ERR_SHAPE anyway: an empty
+/// name, one at or past CAT_MAX_NAME, one with a space or a control byte
+/// (the catalog's own name rule — a name the export/import grammar could not
+/// read back), or zero pages.
+pub fn encode_cat_app_install_body(
+    name: &[u8],
+    obj_type: u8,
+    size_pages: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    if name.is_empty()
+        || name.len() >= CAT_MAX_NAME
+        || size_pages == 0
+        || name.iter().any(|&c| c < 0x20 || c == 0x20)
+        || out.len() < 4 + name.len()
+    {
+        return None;
+    }
+    out[0] = name.len() as u8;
+    out[1] = obj_type;
+    put_u16(out, 2, size_pages);
+    out[4..4 + name.len()].copy_from_slice(name);
+    Some(4 + name.len())
+}
+
+/// CAT_APP_INSTALL reply body (starting at CAT_BODY): the 20 bytes the
+/// service writes, or None when the reply is shorter than its own layout.
+pub fn parse_cat_app_body(body: &[u8]) -> Option<CatApp> {
+    if body.len() < CAT_APP_REPLY {
+        return None;
+    }
+    Some(CatApp {
+        object_id: read_u64(body, 0),
+        partition: read_u32(body, 8),
+        owner_uid: read_u32(body, 12),
+        obj_type: body[16],
+        tier: body[17],
+        size_pages: read_u16(body, 18),
     })
 }
 
