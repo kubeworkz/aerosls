@@ -38,7 +38,7 @@ blocker sits.
 
 | # | Must exist | State | Blocker |
 |---|---|---|---|
-| P1 | **A build host that can build and boot the kernel** | **Present, in WSL.** `x86_64-elf-gcc` 13.3.0, `ld`, `objcopy`, `nasm` 2.16.01, `qemu-system-x86_64` 8.2.2 and `grub-mkrescue` all resolve. `make -B -j4 x86-iso` completes: 261 C sources and 7 asm sources compile, the kernel links, and the ISO is written, with exit 0 and 0 errors (304 warnings, mostly in `net/http.c` and the QEMU TCG headers). | None for building or booting. Git Bash has none of these tools, so the build runs in WSL. A headless boot of that ISO (4 GiB RAM, 4 CPUs, a fresh 10 GiB NVMe) reaches `System ready` and a shell prompt with no panic. The log shows 7 ring-3 kills, all deliberate: 2 from `e7_thread_fault_probe` (a PROT_NONE read with no handler), 4 from the `e7_linux_probe` Y6 soft-page case (run twice), and 1 from `[irqtest] p4`, whose driver is respawned by the watchdog and re-passes every phase. Gates that passed on this ISO: `tests/linux_fault_sig_check.sh` (0 failures) for the handlerless kills; `tests/linux_thread_death_check.sh` (0 failures); `tests/phase5_boot_flake_guard.sh` (6/6 boots with `ALL PHASES PASS` and a shell prompt) and `tests/phase5_boot_smoke.sh` for the irqtest path; `tests/linux_signal_probe_check.sh` for the Y6 soft-page path (`E7MEM-SOFT-OK` present, MARKERS 405/406 absent), though it grades that path and not the kill itself. `tests/linux_personality_check.sh` also passes, but it does not boot the ISO, so it does not support a boot claim. The `backup` workload fails because the fresh disk has no `sls_storage.img`. |
+| P1 | **A build host that can build and boot the kernel** | **Present, in WSL.** The toolchain resolves, `make -B -j4 x86-iso` builds, and a headless boot reaches a shell prompt. See note P1. | None. Git Bash has no host tools, so the build runs in WSL. |
 | P2 | **The A0 bundle format**, with a host-side reader and writer | **Landed.** `tools/app_bundle.py`, `tests/app_bundle_check.sh`, `tests/app_bundle_smoke.sh`; both green | None. The kernel import still has to read the same bytes. |
 | P3 | **A cold-class install verb**: image + manifest + digest → regions + extent + `CREATE_SIDECAR` (310) | Not written | G2. No path today accepts an app's bytes. |
 | P4 | **A placement gate at import time**, called before the first frame is taken | Exists (327), not yet wired to an import | A1/A2. |
@@ -47,6 +47,43 @@ blocker sits.
 | P7 | **A signed manifest**, if the install is tenant-facing | Not written (`signature: None`) | G4, and only needed for A5. |
 | P8 | **A defined "start state"** for the app | Open question | Bundle plan §7 Q2: a ready marker is honest but app-specific; capture at the first parked `poll` is generic. |
 | P9 | **Room for the bundle**: ~9 MiB (record + 8 MiB payload slot + 1 MiB extent) | Quota-dependent | `ENV_STORAGE_MAX` is 8 stores, 1 MiB each; the import must refuse over-quota before the first frame. |
+
+### Note P1 — build and boot evidence
+
+**Toolchain:** `x86_64-elf-gcc` 13.3.0, `ld`, `objcopy`, `nasm` 2.16.01,
+`qemu-system-x86_64` 8.2.2 and `grub-mkrescue` all resolve.
+
+**Build:** `make -B -j4 x86-iso` exits 0 with 0 errors. 261 C sources and 7 asm
+sources compile, the kernel links, and the ISO is written. There are 304
+warnings, mostly in `net/http.c` and the QEMU TCG headers.
+
+**Boot:** a headless boot (4 GiB RAM, 4 CPUs, a fresh 10 GiB NVMe) reaches
+`System ready` and a shell prompt with no panic. The `backup` workload fails
+because the fresh disk has no `sls_storage.img`; that is expected.
+
+**Kills:** the log shows 7 ring-3 kills, all deliberate:
+
+- 2 from `e7_thread_fault_probe` — a PROT_NONE read with no handler.
+- 4 from the `e7_linux_probe` Y6 soft-page case, run twice.
+- 1 from `[irqtest] p4` — the watchdog respawns the driver, which re-passes
+  every phase.
+
+**Gates that passed on this ISO:**
+
+- `tests/linux_fault_sig_check.sh` — 0 failures. Covers the handlerless kills.
+- `tests/linux_thread_death_check.sh` — 0 failures.
+- `tests/phase5_boot_flake_guard.sh` — 6/6 boots with `ALL PHASES PASS` and a
+  shell prompt. Covers the irqtest path.
+- `tests/phase5_boot_smoke.sh` — passes. Covers the irqtest and devtest path,
+  but does not require `ALL PHASES PASS`.
+- `tests/linux_signal_probe_check.sh` — all clauses hold. Covers the Y6
+  soft-page path (`E7MEM-SOFT-OK` present, MARKERS 405/406 absent), but not
+  the kill itself.
+
+**Limit:** no gate asserts the Y6 kill. The death shows only in the log.
+
+**Not a boot gate:** `tests/linux_personality_check.sh` passes, but it does not
+boot the ISO, so it does not support a boot claim.
 
 ---
 
