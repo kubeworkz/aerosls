@@ -77,6 +77,14 @@
 #       partition — after the identity and type gates, by POSITION, because
 #       a gate that moved below the create still compiles and still looks
 #       like a gate.
+#   Q5. THE TENANT INSTALL ARM: the other half of verb 6, which Q4 does not
+#       reach — proto's CAT_APP_INSTALL (6), the PROGRAM type and the 20-byte
+#       reply, the encoder, the trait method, the client that sends it and
+#       refuses a bad shape BEFORE the round trip, and the applet's `install
+#       NAME PAGES` arm that validates its arguments before it asks. A
+#       write verb with no client is the same failure as Q1's unreadable
+#       SQL path, one increment later: the live guard drives five read
+#       verbs and would stay green with the sixth unreachable.
 #
 # ─── What this guard does NOT do ──────────────────────────────────────────
 # It has no live arm: §9.1 names a source guard, and the verbs are executed
@@ -566,6 +574,83 @@ if [ "$NSTAMP" != "1" ]; then
     bad "Q4. env_catalog.c: expected exactly ONE partition stamp from the channel, found $NSTAMP — a second would be a write path whose partition comes from somewhere else"
 fi
 clause "$c13" Q4 "CAT_APP_INSTALL stamps the channel's partition after the identity and type gates, and refuses a full catalog by name"
+
+# ── Q5. THE TENANT INSTALL ARM ───────────────────────────────────────────
+# Q4 pins the kernel's half of verb 6. This is the half a shell line has to
+# cross: the number on BOTH sides, the encoder that lays out the body, the
+# trait method the applet dispatches through, the client's send, and the
+# `install` arm with its own shape checks. The live guard
+# (tests/env_catalog_live_check.sh) drives info/list/stat/read/sql — five
+# read verbs — so nothing there would notice this arm going away.
+#
+# The two ORDER teeth are the ones that matter most: a client that sent
+# first and checked the shape afterwards would still refuse the bad name,
+# with a CAT_ERR_SHAPE the service answered instead of a local one, and an
+# applet that asked before it parsed its pages would hand the channel a
+# page count it never validated.
+app_arm() {
+    awk 'index($0, "\"install\" => {") { grab = 1 }
+         grab && /^        other => \(/ { exit }
+         grab { print }' "$1"
+}
+client_install() {
+    awk '/^    pub fn app_install\(&mut self, name: &\[u8\], size_pages: u16\)/ { grab = 1 }
+         grab && /^    }/ { print; exit }
+         grab { print }' "$1"
+}
+c14=$fail
+has "$PROTO" 'pub const CAT_APP_INSTALL: u16 = 6;' ||
+    bad "Q5. proto: CAT_APP_INSTALL is not declared as 6 — the tenant could not send the verb Q4 answers"
+has "$PROTO" 'pub const CAT_OBJ_TYPE_PROGRAM: u8 = 7;' ||
+    bad "Q5. proto: CAT_OBJ_TYPE_PROGRAM is gone, or is not 7 — an install would name a type the kernel does not make"
+has "$PROTO" 'pub const CAT_APP_REPLY: usize = 20;' ||
+    bad "Q5. proto: CAT_APP_REPLY is gone, or is not 20 bytes — the reply the kernel stamps has no shape on this side"
+has "$PROTO" 'pub fn encode_cat_app_install_body(' ||
+    bad "Q5. proto: no encoder for the CAT_APP_INSTALL request body — a client would hand-roll the layout"
+has "$CATOPS" 'fn cat_app_install(' ||
+    bad "Q5. catalops.rs: the trait no longer offers cat_app_install — procmgr's Box<dyn CatalogOps> cannot reach the write verb"
+CBODY="$(client_install "$CLIENT")"
+if [ -z "$CBODY" ]; then
+    bad "Q5. catalog_client.rs: CatalogClient::app_install() is gone — the trait method has no wire behind it"
+else
+    hasstr "$CBODY" 'encode_cat_app_install_body(' ||
+        bad "Q5. catalog_client.rs: the client no longer builds the request body through the shared encoder"
+    hasstr "$CBODY" 'CAT_OBJ_TYPE_PROGRAM,' ||
+        bad "Q5. catalog_client.rs: the client no longer names the PROGRAM type — the kernel's type gate would refuse every install, or admit one the caller asked for"
+    hasstr "$CBODY" 'CAT_ERR_SHAPE,' ||
+        bad "Q5. catalog_client.rs: the local shape refusal is gone — a bad name would go to the kernel to be refused, and the caller would read a service line the service never composed"
+    hasstr "$CBODY" 'self.call(CAT_APP_INSTALL,' ||
+        bad "Q5. catalog_client.rs: the client no longer sends CAT_APP_INSTALL — a verb on the wire with no sender"
+    a="$(lines "$CBODY" 'CAT_ERR_SHAPE,')"
+    b="$(lines "$CBODY" 'self.call(CAT_APP_INSTALL,')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$b" ]; then
+        bad "Q5. catalog_client.rs: the shape must be refused BEFORE the round trip — a check after the send is an answer from the service, not a local refusal"
+    fi
+fi
+AARM="$(app_arm "$APPLETS")"
+if [ -z "$AARM" ]; then
+    bad "Q5. applets.rs: the 'catalog install' arm is gone — the write verb has no user in a shell"
+else
+    hasstr "$AARM" 'cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages)' ||
+        bad "Q5. applets.rs: the install arm no longer calls cat_app_install with the PROGRAM type — a subcommand that asks nothing"
+    hasstr "$AARM" 'if pages == 0 {' ||
+        bad "Q5. applets.rs: the install arm no longer refuses zero pages locally"
+    hasstr "$AARM" 'name.len() >= CAT_MAX_NAME' ||
+        bad "Q5. applets.rs: the install arm no longer refuses a name the kernel's own field cannot carry"
+    a="$(lines "$AARM" 'if pages == 0 {')"
+    b="$(lines "$AARM" 'cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages)')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$b" ]; then
+        bad "Q5. applets.rs: the page count must be checked BEFORE the channel is asked — a usage error answered by the service is a refusal the tenant caused"
+    fi
+fi
+# The usage STRING, not the doc comment above the function: an anchor any
+# prose can satisfy is not a tooth (N12). catalog_usage() is what a tenant
+# types `catalog help` to read.
+USAGE="$(fn_body "$APPLETS" 'fn catalog_usage() -> &')"
+if ! hasstr "$USAGE" 'install NAME PAGES'; then
+    bad "Q5. applets.rs: catalog_usage() no longer documents 'install NAME PAGES' — an undiscoverable write verb"
+fi
+clause "$c14" Q5 "the tenant half of verb 6: the number, the encoder, the trait method, the client's send after its own shape check, and the applet's validated install arm"
 
 echo ""
 if [ "$fail" -eq 0 ]; then
