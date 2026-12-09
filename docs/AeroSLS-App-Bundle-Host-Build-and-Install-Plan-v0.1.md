@@ -21,6 +21,9 @@ dependency resolution, dynamic linking, threads.
   count**. It carries no image.
 - **So install has one half.** The catalog knows the app exists; nothing on
   disk holds its bytes (G2). A bundle supplies those bytes.
+- **A0 is landed.** `tools/app_bundle.py` writes and reads a bundle and
+  `tests/app_bundle_check.sh` proves the round trip, the canonical form and
+  seven named refusals. Its smoke gives every clause a tooth. Both are green.
 - The pieces an import must call already exist: `SYS_SLS_CREATE_SIDECAR` (310),
   `SYS_SLS_PLACEMENT_CAN_HOLD` (327), `env_storage_attach()` /
   `env_storage_write()`, `env_ckpt_record()`, `env_ckpt_register_from()`. What
@@ -36,7 +39,7 @@ blocker sits.
 | # | Must exist | State | Blocker |
 |---|---|---|---|
 | P1 | **A build host that can build and boot the kernel** | Absent on this machine | `gcc`, `binutils` (`objcopy`) and `qemu-system-x86_64` are not installed; `setup-toolchain.sh` needs a 20–40 minute from-source build. The same gap is already recorded in `tests/run_guard_smokes.sh`. |
-| P2 | **The A0 bundle format**, with a host-side reader and writer | Not written | Increment A0. It runs on this host, so it can be done first. |
+| P2 | **The A0 bundle format**, with a host-side reader and writer | **Landed.** `tools/app_bundle.py`, `tests/app_bundle_check.sh`, `tests/app_bundle_smoke.sh`; both green | None. The kernel import still has to read the same bytes. |
 | P3 | **A cold-class install verb**: image + manifest + digest → regions + extent + `CREATE_SIDECAR` (310) | Not written | G2. No path today accepts an app's bytes. |
 | P4 | **A placement gate at import time**, called before the first frame is taken | Exists (327), not yet wired to an import | A1/A2. |
 | P5 | **A fresh extent per import**, written under the importing key | `env_storage_*` exists; the import does not | A1/A2. |
@@ -119,7 +122,7 @@ Prove the negative side once, so the checks have teeth:
 
 ## 3. Order and cost
 
-1. P2 / Step 2 (A0) — host work, days, runs here.
+1. P2 / Step 2 (A0) — **done and green on this host.**
 2. P1 — build host. Everything after this needs it.
 3. P3 + Step 4 (A1) — the first useful result: a prebuilt app installs and
    launches with no capture.
