@@ -37,13 +37,15 @@
 #      fixture's own definition (byte i = (i*29 + 17) & 0xFF), so a pass
 #      means the app read the imported bytes, not some other file. A missing
 #      file is a named MISSING line, and this clause refuses it.
-#   N. The read is the STORE, not a snapshot. The app seeks to offset 4096 —
-#      past the bundle's 4096-byte extent, inside the 1 MiB store region —
-#      and reads 8 bytes: `[hello] linux app: beyond 0000000000000000`, with
-#      the sidecar's `[APP] store read off=00001000` line beside it. A
-#      one-time copy of the extent ends at 4096 and would answer a short read
-#      (its own named SHORT line); only a read served from the live region
-#      can answer 8 bytes there.
+#   N. The read is the STORE, not a snapshot. AFTER the launch (`[APP] store
+#      marker written: 8 bytes @offset 4096`, on a later line than `[APP]
+#      launch sent`), init maps its own cap over the region and writes
+#      "LIVESTOR" at offset 4096 — a page the import left zeroed. The app
+#      polls that offset through its open fd and prints
+#      `[hello] linux app: marker 4c49564553544f52`. A one-time copy of the
+#      extent could never hold these bytes; a frozen view would print NONE
+#      (its poll timed out) or SHORT (EOF at 4096), and this clause refuses
+#      both.
 #   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
 #   G. The cap gate refuses a destination no cap covers, on BOTH halves: the
 #      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
@@ -237,14 +239,25 @@ grep -a -q '\[hello\] linux app: store MISSING' "$LOG" \
 grep -a -q '\[hello\] linux app: extent 112e4b6885a2bfdc' "$LOG" \
     || { show_tail; fail "M/content: the app did not read the extent's first 8 bytes (112e4b6885a2bfdc)"; }
 
-# N. The read is the store itself: offset 4096 is past the extent and inside
-#    the region, so only a live view can answer 8 bytes there.
+# N. The read is the store itself, and it sees a write that landed AFTER the
+#    launch: init writes LIVESTOR at offset 4096, the app polls that offset
+#    and prints it.
+mark_line="$(grep -an '\[APP\] store marker written: 8 bytes @offset 4096' "$LOG" | head -1 | cut -d: -f1)"
+sent_line="$(grep -an '\[APP\] launch sent:' "$LOG" | head -1 | cut -d: -f1)"
+[ -n "$mark_line" ] \
+    || { show_tail; fail "N/write: init did not write the store marker after the launch"; }
+[ -n "$sent_line" ] && [ "$mark_line" -gt "$sent_line" ] \
+    || { show_tail; fail "N/order: the marker write is not after the launch sent line"; }
+grep -a -q '\[APP\] store marker refused' "$LOG" \
+    && { show_tail; fail "N/write: init refused to write the store marker"; }
+grep -a -q '\[hello\] linux app: marker NONE' "$LOG" \
+    && { show_tail; fail "N/snapshot: the app polled the store and never saw the boot's write"; }
+grep -a -q '\[hello\] linux app: marker SHORT' "$LOG" \
+    && { show_tail; fail "N/snapshot: the read past the extent was short — the app is reading a copy"; }
 grep -a -q '\[APP\] store read off=00001000' "$LOG" \
     || { show_tail; fail "N/offset: the app never read the store at offset 4096"; }
-grep -a -q '\[hello\] linux app: beyond SHORT' "$LOG" \
-    && { show_tail; fail "N/snapshot: the read past the extent was short — the app is reading a copy"; }
-grep -a -q '\[hello\] linux app: beyond 0000000000000000' "$LOG" \
-    || { show_tail; fail "N/live: the app did not read 8 bytes at store offset 4096"; }
+grep -a -q '\[hello\] linux app: marker 4c49564553544f52' "$LOG" \
+    || { show_tail; fail "N/live: the app did not read the boot's LIVESTOR marker (4c49564553544f52) at offset 4096"; }
 
 # G. The cap gate refused the uncovered probe destinations (checked before F,
 #    because those lines ARE `import refused` lines by design).
@@ -297,7 +310,7 @@ echo "D OK: init staged the manifest and handed all $img_bytes bytes to the POSI
 echo "E OK: the imported app ran — '[hello] linux app: starting' once, '... done'"
 echo "L OK: the POSIX sidecar spawned it through 328 and tracked it"
 echo "M OK: the extent reached the app — it read 112e4b6885a2bfdc from /app.store"
-echo "N OK: the read is the live store, not a copy — offset 4096 answered 8 bytes"
+echo "N OK: the app read back LIVESTOR from offset 4096 — a store write that landed after the launch"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"

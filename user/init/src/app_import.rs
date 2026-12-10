@@ -33,10 +33,13 @@
 //! index is the last of the eight stores, well clear of the boot
 //! environments' own stores.
 //!
-//! This module does NOT touch the storage region's bytes directly: the region
-//! is a cap it holds, not memory mapped into init's own page table (writing
-//! there faults, and the boot proved it). The kernel stages and re-reads
-//! through physical addresses, so the bytes only ever move kernel-side.
+//! The region is a cap init holds, not memory mapped into its page table, so
+//! the kernel stages and the verb copies through physical addresses: the
+//! bytes only ever move kernel-side until A1d. A1d's live-write tooth is the
+//! one deliberate exception — after the launch, init maps its OWN cap over
+//! the region (CAP_PERM_MAP) at `STORE_MAP_VA`, stores the 8-byte marker at
+//! offset 4096, and unmaps. That is a plain store by init, not a kernel copy,
+//! and it lands in the same frames the sidecar serves to the app.
 //! Durability itself is not claimed here: init runs before the NVMe queue is
 //! up, so this boot's store is RAM-backed by design (env_storage.h), and the
 //! serial line says so. tests/env_storage_host_test.c owns the device half.
@@ -83,6 +86,17 @@ const APP_EXTENT_BYTES: u64 = APP_EXTENT_FRAMES * 4096;
 pub const APP_EXTENT_INDEX: u32 = 7;
 /// A packed 310 manifest is a few hundred bytes; 4 KiB is the ceiling.
 const MANIFEST_MAX: usize = 4096;
+
+/// The marker the boot writes into the store AFTER the launch, and where: at
+/// offset 4096 — page 1 of the region, past the bundle's 4096-byte extent, a
+/// page the import left zeroed. The app polls for it through `/app.store`, so
+/// the boot's own line and the app's read together prove the read is live: a
+/// copy of the extent cannot hold these bytes.
+const STORE_MARKER: [u8; 8] = *b"LIVESTOR";
+pub const STORE_MARKER_OFF: u64 = 4096;
+/// Where init maps its own cap over the region to write the marker. High in
+/// the user half, clear of the image (0x400000000000) and the heap.
+const STORE_MAP_VA: u64 = 0x0000_5000_0000_0000;
 
 /// The launch message: tag, 48-byte header (magic u32, total u32, offset u32,
 /// extent_len u32, name_len u32, reserved u32, name 24 bytes), then the image
@@ -162,7 +176,11 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     // cover them. The extent region is fresh frame-pool memory with no cap, so
     // mint one over it now; a failure here means the import cannot be asked
     // safely.
-    let extent_cap = match RealKernel.create_mem(extent_base, APP_EXTENT_FRAMES as u32, 0x3) {
+    // 0x3 = R|W for the import's copy and the marker write; 0x08 =
+    // CAP_PERM_MAP, which is what lets init map the region into its OWN page
+    // table to write the marker (the store's bytes are otherwise only ever
+    // touched kernel-side).
+    let extent_cap = match RealKernel.create_mem(extent_base, APP_EXTENT_FRAMES as u32, 0x3 | 0x08) {
         Ok(idx) => idx as i32,
         Err(e) => {
             unwind(extent_base, -1, false);
@@ -357,6 +375,23 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
         flags: 0x00,  // transient (default)
     };
 
+    // A1d: map the region NOW, while this side of the archive still holds the
+    // cap. The launch message MOVES the cap across the channel (the grant hook
+    // is the receive half of that move), so after the send init can no longer
+    // name it — but a mapping already made stays, and it is the mapping the
+    // marker write below goes through. Nothing is written yet: the write must
+    // land after the launch, so it happens after the loop.
+    let mapped = match RealKernel.cap_map(extent_cap as u16, STORE_MAP_VA, 0x3) {
+        Ok(()) => true,
+        Err(e) => {
+            log_fmt(format_args!(
+                "[APP] store marker refused: cannot map the region (code {}) — the live write is not proven\n",
+                e
+            ));
+            false
+        }
+    };
+
     let total = image_len as usize;
     let mut off = 0usize;
     let mut chunks = 0u32;
@@ -394,6 +429,34 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
         "[APP] launch sent: {} chunk(s), {} bytes to the POSIX sidecar\n",
         chunks, total
     ));
+
+    // A1d: the live-write tooth. The child exists now; write 8 bytes into the
+    // store through the mapping made above and say so. This is a plain store
+    // by init into the same frames the sidecar serves — no kernel copy, no
+    // second buffer, nothing the app's read could be a snapshot of.
+    if mapped {
+        // SAFETY: cap_map mapped the region's pages at STORE_MAP_VA, and
+        // offset 4096 is page 1 of that mapping; the region stays allocated
+        // for the boot, so the frames cannot leave under this store.
+        unsafe {
+            core::ptr::write_volatile(
+                (STORE_MAP_VA + STORE_MARKER_OFF) as *mut [u8; 8],
+                STORE_MARKER,
+            );
+        }
+        log_fmt(format_args!(
+            "[APP] store marker written: {} bytes @offset {} (the app polls for it)\n",
+            STORE_MARKER.len(), STORE_MARKER_OFF
+        ));
+        // The cap moved with the launch, but the map record is keyed by the
+        // slot it was made from, so the kernel can still take the mapping
+        // down; a refusal here leaves init's alias in place, nothing more.
+        if let Err(e) = RealKernel.cap_unmap(extent_cap as u16, STORE_MAP_VA) {
+            log_fmt(format_args!(
+                "[APP] store marker mapping left up (unmap code {})\n", e
+            ));
+        }
+    }
     Ok(image_len)
 }
 

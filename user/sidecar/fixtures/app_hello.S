@@ -12,10 +12,12 @@
  *
  *   1. offset 0, 8 bytes. The fixture extent is byte i = (i*29 + 17) & 0xFF,
  *      so this is 112e4b6885a2bfdc: the bundle's own files.
- *   2. offset 4096, 8 bytes. The region is 1 MiB; the extent filled only its
- *      first page, so this is eight zero bytes. It is the LIVE-VIEW proof: a
- *      one-time 4096-byte copy of the extent would return 0 (EOF) here, and a
- *      short read prints SHORT instead.
+ *   2. offset 4096, 8 bytes, POLLED until it is not zero: the boot writes
+ *      "LIVESTOR" there after this app was launched. The import left that
+ *      page zeroed and the extent ends at 4096, so these bytes can only be
+ *      the boot's later write into the store — read back through the same
+ *      open fd. A one-time copy of the extent would answer 0 (EOF) here and
+ *      print SHORT; a snapshot that never changes would print NONE.
  *
  * Syscalls: openat(257), read(0), lseek(8), write(1), exit_group(231) — all
  * seams the shim already answers.
@@ -72,8 +74,13 @@ _start:
     mov     $.Lline_len, %edx
     syscall
 
-    /* 2. lseek(fd, 4096, SEEK_SET), then read 8 — past the extent, inside
-     *    the store region. A copy of the extent cannot answer this. */
+    /* 2. Poll the store at offset 4096 for the marker the boot writes AFTER
+     *    the launch. The import left page 1 zeroed and the extent is 4096
+     *    bytes, so a nonzero 8 bytes there can only be the boot's own write
+     *    into the region — and the poll is why the order is not a race: the
+     *    app keeps re-reading the same open fd until the bytes appear. */
+    mov     $1000000, %r14d
+.Lpoll:
     mov     $8, %eax
     mov     %r12d, %edi
     mov     $4096, %esi
@@ -88,7 +95,21 @@ _start:
     syscall
     cmp     $8, %rax
     jne     .Lshort
-    lea     .Lbeyond(%rip), %rsi
+    mov     (%r13), %rax
+    test    %rax, %rax
+    jnz     .Lmarker
+    dec     %r14d
+    jnz     .Lpoll
+    /* write(1, "[hello] linux app: marker NONE\n", 31) */
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lnone(%rip), %rsi
+    mov     $.Lnone_len, %edx
+    syscall
+    jmp     .Lpolldone
+
+.Lmarker:
+    lea     .Lmarkert(%rip), %rsi
     lea     16(%r13), %rdi
     mov     $.Lline_len, %ecx
     rep     movsb
@@ -98,6 +119,8 @@ _start:
     lea     16(%r13), %rsi
     mov     $.Lline_len, %edx
     syscall
+
+.Lpolldone:
     add     $64, %rsp
     jmp     .Ldone
 
@@ -112,7 +135,7 @@ _start:
     jmp     .Ldone
 
 .Lshort:
-    /* write(1, "[hello] linux app: beyond SHORT\n", 32) */
+    /* write(1, "[hello] linux app: marker SHORT\n", 32) */
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lshrt(%rip), %rsi
@@ -164,14 +187,17 @@ _start:
 .Lextent:
     .ascii  "[hello] linux app: extent ................\n"
     .set    .Lline_len, . - .Lextent
-.Lbeyond:
-    .ascii  "[hello] linux app: beyond ................\n"
-    .set    .Lbeyond_len, . - .Lbeyond
+.Lmarkert:
+    .ascii  "[hello] linux app: marker ................\n"
+    .set    .Lmarkert_len, . - .Lmarkert
+.Lnone:
+    .ascii  "[hello] linux app: marker NONE\n"
+    .set    .Lnone_len, . - .Lnone
 .Lmiss:
     .ascii  "[hello] linux app: store MISSING\n"
     .set    .Lmiss_len, . - .Lmiss
 .Lshrt:
-    .ascii  "[hello] linux app: beyond SHORT\n"
+    .ascii  "[hello] linux app: marker SHORT\n"
     .set    .Lshrt_len, . - .Lshrt
 .Ldonemsg:
     .ascii  "[hello] linux app: done\n"

@@ -286,6 +286,23 @@ pub trait Kernel {
         Err(ERR_NOTFOUND)
     }
 
+    /// Map one of the caller's own MEM caps into its address space
+    /// (`SYS_SLS_CAP_MAP`, 295 — kernel/cap.c). The cap must carry
+    /// `CAP_PERM_MAP` (0x08) and `flags` must be a subset of its rights; the
+    /// whole cap view (its LEN pages) is mapped at `vaddr`, page-aligned.
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn cap_map(&self, cap_idx: u16, vaddr: u64, flags: u32) -> Result<(), i32> {
+        let _ = (cap_idx, vaddr, flags);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Tear down a mapping `cap_map` made (`SYS_SLS_CAP_UNMAP`, 296).
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn cap_unmap(&self, cap_idx: u16, vaddr: u64) -> Result<(), i32> {
+        let _ = (cap_idx, vaddr);
+        Err(ERR_NOTFOUND)
+    }
+
     /// Allocate a contiguous physical region of `nframes` frames, aligned to
     /// `align_frames` frames (a power of two; 1 = any boundary), charged to
     /// the caller's partition (`SYS_SLS_ALLOC_REGION`). Returns the base
@@ -493,6 +510,8 @@ mod abi {
     const SYS_BOOT_GEN: u64 = 319;
     const SYS_CAP_REVOKE: u64 = 294;
     const SYS_CAP_CREATE_MEM: u64 = 289;
+    const SYS_CAP_MAP: u64 = 295;
+    const SYS_CAP_UNMAP: u64 = 296;
     const SYS_ALLOC_REGION: u64 = 320;
     const SYS_FREE_REGION: u64 = 321;
     // POSIX-Environments P3 increment 1: the placement gate (kernel/cap.h).
@@ -580,6 +599,28 @@ mod abi {
         phys_base: u64,
         npages: u32,
         perm: u32,
+    }
+
+    /// SLSCapMapRequest (kernel/cap.h) — the cap to map, the user address,
+    /// and the rights to apply to the mapping (a subset of the cap's own).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapMapReq {
+        cap_idx: u16,
+        _pad: [u8; 6],
+        vaddr: u64,
+        flags: u32,
+        _pad2: [u8; 4],
+    }
+
+    /// SLSCapUnmapRequest (kernel/cap.h) — the cap and the address it was
+    /// mapped at.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapUnmapReq {
+        cap_idx: u16,
+        _pad: [u8; 6],
+        vaddr: u64,
     }
 
     /// SLSFreeRegionRequest (kernel/cap.h) — the same shape as
@@ -1197,6 +1238,21 @@ mod abi {
         unsafe { sls_syscall(SYS_CAP_CREATE_MEM, &req as *const CapCreateMemReq as u64) }
     }
 
+    /// `k_cap_map`: syscall 295 — map the caller's own MEM cap at `vaddr`.
+    /// Returns 0, or a negative CAP_E* code.
+    #[no_mangle]
+    pub extern "C" fn k_cap_map(cap_idx: u16, vaddr: u64, flags: u32) -> u64 {
+        let req = CapMapReq { cap_idx, _pad: [0; 6], vaddr, flags, _pad2: [0; 4] };
+        unsafe { sls_syscall(SYS_CAP_MAP, &req as *const CapMapReq as u64) }
+    }
+
+    /// `k_cap_unmap`: syscall 296 — tear down the mapping at `vaddr`.
+    #[no_mangle]
+    pub extern "C" fn k_cap_unmap(cap_idx: u16, vaddr: u64) -> u64 {
+        let req = CapUnmapReq { cap_idx, _pad: [0; 6], vaddr };
+        unsafe { sls_syscall(SYS_CAP_UNMAP, &req as *const CapUnmapReq as u64) }
+    }
+
     /// `k_free_region_in`: syscall 321 — release a region the allocator handed
     /// out (POSIX-Environments E5). Returns 0 when the kernel released it and 1
     /// on any refusal, which never touches the frame bitmap.
@@ -1652,6 +1708,19 @@ mod abi {
             } else {
                 Ok(rc as u16)
             }
+        }
+
+        fn cap_map(&self, cap_idx: u16, vaddr: u64, flags: u32)
+            -> Result<(), i32> {
+            let rc = k_cap_map(cap_idx, vaddr, flags);
+            let signed = rc as i64;
+            if signed < 0 { Err((-signed) as i32) } else { Ok(()) }
+        }
+
+        fn cap_unmap(&self, cap_idx: u16, vaddr: u64) -> Result<(), i32> {
+            let rc = k_cap_unmap(cap_idx, vaddr);
+            let signed = rc as i64;
+            if signed < 0 { Err((-signed) as i32) } else { Ok(()) }
         }
 
         fn env_storage_attach(&self, partition_id: u32, index: u32,

@@ -18,8 +18,11 @@
  *      image to the POSIX sidecar, which spawns the app with 328 — a
  *      LINUX-personality child's syscalls are answered only there. The
  *      store's bytes reach the app as a READ-only MEM grant on the same
- *      message: init cannot read the region (a cap is not a mapping), so
- *      the grant, not a copy, is what makes the files reachable.
+ *      message: the grant, not a copy, is what makes the files reachable.
+ *      The region is not mapped into init either, except once by A1d's
+ *      live-write tooth: after the launch init maps its own cap (made with
+ *      CAP_PERM_MAP) at a VA of its choosing and stores a marker at offset
+ *      4096, so a boot can prove a later store write reaches the app.
  *
  * The verb is gated exactly like every other placement call: the caller must
  * hold `sidecar_authority`, so only the sidecar creator tree can reach it.
