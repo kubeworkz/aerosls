@@ -22,7 +22,7 @@ use crate::allocator::BudgetAlloc;
 use crate::boot::{boot, BootCaps};
 use crate::heap::Bump;
 use aerosls_proto::bootinfo::BootInfo;
-use aerosls_proto::kabi::{CAP_CHAN_W, CAP_TYPE_DEV, Kernel, RealKernel, TIMEOUT_NONE};
+use aerosls_proto::kabi::{CAP_CHAN, CAP_CHAN_W, CAP_TYPE_DEV, Kernel, RealKernel, TIMEOUT_NONE};
 
 extern "C" {
     fn k_chan_send(chan: u32, tag: u32, flags: u16, payload: *const u8,
@@ -526,6 +526,17 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     // the sidecar's output becomes visible in the QEMU log.
     let console_w = bib.find_cap(CAP_CHAN_W, "console").map(|c| c.slot);
 
+    // App-Bundles A1: the messenger pair the create minted into this
+    // sidecar's table. The kernel writes it as BIB caps 0 and 1 with NO
+    // name (manifest caps are always named), so the unnamed CHAN_R is this
+    // sidecar's receive end of the pair its creator holds the other end of.
+    // init sends the imported app's image here; see `app_launch`.
+    let parent_r = bib
+        .caps()
+        .iter()
+        .find(|c| c.name.is_empty() && c.ty == CAP_CHAN)
+        .map(|c| c.slot);
+
     // NOTE: nettest is now run via init.rc (applet ctx.net() path),
     // not via raw syscalls in the event loop.  The set_net() call
     // above installs the NetClient into the ProcManager so applets
@@ -992,6 +1003,9 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         core::sync::atomic::AtomicBool::new(false);
     let mut gate_identity = [0u8; 64];
     let mut gate_identity_len = 0usize;
+    // App-Bundles A1: the imported app's image, reassembled across messages.
+    let mut app_asm = crate::app_launch::Assembler::new();
+    let mut app_launched = false;
     loop {
         // ── Console input: recv from kernel, push into ConsoleIo ──
         // The kernel's console_service_tick polls serial input and sends
@@ -1005,6 +1019,36 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                     booted.console.console_io().push_input(&input_buf[..rr.len]);
                 }
                 _ => {}
+            }
+        }
+        // ── App-Bundles A1: the imported app's image arrives from init ──
+        // One non-blocking recv per pass on the messenger pair's receive
+        // end. The bytes are reassembled, then spawned through the real 328
+        // path, so THIS sidecar's linux::service is what answers the app —
+        // the reason the launch lives here and not in init.
+        if let Some(pr) = parent_r {
+            if !app_launched {
+                let mut m = [0u8; 4096];
+                let mut mc = [aerosls_proto::kabi::GrantedCap::default(); 1];
+                if let Ok(rr) = RealKernel.recv(pr, &mut m, &mut mc) {
+                    if rr.kind == aerosls_proto::CH_KIND_MSG && rr.len > 0 {
+                        if let Some((image, name, nlen)) = app_asm.feed(&m[..rr.len]) {
+                            let name = core::str::from_utf8(&name[..nlen]).unwrap_or("app");
+                            klog(b"[APP] launch received", image.len() as u32, b"bytes");
+                            match crate::app_launch::spawn(
+                                &RealKernel, &mut booted.proc.vfs, &image, name,
+                            ) {
+                                Ok((r, _w)) => {
+                                    app_launched = true;
+                                    klog(b"[APP] app running ch_r=", r, b"");
+                                }
+                                Err(rc) => {
+                                    klog(b"[APP] launch FAILED rc=", rc as u32, b"")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         // Drain console output to the kernel console channel, chunked

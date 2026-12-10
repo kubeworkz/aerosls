@@ -499,14 +499,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         log(&console, "[INIT] unified boot: the network driver and the system POSIX sidecar stay unspawned (kernel-owned hardware)");
     }
 
-    // ── 10c. App-Bundles A1b: import the cold bundle and run its app ─────
-    // The kernel verifies boot/app.bundle (SYS_SLS_APP_IMPORT, 330) and
-    // stages its manifest + image into regions this side owns; this crate
-    // patches the manifest's placement facts and creates the sidecar on the
-    // ordinary 310 path. A refusal is logged with the kernel's own name and
-    // is NOT fatal: the rest of boot must not depend on a test fixture.
-    match crate::app_import::import_and_launch() {
-        Ok((r, w)) => log_fmt!(&console, "[INIT] app bundle: app running (CHAN_R={r} CHAN_W={w})"),
+    // ── 10c. App-Bundles A1: import the cold bundle and hand its app to the
+    // POSIX sidecar. The kernel verifies boot/app.bundle (SYS_SLS_APP_IMPORT,
+    // 330) and stages its manifest + image into buffers this side owns; this
+    // crate attaches the store and SENDS the image to the POSIX sidecar, which
+    // spawns it through 328 — the only path whose linux::service answers a
+    // Linux app. A refusal is logged with the kernel's own name and is NOT
+    // fatal: the rest of boot must not depend on a test fixture.
+    match crate::app_import::import_and_launch(posix_channel.as_ref()) {
+        Ok(n) => log_fmt!(&console, "[INIT] app bundle: {n} bytes handed to the POSIX sidecar"),
         Err(e) => log_fmt!(&console, "[INIT] app bundle: import refused ({e})"),
     }
 

@@ -1194,13 +1194,15 @@ SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
 # ── A1b: the cold app bundle the initrd carries ────────────────────────────
 # `boot/app.bundle` is a cold bundle: a packed 310 manifest + the app image,
 # signed by tools/app_bundle.py (A0) and verified by the kernel's reader
-# (A1a) at import (SYS_SLS_APP_IMPORT, 330). The app is a freestanding
-# ring-3 program (hello.bin), built by the user-programs rules above; its
-# manifest pins BUDGET + CONSOLE with both addresses ZERO, because init
-# allocates the regions and patches the footer/C RC at import. Nothing in
-# this chain touches the bundle format in C or in this Makefile: the tool
-# writes it, the kernel reads it.
-APP_IMAGE_BIN ?= user/examples/hello.bin
+# (A1a) at import (SYS_SLS_APP_IMPORT, 330). The app is a LINUX ELF
+# (app_hello.elf, built by user/sidecar/fixtures/build_app_hello.sh): a
+# LINUX-personality child forwards every syscall to its parent's sidecar, so
+# only the POSIX sidecar's 328 path can run it. Its manifest pins BUDGET +
+# CONSOLE with both addresses ZERO, because the sidecar builds the launch
+# manifest and init sends the image bytes. Nothing in this chain touches the
+# bundle format in C or in this Makefile: the tool writes it, the kernel
+# reads it.
+APP_IMAGE_BIN ?= user/sidecar/fixtures/app_hello.elf
 APP_MANIFEST  ?= build/app.manifest
 APP_EXTENT    ?= build/app.extent
 APP_BUNDLE    ?= build/app.bundle

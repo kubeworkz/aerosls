@@ -5,20 +5,29 @@
 # ─── What this proves, in order ─────────────────────────────────────────────
 #   A. The fixture bundle exists, is the archive's `boot/app.bundle`, and the
 #      A0 tool reads it as a COLD bundle (manifest + image, not one blob).
+#      The image is a LINUX ELF (app_hello.elf): a LINUX-personality child
+#      forwards every syscall to its parent's sidecar, so an SLS image could
+#      never print from a 328 spawn.
 #   B. The BOOT shows the kernel binding the entry out of the initrd:
 #      `[BUNDLE] bound boot/app.bundle: <n> bytes`, with <n> equal to the
 #      bundle file's own size.
 #   C. The BOOT shows the kernel VERIFYING it with the A1a reader and staging
 #      it: `[BUNDLE] staged name=hello v=0.1 digest=<hex> manifest=236
-#      image=856 ...`. The digest must be the one the host tool computed for
+#      image=<n> ...`, where <n> is the app ELF's own size. The digest must be
+#      the one the host tool computed for
 #      the same file, so a reader that verifies its own wrong canonical form
 #      can never pass.
-#   D. The BOOT shows init re-keying the placement and creating the sidecar:
-#      `[APP] manifest patched: image=0x... (856 B) ...` and
-#      `[APP] launched: CHAN_R=`.
-#   E. The BOOT shows the APP RUNNING: `[hello] starting` exactly once and
-#      `[hello] done` — the imported image executed to completion, which is
-#      the only claim that matters.
+#   D. The BOOT shows init staging the bundle's manifest and handing the
+#      image to the POSIX sidecar: `[APP] manifest staged: image=<n> B
+#      name=aerosls.app.hello.0 ...` and `[APP] launch sent: <k> chunk(s),
+#      <n> bytes to the POSIX sidecar`.
+#   E. The BOOT shows the APP RUNNING: `[hello] linux app: starting` exactly
+#      once and `[hello] linux app: done` — the imported image executed to
+#      completion, which is the only claim that matters.
+#   L. The app was spawned by the POSIX sidecar through 328, not by init
+#      through 310: `[APP] launch received ... bytes`, `[APP] launched 328
+#      ch_r=...` and the kernel's `[SIDECAR] PID ... 'aerosls.app.hello.0'
+#      released` are all on the boot. init never creates the app itself.
 #   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
 #   G. The cap gate refuses a destination no cap covers, on BOTH halves: the
 #      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
@@ -26,11 +35,11 @@
 #      0x1000 on purpose before the real import, once per destination; before
 #      this gate existed, the verb copied the manifest or the image there.
 #   H. The cap gate refuses a destination that STARTS inside a MEM cap and
-#      ENDS past it. init asks for `image_base + image_cap - 512`, so the
-#      start is inside the image cap it minted and the 856-byte image runs
-#      344 bytes past the cap's end. Both destinations are covered, so the
-#      refusal is the range check alone. The real import must still
-#      succeed — D and E prove that.
+#      ENDS past it. init aims the image destination at the extent cap's last
+#      512 bytes, so the start is inside the cap it minted and the 4 KiB range
+#      runs past its end. Both destinations are covered, so the refusal is
+#      the range check alone. The real import must still succeed — D and E
+#      prove that.
 #   I. A1c: the bundle carries the app's FILES as its extent (4096 bytes).
 #      The host tool reads it as part of the cold bundle, and the boot shows
 #      the kernel staging it (staged ... extent=4096).
@@ -113,11 +122,16 @@ fi
     exit 2; }
 
 # ─── A. The fixture, as the host reads it ─────────────────────────────────
+# The image's size is the ELF fixture's own size: the bundle must carry the
+# app it claims, not a stale copy.
+[ -f user/sidecar/fixtures/app_hello.elf ] \
+    || fail "A/elf: the Linux app fixture is missing (user/sidecar/fixtures/app_hello.elf)"
+img_bytes="$(wc -c < user/sidecar/fixtures/app_hello.elf | tr -d ' ')"
 bundle_bytes="$(wc -c < "$BUNDLE" | tr -d ' ')"
 read_out="$(python3 "$TOOL" read "$BUNDLE" 2>&1)" \
     || fail "A/read: the A0 tool refused the fixture: $read_out"
 case "$read_out" in
-    *"cold      manifest 236 bytes, image 856 bytes"*) ;;
+    *"cold      manifest 236 bytes, image $img_bytes bytes"*) ;;
     *) fail "A/cold: the fixture is not the expected cold split: $read_out" ;;
 esac
 case "$read_out" in
@@ -128,7 +142,7 @@ host_digest="$(python3 "$TOOL" read --digest-only "$BUNDLE" 2>&1)" \
     || fail "A/digest: the tool could not digest the fixture: $host_digest"
 grep -a -q 'boot/app.bundle' sidecars.cpio \
     || fail "A/initrd: sidecars.cpio has no boot/app.bundle — repack with make selfhost-bootimage"
-echo "A OK: fixture cold (manifest 236 + image 856), $bundle_bytes bytes, digest ${host_digest:0:16}…, packed in sidecars.cpio"
+echo "A OK: fixture cold (manifest 236 + image $img_bytes), $bundle_bytes bytes, digest ${host_digest:0:16}…, packed in sidecars.cpio"
 
 # ─── B-F. One boot, polled until the app is done ──────────────────────────
 rm -f "$LOG" "$DISK"
@@ -154,7 +168,7 @@ wait "$qpid" 2>/dev/null
 
 show_tail() {
     echo "--- serial log tail ---" >&2
-    grep -a "BUNDLE\|\[APP\]\|\[hello\]" "$LOG" | tail -20 >&2
+    grep -a "BUNDLE\|\[APP\]\|\[hello\]\|app.hello" "$LOG" | tail -24 >&2
     echo "--- end ---" >&2
 }
 
@@ -170,20 +184,30 @@ staged="$(grep -a -o '\[BUNDLE\] staged name=hello v=0.1 digest=[0-9a-f]*' "$LOG
 kernel_digest="${staged##*digest=}"
 [ "$kernel_digest" = "$host_digest" ] \
     || fail "C/digest: kernel staged ${kernel_digest:0:16}…, the host tool says ${host_digest:0:16}…"
-grep -a -q '\[BUNDLE\] staged .* manifest=236 image=856 extent=4096' "$LOG" \
-    || { show_tail; fail "C/split: the staged split is not manifest=236 image=856 extent=4096"; }
+grep -a -q "\[BUNDLE\] staged .* manifest=236 image=$img_bytes extent=4096" "$LOG" \
+    || { show_tail; fail "C/split: the staged split is not manifest=236 image=$img_bytes extent=4096"; }
 
-# D. init re-keyed the placement and created the sidecar.
-grep -a -q '\[APP\] manifest patched: image=0x[0-9a-f]* (856 B) heap=0x[0-9a-f]* (65536 B)' "$LOG" \
-    || { show_tail; fail "D/patch: init did not patch the manifest's placement facts"; }
-grep -a -q '\[APP\] launched: CHAN_R=[0-9]*' "$LOG" \
-    || { show_tail; fail "D/launch: create_sidecar_in returned no messenger handles"; }
+# D. init staged the manifest and handed the image to the POSIX sidecar.
+grep -a -q "\[APP\] manifest staged: image=$img_bytes B name=aerosls.app.hello.0" "$LOG" \
+    || { show_tail; fail "D/staged: init did not stage the bundle's manifest/image split"; }
+grep -a -q "\[APP\] launch sent: [0-9]* chunk(s), $img_bytes bytes to the POSIX sidecar" "$LOG" \
+    || { show_tail; fail "D/handoff: init did not hand the whole image to the POSIX sidecar"; }
 
 # E. The app RAN — once.
-runs="$(grep -a -c '\[hello\] starting' "$LOG")"
-[ "$runs" = "1" ] || { show_tail; fail "E/run: '[hello] starting' appears $runs times, expected 1"; }
-grep -a -q '\[hello\] done' "$LOG" \
+runs="$(grep -a -c '\[hello\] linux app: starting' "$LOG")"
+[ "$runs" = "1" ] || { show_tail; fail "E/run: '[hello] linux app: starting' appears $runs times, expected 1"; }
+grep -a -q '\[hello\] linux app: done' "$LOG" \
     || { show_tail; fail "E/done: the app started but never finished"; }
+
+# L. The POSIX sidecar spawned it through 328.
+grep -a -q '\[APP\] launch received[0-9A-F]* bytes' "$LOG" \
+    || { show_tail; fail "L/received: the POSIX sidecar never assembled the app image"; }
+grep -a -q '\[APP\] launched 328 ch_r=[0-9A-F]*' "$LOG" \
+    || { show_tail; fail "L/spawn: the app was not spawned through SYS_SLS_LINUX_SPAWN (328)"; }
+grep -a -q '\[APP\] app running ch_r=' "$LOG" \
+    || { show_tail; fail "L/track: the spawned app was not registered with linux::service"; }
+grep -a -q "\[SIDECAR\] PID [0-9]* 'aerosls.app.hello.0' released" "$LOG" \
+    || { show_tail; fail "L/create: the kernel did not create 'aerosls.app.hello.0'"; }
 
 # G. The cap gate refused the uncovered probe destinations (checked before F,
 #    because those lines ARE `import refused` lines by design).
@@ -194,7 +218,7 @@ for part in 'manifest dst 0x1000' 'image dst 0x1000'; do
 done
 grep -a -q '\[APP\] cap probe: uncovered manifest address refused, as expected' "$LOG" \
     || { show_tail; fail "G/probe: init did not see the manifest probe refused"; }
-grep -a -q '\[APP\] cap probe: uncovered image region refused, as expected' "$LOG" \
+grep -a -q '\[APP\] cap probe: uncovered image buffer refused, as expected' "$LOG" \
     || { show_tail; fail "G/probe: init did not see the image probe refused"; }
 
 # H. The over-quota destination — starts inside the image cap, ends past it.
@@ -231,13 +255,14 @@ grep -a '\[BUNDLE\] import refused' "$LOG" \
     && { show_tail; fail "F/refused: the kernel refused an import this boot"; }
 
 echo "B OK: kernel bound boot/app.bundle ($bundle_bytes bytes) from the initrd"
-echo "C OK: kernel verified it and staged manifest 236 + image 856 (digest agrees with A0)"
-echo "D OK: init patched image/heap into the manifest and launched the sidecar"
-echo "E OK: the imported app ran — '[hello] starting' once, '[hello] done'"
+echo "C OK: kernel verified it and staged manifest 236 + image $img_bytes (digest agrees with A0)"
+echo "D OK: init staged the manifest and handed all $img_bytes bytes to the POSIX sidecar"
+echo "E OK: the imported app ran — '[hello] linux app: starting' once, '... done'"
+echo "L OK: the POSIX sidecar spawned it through 328 and tracked it"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"
 echo "J OK: the staged extent (4096 B) was written through the attached store"
 echo "K OK: a taken store index is refused by name (AB_REFUSE_STORE), and init's index 7 is the boot's only store"
 echo "F OK: no other import refusal"
-echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, re-keyed, launched, app ran)"
+echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, handed to POSIX, spawned via 328, app ran)"

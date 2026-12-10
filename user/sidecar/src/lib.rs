@@ -59,6 +59,7 @@
 extern crate alloc;
 
 pub mod allocator;
+pub mod app_launch;
 pub mod applets;
 pub mod boot;
 pub mod catalog_client;

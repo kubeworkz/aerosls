@@ -11,10 +11,12 @@
  *   1. remember where the bundle lives inside the captured initrd
  *      (app_bundle_boot_capture, called from launch_init_sidecar), and
  *   2. verify it with the A1a reader and stage it into memory init OWNS
- *      (sys_sls_app_import, SYS_SLS_APP_IMPORT 330): the manifest into a
- *      buffer init passes, the image into a region init allocated with
- *      alloc_region_in. init then patches the manifest's footer (image
- *      address + CRC), because only init knows where it placed the region.
+ *      (sys_sls_app_import, SYS_SLS_APP_IMPORT 330): the manifest and the
+ *      image into buffers init passes (both on its budget heap), and the
+ *      extent into a region init allocated with alloc_region_in. init then
+ *      attaches the store, writes the extent through it, and sends the
+ *      image to the POSIX sidecar, which spawns the app with 328 — a
+ *      LINUX-personality child's syscalls are answered only there.
  *
  * The verb is gated exactly like every other placement call: the caller must
  * hold `sidecar_authority`, so only the sidecar creator tree can reach it.
@@ -28,10 +30,10 @@
  * can require the right refusal rather than "something failed".
  *
  * ─── What this file does NOT do ──────────────────────────────────────────
- * It does not create the sidecar, and it does not patch the manifest. Both
- * are init's calls (create_sidecar_in, and the manifest footer is init's
- * knowledge of its own region). The kernel's job ends when the bytes are in
- * memory init can read.
+ * It does not create the app and it does not attach the store's bytes to it:
+ * the launch is the POSIX sidecar's `linux_spawn` (328), and the image crosses
+ * there over the messenger channel. The kernel's job ends when the bytes are
+ * in memory init can read.
  */
 
 #ifndef SLS_APP_IMPORT_H

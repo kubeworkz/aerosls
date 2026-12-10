@@ -1,20 +1,28 @@
-//! App-Bundles A1b/A1c: import the cold bundle from the initrd, attach its
-//! store, and run its app.
+//! App-Bundles A1: import the cold bundle from the initrd, attach its store,
+//! and hand its app to the POSIX sidecar.
 //!
 //! The kernel verifies `boot/app.bundle` and stages its three parts
-//! (`SYS_SLS_APP_IMPORT`, 330). This module owns the things the kernel could
-//! not do:
+//! (`SYS_SLS_APP_IMPORT`, 330) into buffers THIS sidecar names. This module
+//! owns the things the kernel could not do:
 //!
-//!   1. it ALLOCATES the placement the app will live in — a 256 KiB image
-//!      region (the staged image bytes), a 64 KiB budget heap, and a 1 MiB
-//!      storage region (the app's files) — from the frame pool, charged to
-//!      init's partition,
-//!   2. it PATCHES the bundle's packed 310 manifest: the budget cap's base
-//!      becomes the heap it just allocated, and the `image_kaddr` footer
-//!      becomes the image region's base, with `total_len` and the body CRC
-//!      recomputed exactly the way the builders in this crate do it, and
-//!   3. it calls `create_sidecar_in` with the patched blob, which is the same
-//!      310 path every boot sidecar takes.
+//!   1. it allocates the app's durable store — a 1 MiB storage region from
+//!      the frame pool, charged to init's partition, with a MEM cap over it,
+//!   2. it imports into two buffers it owns: the packed 310 manifest (from
+//!      the bump heap, inside init's `budget` MEM cap) and the app image
+//!      (also the bump heap), and
+//!   3. it sends the image to the POSIX sidecar over the messenger channel
+//!      that sidecar's create returned (`MSG_APP_LAUNCH`, chunked).
+//!
+//! ─── Why the launch moved to the POSIX sidecar ─────────────────────────
+//! A1's first shape spawned the bundle's flat SLS image here, through 310.
+//! That app could never print: a LINUX-personality child — which is what a
+//! 328 spawn makes — forwards EVERY syscall to its parent's sidecar, and
+//! init has no Linux service. The app is therefore a Linux ELF, and the
+//! environment's POSIX sidecar spawns it with 328, because `linux::service`
+//! is the only implementation of those answers in the tree. The bundle's
+//! 310 manifest is still verified and staged: it is the bundle's own record
+//! of what it carries, and the image size init checks against it is the
+//! byte count it sends.
 //!
 //! ─── The extent (A1c) ──────────────────────────────────────────────────
 //! The bundle carries the app's files as its extent. The kernel attaches the
@@ -22,8 +30,8 @@
 //! over-quota attach refuses the whole import by name and no frame is taken.
 //! After the import returns, this module writes the staged bytes through
 //! (`env_storage_write`), which charges the partition and persists them. The
-//! index is the last of the eight stores, well clear of the boot environments'
-//! own stores.
+//! index is the last of the eight stores, well clear of the boot
+//! environments' own stores.
 //!
 //! This module does NOT touch the storage region's bytes directly: the region
 //! is a cap it holds, not memory mapped into init's own page table (writing
@@ -34,44 +42,38 @@
 //! serial line says so. tests/env_storage_host_test.c owns the device half.
 //!
 //! ─── The verb's cap gate ────────────────────────────────────────────────
-//! SYS_SLS_APP_IMPORT writes into the three addresses the request names, so
-//! the kernel refuses a destination no MEM cap of the caller covers (it used
-//! to accept any kernel address). All three destinations here are therefore
-//! cap-backed before the call:
-//!   * the manifest buffer comes from the bump heap, which lives inside the
-//!     `budget` MEM cap from init's own BIB, and
-//!   * the image and extent regions get a MEM cap (R|W) minted over them right
-//!     after `alloc_region_in` returns them.
+//! SYS_SLS_APP_IMPORT writes into the addresses the request names, so the
+//! kernel refuses a destination no MEM cap of the caller covers. All three
+//! destinations here are therefore cap-backed before the call:
+//!   * the manifest and image buffers come from the bump heap, which lives
+//!     inside the `budget` MEM cap from init's own BIB, and
+//!   * the extent region gets a MEM cap (R|W) minted over it right after
+//!     `alloc_region_in` returns it.
 //! Three probes ask the verb for a destination it must refuse, so a real boot
 //! shows the AB_REFUSE_CAP refusal three ways: an uncovered manifest buffer,
-//! an uncovered image region, and an image range that starts inside the image
-//! cap and ends past it. Their failures are expected and ignored.
+//! an uncovered image buffer, and an image range that starts inside the
+//! extent cap and ends past it. Their failures are expected and ignored.
 //!
 //! The bundle's own identity digest is NOT recomputed: it was taken over the
 //! canonical form, which zeroes the placement facts (kernel/app_bundle.h,
-//! §4 re-keying). So a bundle digest that verified before the patch still
-//! verifies after, and no byte the digest covers was touched.
+//! §4 re-keying). The image is sent unmodified, so the bytes the sidecar runs
+//! are the bytes the kernel verified.
 //!
 //! Every failure is a named refusal where the kernel has a name for it, and
 //! releases what it allocated — a refused import leaves no frames held and no
 //! store behind.
 
 use aerosls_proto::kabi::{Kernel, RealKernel, ERR_NOMEM};
-use aerosls_proto::manifest::{
-    build_manifest, crc32, parse_manifest, CapKind, Manifest, ManifestCap, HEADER_LEN,
-};
+use aerosls_proto::manifest::{parse_manifest, HEADER_LEN};
 use core::fmt::Write as _;
 
+use crate::chan::InitChannel;
 use crate::serial::serial_log;
 
-/// Staging region for the app's image (64 frames = 256 KiB). SIZED for the
-/// fixture (a 856-byte program) with a wide margin; the kernel refuses by
-/// name if the bundle's image does not fit, before it copies a byte.
-pub const APP_IMAGE_FRAMES: u64 = 64;
-/// The app's budget heap — must match APP_HEAP_BYTES in
-/// user/bootimage/src/layout.rs and the bundle manifest's own meme_bytes.
-pub const APP_HEAP_FRAMES: u64 = 16;
-const APP_HEAP_BYTES: u64 = APP_HEAP_FRAMES * 4096;
+/// The app image buffer: the fixture (4.7 KiB ELF) with a wide margin. The
+/// kernel refuses by name if the bundle's image does not fit, before it
+/// copies a byte.
+pub const APP_IMAGE_MAX: usize = 16 * 1024;
 /// The app's storage region: one whole extent (RD_STORAGE_FRAMES 256 × 4 KiB),
 /// so a store is exactly the region and page i maps to extent page i.
 pub const APP_EXTENT_FRAMES: u64 = 256;
@@ -79,9 +81,17 @@ const APP_EXTENT_BYTES: u64 = APP_EXTENT_FRAMES * 4096;
 /// The store's index: the last of ENV_STORAGE_MAX (8), clear of the boot
 /// environments' own stores.
 pub const APP_EXTENT_INDEX: u32 = 7;
-const FRAME: u64 = 4096;
 /// A packed 310 manifest is a few hundred bytes; 4 KiB is the ceiling.
 const MANIFEST_MAX: usize = 4096;
+
+/// The launch message: tag, 40-byte header (magic u32, total u32, offset u32,
+/// name_len u32, name 24 bytes), then the image chunk. Mirrored by
+/// user/sidecar/src/app_launch.rs — the two ends of one wire.
+pub const MSG_APP_LAUNCH: u32 = 0x0007;
+const MAGIC: u32 = 0x5050_4141; /* "AAPP" little-endian */
+const HEADER_BYTES: usize = 40;
+const NAME_MAX: usize = 24;
+const CHUNK_BYTES: usize = 4096 - HEADER_BYTES;
 
 struct Buf {
     bytes: [u8; 160],
@@ -115,69 +125,44 @@ fn log_fmt(args: core::fmt::Arguments<'_>) {
 
 /// Hand back everything an import allocated, in the order that keeps no cap
 /// naming freed frames and no store naming a freed region.
-fn unwind(image_base: u64, image_cap: i32, heap_base: u64, extent_base: u64,
-          extent_cap: i32, has_store: bool) {
+fn unwind(extent_base: u64, extent_cap: i32, has_store: bool) {
     if has_store {
         let _ = RealKernel.env_storage_release(extent_base);
     }
     if extent_cap >= 0 {
         let _ = RealKernel.cap_revoke(extent_cap as u32);
     }
-    if image_cap >= 0 {
-        let _ = RealKernel.cap_revoke(image_cap as u32);
-    }
     if extent_base != 0 {
         RealKernel.free_region_in(extent_base, APP_EXTENT_FRAMES, 0);
     }
-    if image_base != 0 {
-        RealKernel.free_region_in(image_base, APP_IMAGE_FRAMES, 0);
-    }
-    if heap_base != 0 {
-        RealKernel.free_region_in(heap_base, APP_HEAP_FRAMES, 0);
-    }
 }
 
-/// Import the boot bundle, attach its store and launch its app in init's own
-/// partition.
+/// Import the boot bundle, attach its store, and send its image to `posix`.
 ///
-/// `Ok((chan_r, chan_w))` — init's messenger handles to the new app, the same
-/// pair a boot sidecar returns; `Err(kernel code)` after everything this
-/// module allocated was handed back.
-pub fn import_and_launch() -> Result<(u32, u32), i32> {
-    let image_frames_cap = (APP_IMAGE_FRAMES * FRAME) as u32;
+/// `Ok(image_len)` — the bytes handed to the POSIX sidecar; `Err(kernel code)`
+/// after everything this module allocated was handed back.
+pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32, i32> {
     let extent_bytes_cap = APP_EXTENT_BYTES as u32;
 
     // Placement first, so a shortage is refused (ERR_NOMEM) before the
     // kernel stages anything into a region that does not exist.
-    let image_base = RealKernel.alloc_region_in(APP_IMAGE_FRAMES, 1, 0);
-    let heap_base = RealKernel.alloc_region_in(APP_HEAP_FRAMES, 1, 0);
     let extent_base = RealKernel.alloc_region_in(APP_EXTENT_FRAMES, 1, 0);
-    if image_base == 0 || heap_base == 0 || extent_base == 0 {
-        unwind(image_base, -1, heap_base, extent_base, -1, false);
+    if extent_base == 0 {
+        unwind(extent_base, -1, false);
         log_fmt(format_args!(
-            "[APP] import refused: ERR_NOMEM (no region for the app)\n"
+            "[APP] import refused: ERR_NOMEM (no region for the app's store)\n"
         ));
         return Err(ERR_NOMEM);
     }
 
     // The verb writes into every destination only if the caller's own MEM caps
-    // cover them. The image and extent regions are fresh frame-pool memory
-    // with no cap, so mint one over each now; a failure here means the import
-    // cannot be asked safely.
-    let image_cap = match RealKernel.create_mem(image_base, APP_IMAGE_FRAMES as u32, 0x3) {
-        Ok(idx) => idx as i32,
-        Err(e) => {
-            unwind(image_base, -1, heap_base, extent_base, -1, false);
-            log_fmt(format_args!(
-                "[APP] import refused: no MEM cap for the image region (code {})\n", e
-            ));
-            return Err(e);
-        }
-    };
+    // cover them. The extent region is fresh frame-pool memory with no cap, so
+    // mint one over it now; a failure here means the import cannot be asked
+    // safely.
     let extent_cap = match RealKernel.create_mem(extent_base, APP_EXTENT_FRAMES as u32, 0x3) {
         Ok(idx) => idx as i32,
         Err(e) => {
-            unwind(image_base, image_cap, heap_base, extent_base, -1, false);
+            unwind(extent_base, -1, false);
             log_fmt(format_args!(
                 "[APP] import refused: no MEM cap for the extent region (code {})\n", e
             ));
@@ -188,7 +173,7 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
     // Boot tooth: 0x1000 is covered by no cap, so the kernel must refuse this
     // before it copies a byte. Expected, and the real import below must work.
     match RealKernel.app_import_at(
-        0x1000, MANIFEST_MAX as u32, image_base, image_frames_cap,
+        0x1000, MANIFEST_MAX as u32, 0x1000, APP_IMAGE_MAX as u32,
         extent_base, extent_bytes_cap, APP_EXTENT_INDEX,
     ) {
         Ok(_) => log_fmt(format_args!(
@@ -200,8 +185,9 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
     }
 
     // Allocated from the bump heap, which sits inside init's `budget` MEM cap —
-    // this is what makes the destination covered.
+    // this is what makes the destinations covered.
     let mut manifest = alloc::vec![0u8; MANIFEST_MAX];
+    let mut image = alloc::vec![0u8; APP_IMAGE_MAX];
 
     // The same tooth for the second destination: the manifest buffer is now
     // cap-covered, so the image check is the one that must refuse.
@@ -209,30 +195,33 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
         manifest.as_mut_ptr() as u64,
         MANIFEST_MAX as u32,
         0x1000,
-        MANIFEST_MAX as u32,
+        APP_IMAGE_MAX as u32,
         extent_base,
         extent_bytes_cap,
         APP_EXTENT_INDEX,
     ) {
         Ok(_) => log_fmt(format_args!(
-            "[APP] cap probe: WARNING — the verb accepted an uncovered image region\n"
+            "[APP] cap probe: WARNING — the verb accepted an uncovered image buffer\n"
         )),
         Err(_) => log_fmt(format_args!(
-            "[APP] cap probe: uncovered image region refused, as expected\n"
+            "[APP] cap probe: uncovered image buffer refused, as expected\n"
         )),
     }
 
-    // Over-quota tooth: a destination that STARTS inside the image MEM cap and
-    // ENDS past it. The image the bundle carries (856 B) is smaller than the
-    // last 512 bytes of the cap, so that start is covered and the range still
-    // runs off the end. Both destinations are covered this time, so a refusal
-    // can only be the range check — not a missing cap.
-    let over_quota = image_base + image_frames_cap as u64 - 512;
+    // Over-quota tooth: a destination that STARTS inside a MEM cap and ENDS
+    // past it. The image destination is aimed at the extent cap's last 512
+    // bytes, so the start is covered and the declared range still runs off
+    // the end. The declared length is the IMAGE MAX (not the bundle's size):
+    // the args check refuses a declared length smaller than the image, and
+    // this probe must reach the CAP check to prove the range rule. Aiming it
+    // at the extent cap (not the image buffer) is also what keeps the probe
+    // before the store attach: a refused request never reaches the attach.
+    let over_quota = extent_base + APP_EXTENT_BYTES - 512;
     match RealKernel.app_import_at(
         manifest.as_mut_ptr() as u64,
         MANIFEST_MAX as u32,
         over_quota,
-        image_frames_cap,
+        APP_IMAGE_MAX as u32,
         extent_base,
         extent_bytes_cap,
         APP_EXTENT_INDEX,
@@ -249,8 +238,8 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
 
     let rc = RealKernel.app_import(
         &mut manifest,
-        image_base,
-        image_frames_cap,
+        image.as_mut_ptr() as u64,
+        APP_IMAGE_MAX as u32,
         extent_base,
         extent_bytes_cap,
         APP_EXTENT_INDEX,
@@ -260,8 +249,8 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
         Err(e) => {
             // The kernel already logged the named AB_REFUSE_* code; give the
             // frames back so a refused import holds nothing (E4's rule). The
-            // caps go first: they must not outlive the frames they name.
-            unwind(image_base, image_cap, heap_base, extent_base, extent_cap, false);
+            // cap goes first: it must not outlive the frames it names.
+            unwind(extent_base, extent_cap, false);
             log_fmt(format_args!("[APP] import refused: kernel code {}\n", e));
             return Err(e);
         }
@@ -275,8 +264,8 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
     // untouched by it.
     match RealKernel.app_import(
         &mut manifest,
-        image_base,
-        image_frames_cap,
+        image.as_mut_ptr() as u64,
+        APP_IMAGE_MAX as u32,
         extent_base,
         (APP_EXTENT_BYTES / 2) as u32,
         APP_EXTENT_INDEX,
@@ -302,7 +291,7 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
                 extent_len, APP_EXTENT_INDEX, extent_base
             )),
             Err(e) => {
-                unwind(image_base, image_cap, heap_base, extent_base, extent_cap, true);
+                unwind(extent_base, extent_cap, true);
                 log_fmt(format_args!(
                     "[APP] import refused: extent write-through failed (code {})\n", e
                 ));
@@ -311,79 +300,74 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
         }
     }
 
-    // Re-key the placement facts: the budget cap's base is the heap we own,
-    // and the footer carries the image region we own. Everything the bundle's
-    // digest covers stays as it was (kernel/app_bundle.h, §4).
-    let patched = match repack(&manifest[..manifest_len as usize], heap_base, image_base, image_len) {
-        Ok(b) => b,
-        Err(e) => {
-            unwind(image_base, image_cap, heap_base, extent_base, extent_cap, extent_len != 0);
-            log_fmt(format_args!("[APP] import refused: manifest not usable ({})\n", e));
-            return Err(e);
-        }
+    // The bundle's own name travels to the sidecar so the child's registry
+    // name is the bundle's, not one this module invented.
+    let app_name = match parse_manifest(&manifest[..manifest_len as usize]) {
+        Ok(m) => match m.name {
+            Some(n) if !n.is_empty() => n,
+            _ => "",
+        },
+        Err(_) => "",
     };
-    log_fmt(format_args!(
-        "[APP] manifest patched: image=0x{:x} ({} B) heap=0x{:x} ({} B) blob={} B\n",
-        image_base, image_len, heap_base, APP_HEAP_BYTES, patched.len()
-    ));
-
-    match RealKernel.create_sidecar_in(&patched, 0) {
-        Ok((r, w)) => {
-            log_fmt(format_args!("[APP] launched: CHAN_R={} CHAN_W={}\n", r, w));
-            Ok((r, w))
-        }
-        Err(e) => {
-            unwind(image_base, image_cap, heap_base, extent_base, extent_cap, extent_len != 0);
-            log_fmt(format_args!("[APP] create_sidecar_in failed: {}\n", e));
-            Err(e)
-        }
-    }
-}
-
-/// Patch the bundle's packed manifest: budget base, image address, CRC.
-/// Returns the blob ready for `create_sidecar`.
-fn repack(
-    manifest: &[u8],
-    heap_base: u64,
-    image_base: u64,
-    image_len: u32,
-) -> Result<alloc::vec::Vec<u8>, i32> {
-    let m = parse_manifest(manifest).map_err(|_| ERR_NOMEM)?;
-
-    // The image the bundle signed must be the image the kernel staged: a
-    // disagreement is a refusal, never a create from bytes nobody verified.
-    match m.image.as_ref() {
-        Some(img) if img.size == image_len => {}
-        _ => return Err(ERR_NOMEM),
-    }
-
-    let mut caps = m.caps;
-    let mut budget_seen = false;
-    for slot in caps.iter_mut() {
-        if let Some(c) = slot {
-            if c.name == "budget" {
-                *slot = Some(ManifestCap {
-                    name: c.name,
-                    rights: c.rights,
-                    kind: CapKind::Mem {
-                        base: heap_base,
-                        size: APP_HEAP_BYTES,
-                    },
-                });
-                budget_seen = true;
-            }
-        }
-    }
-    if !budget_seen {
+    if app_name.is_empty() {
+        unwind(extent_base, extent_cap, extent_len != 0);
+        log_fmt(format_args!("[APP] import refused: manifest names no app\n"));
         return Err(ERR_NOMEM);
     }
+    log_fmt(format_args!(
+        "[APP] manifest staged: image={} B name={} (the POSIX sidecar builds the Linux manifest)\n",
+        image_len, app_name
+    ));
 
-    let rekeyed = Manifest { caps, ..m };
-    let mut blob = build_manifest(&rekeyed);
-    blob.extend_from_slice(&image_base.to_le_bytes());
-    let total = blob.len() as u32;
-    blob[16..20].copy_from_slice(&total.to_le_bytes());
-    let crc = crc32(&blob[HEADER_LEN..]);
-    blob[20..24].copy_from_slice(&crc.to_le_bytes());
-    Ok(blob)
+    // The launch host: the environment's POSIX sidecar, whose `linux::service`
+    // is what answers a 328 child. A unified boot spawns none, and then the
+    // import is honest about having nowhere to run the app.
+    let posix = match posix {
+        Some(p) => p,
+        None => {
+            unwind(extent_base, extent_cap, extent_len != 0);
+            log_fmt(format_args!(
+                "[APP] launch refused: no POSIX sidecar in this boot\n"
+            ));
+            return Err(ERR_NOMEM);
+        }
+    };
+
+    let mut name = [0u8; NAME_MAX];
+    let nlen = app_name.len().min(NAME_MAX);
+    name[..nlen].copy_from_slice(&app_name.as_bytes()[..nlen]);
+
+    let total = image_len as usize;
+    let mut off = 0usize;
+    let mut chunks = 0u32;
+    while off < total {
+        let n = core::cmp::min(CHUNK_BYTES, total - off);
+        let mut msg = alloc::vec![0u8; HEADER_BYTES + n];
+        msg[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        msg[4..8].copy_from_slice(&(total as u32).to_le_bytes());
+        msg[8..12].copy_from_slice(&(off as u32).to_le_bytes());
+        msg[12..16].copy_from_slice(&(nlen as u32).to_le_bytes());
+        msg[16..16 + nlen].copy_from_slice(&name[..nlen]);
+        msg[HEADER_BYTES..].copy_from_slice(&image[off..off + n]);
+        if let Err(e) = posix.request(MSG_APP_LAUNCH, &msg) {
+            unwind(extent_base, extent_cap, extent_len != 0);
+            log_fmt(format_args!("[APP] launch refused: send failed ({})\n", e));
+            return Err(ERR_NOMEM);
+        }
+        off += n;
+        chunks += 1;
+    }
+
+    log_fmt(format_args!(
+        "[APP] launch sent: {} chunk(s), {} bytes to the POSIX sidecar\n",
+        chunks, total
+    ));
+    Ok(image_len)
 }
+
+// The header length is part of the wire both ends share; a change here is a
+// change to user/sidecar/src/app_launch.rs, and the boot gate's line.
+const _: () = assert!(HEADER_BYTES == 40);
+const _: () = assert!(CHUNK_BYTES <= 4096);
+const _: () = assert!(HEADER_BYTES == 16 + NAME_MAX);
+const _: () = assert!(HEADER_LEN == 24);
