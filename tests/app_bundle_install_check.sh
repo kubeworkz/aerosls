@@ -73,6 +73,16 @@ else
     bad "B. the install steps are not in the promised order (admit=$admit slot=$slot extent=$attach rekey=$rekey name=$name store=$store)"
 fi
 
+# The store's existence must be asked BEFORE the attach: a release can only
+# give back an extent this call attached, never one the environment already
+# owned.
+exist=$(line_of "$SRC" "if (env_storage_extent_of(req->partition_id, req->index,")
+if [ -n "$exist" ] && [ -n "$attach" ] && [ "$exist" -lt "$attach" ]; then
+    ok "B. the store's existence is asked BEFORE the attach ($exist < $attach), so a rollback can only release an extent this call made"
+else
+    bad "B. the install attaches before asking whether the environment already owns a store — a rollback could release somebody's extent"
+fi
+
 store_line=$store
 slot_releases=$(grep -cF "env_payload_slot_release(slot);" "$SRC")
 extent_releases=$(grep -cF "env_storage_release(req->region_base);" "$SRC")

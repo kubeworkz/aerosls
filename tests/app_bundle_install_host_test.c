@@ -60,6 +60,7 @@ void kernel_serial_printf(const char* fmt, ...) {
 static int      g_attach_calls = 0;
 static int      g_release_calls = 0;
 static uint64_t g_attach_status = 0;          /* ENV_STORAGE_OK */
+static int      g_store_exists = 0;           /* the environment owns a store */
 static uint64_t g_extent_lba = 1114112ull;    /* a real slot-0 extent */
 static uint64_t g_extent_sectors = 2048ull;
 static uint32_t g_extent_bytes = 1048576u;
@@ -68,12 +69,16 @@ uint64_t env_storage_attach(uint32_t partition_id, uint32_t index,
                             uint64_t region_base, uint64_t region_bytes) {
     (void)partition_id; (void)index; (void)region_base; (void)region_bytes;
     g_attach_calls++;
+    if (g_attach_status == 0u) g_store_exists = 1;
     return g_attach_status;
 }
+/* env_storage.h: 0 when attached and durable, 1 when there is nothing to
+ * name — so "no store" and "a store" are told apart here, not assumed. */
 int env_storage_extent_of(uint32_t partition_id, uint32_t index,
                           uint64_t* out_lba, uint64_t* out_sectors,
                           uint32_t* out_bytes) {
     (void)partition_id; (void)index;
+    if (!g_store_exists) return 1;
     *out_lba = g_extent_lba;
     *out_sectors = g_extent_sectors;
     *out_bytes = g_extent_bytes;
@@ -82,6 +87,7 @@ int env_storage_extent_of(uint32_t partition_id, uint32_t index,
 uint64_t env_storage_release(uint64_t region_base) {
     (void)region_base;
     g_release_calls++;
+    g_store_exists = 0;
     return 0u;
 }
 
@@ -144,6 +150,7 @@ static void reset_world(void) {
     env_payload_slots_reset();
     g_attach_calls = g_release_calls = 0;
     g_attach_status = 0;
+    g_store_exists = 0;
     g_used_n = 0;
     g_dirty_mask = 0; g_mark_calls = 0;
 }
@@ -259,6 +266,20 @@ int main(int argc, char** argv) {
     CHECK(rc == AB_INSTALL_EXTENT && app_bundle_install_refusal().a == 1u &&
           env_ckpt_count_live() == 0 && !env_payload_slot_claimed(0),
           "a quota refusal is AB_INSTALL_EXTENT, and the slot it had claimed is given back");
+
+    /* ── 4b. A store the environment already owns survives ──────────────── */
+    reset_world();
+    g_store_exists = 1;                     /* it already has data in it */
+    req = request();
+    memset(&got, 0, sizeof got);
+    rc = app_bundle_install(&req, &got);
+    CHECK(rc == AB_INSTALL_EXTENT && app_bundle_install_refusal().b == 2u &&
+          app_bundle_install_refusal().a == g_extent_bytes,
+          "an environment that ALREADY owns a store is refused AB_INSTALL_EXTENT (b=2) before any attach, naming the extent it has");
+    CHECK(g_attach_calls == 0 && g_release_calls == 0 && g_store_exists == 1,
+          "the pre-existing store survives the refusal: it was never re-attached and never released");
+    CHECK(env_ckpt_count_live() == 0 && !env_payload_slot_claimed(0),
+          "and the pre-existing store's refusal still gives the payload slot back");
 
     reset_world();
     /* Fill the record table, so the store's own refusal can be seen. */

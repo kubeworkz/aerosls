@@ -33,6 +33,15 @@
  * reverse order, and still stores nothing. A refusal is a NAMED code; the
  * gate asserts the name, not a printout.
  *
+ * ─── Why the extent claim asks first ──────────────────────────────────────
+ * Releasing is only safe for an extent this call attached. If the environment
+ * already owns a store (a re-import, or an environment that attached at its
+ * create), env_storage_attach() would succeed over it and a later rollback
+ * would release somebody's data. So the store's existence is asked BEFORE the
+ * attach: an environment that already has one is refused (AB_INSTALL_EXTENT,
+ * b=2) and nothing is touched. A pre-existing store therefore survives every
+ * refused install, which is its own clause.
+ *
  * ─── What this step does NOT do ───────────────────────────────────────────
  * It writes no payload blob and no payload directory entry: the app's bytes
  * are A3's capture, and the slot is held for them. It does not create the
@@ -87,7 +96,10 @@ struct AppBundleInstallResult {
 #define AB_INSTALL_RECORD  3u   /* a=0 bad length, 1 validator code in b */
 #define AB_INSTALL_SLOT    4u   /* a=used count, b=ENV_PAYLOAD_MAX      */
 #define AB_INSTALL_EXTENT  5u   /* a=ENV_STORAGE_* status, b=0 attach,
-                                 * b=1 the extent could not be named   */
+                                 * b=1 the extent could not be named,
+                                 * b=2 the environment ALREADY owns a
+                                 * store — refused before the attach, so
+                                 * no rollback can release it       */
 #define AB_INSTALL_STORE   6u   /* a=env_ckpt_record's ENV_CKPT_REFUSE_* */
 
 /* AB_INSTALL_OK, or a code above. `out` may be NULL. On any refusal nothing

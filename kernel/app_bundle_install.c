@@ -94,6 +94,24 @@ uint32_t app_bundle_install(const struct AppBundleInstallRequest* req,
     for (uint32_t i = 0; i < ENV_CKPT_MAX_CHANS; i++) fresh.chans[i] = req->chans[i];
 
     if (req->region_base != 0ull || req->region_bytes != 0ull) {
+        /* A store this environment ALREADY owns is not this import's to take.
+         * env_storage_attach() would re-attach over it, and the rollback below
+         * would then hand back an extent the environment has data in — the
+         * release cannot tell "an extent this call made" from "an extent that
+         * was already there". So the existence is asked FIRST, before the
+         * attach and before any release can be reached. */
+        uint64_t had_lba = 0ull, had_sectors = 0ull;
+        uint32_t had_bytes = 0u;
+        if (env_storage_extent_of(req->partition_id, req->index,
+                                  &had_lba, &had_sectors, &had_bytes) == 0) {
+            env_payload_slot_release(slot);
+            kernel_serial_printf(
+                "[BUNDLE] install refused: AB_INSTALL_EXTENT (partition=%u index=%u already owns an extent of %u bytes; this import will not take it)\n",
+                (unsigned)req->partition_id, (unsigned)req->index,
+                (unsigned)had_bytes);
+            return ai_refuse(AB_INSTALL_EXTENT, had_bytes, 2u);
+        }
+
         uint64_t st = env_storage_attach(req->partition_id, req->index,
                                          req->region_base, req->region_bytes);
         if (st != ENV_STORAGE_OK) {

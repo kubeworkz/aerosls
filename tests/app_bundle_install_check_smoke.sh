@@ -108,6 +108,32 @@ sed -i 's#^    keyed.record.index        = req->index;#    keyed.record.index   
 tooth "the install stops naming the created environment" \
       "keyed by the environment the CALLER created"
 
+# ── 5. The store's existence is no longer asked first ────────────────────
+# With the check gone the attach runs over a store the environment already
+# owns, and the point of the tooth is that the install can no longer tell.
+copy_tree
+python3 - "$W/t/kernel/app_bundle_install.c" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+old = r'''        uint64_t had_lba = 0ull, had_sectors = 0ull;
+        uint32_t had_bytes = 0u;
+        if (env_storage_extent_of(req->partition_id, req->index,
+                                  &had_lba, &had_sectors, &had_bytes) == 0) {
+            env_payload_slot_release(slot);
+            kernel_serial_printf(
+                "[BUNDLE] install refused: AB_INSTALL_EXTENT (partition=%u index=%u already owns an extent of %u bytes; this import will not take it)\n",
+                (unsigned)req->partition_id, (unsigned)req->index,
+                (unsigned)had_bytes);
+            return ai_refuse(AB_INSTALL_EXTENT, had_bytes, 2u);
+        }
+'''
+assert old in text, "the store-existence check was not found"
+open(path, "w").write(text.replace(old, "", 1))
+PY
+tooth "the install stops asking whether the environment already owns a store" \
+      "the pre-existing store survives"
+
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: A2's import path has a tooth that does not bite"
     exit 1
