@@ -31,15 +31,28 @@
 #      344 bytes past the cap's end. Both destinations are covered, so the
 #      refusal is the range check alone. The real import must still
 #      succeed — D and E prove that.
+#   I. A1c: the bundle carries the app's FILES as its extent (4096 bytes).
+#      The host tool reads it as part of the cold bundle, and the boot shows
+#      the kernel staging it (staged ... extent=4096).
+#   J. A1c: the store is ATTACHED on import and the staged extent is written
+#      through it. The boot shows `[ENV-STORAGE] attach partition=0 index=7
+#      ... bytes=1048576` for init's storage region — durable=1 when the NVMe
+#      queue is up, and the documented RAM-backed line when it is not, because
+#      init imports before the queue exists — then `[APP] extent written
+#      through: 4096 bytes @lba 0`. Durability on the device is NOT claimed
+#      here; tests/env_storage_host_test.c owns that half.
 #
 # ─── What it does NOT prove (stated here so no one reads more into a pass) ──
-# The bad-digest refusal and the declared-buffer-too-small refusal are NOT
-# exercised here: they need a bundle or a request the guest does not have, and
-# this gate boots the ISO as it ships. tests/app_import_kernel_check.sh covers
-# them on the host against the real verb and reader — a name byte flipped
-# (AB_REFUSE_DIGEST), a declared buffer one byte short (AB_REFUSE_ARGS) — plus
-# more cap shapes than the boot asks for, and checks that none of them copies a
-# byte. H here proves the over-quota range refusal on a real boot.
+# The bad-digest refusal, the declared-buffer-too-small refusal and the
+# OVER-QUOTA STORE refusal are NOT exercised here: they need a bundle, a
+# request or a partition state the guest does not have, and this gate boots the
+# ISO as it ships. tests/app_import_kernel_check.sh covers them on the host
+# against the real verb, reader and store — a name byte flipped
+# (AB_REFUSE_DIGEST), a declared buffer one byte short (AB_REFUSE_ARGS), an
+# extent region that is not a whole page (AB_REFUSE_ARGS) and a store whose
+# occupancy no longer fits its quota (AB_REFUSE_QUOTA, entry kept) — and checks
+# that none of them copies a byte. H here proves the over-quota range refusal
+# on a real boot.
 #
 # The markers are matched with `grep -a` on the serial log. The serial wire is
 # not byte-faithful under load (see tests/phase5_boot_markers.py), so a marker
@@ -100,6 +113,10 @@ case "$read_out" in
     *"cold      manifest 236 bytes, image 856 bytes"*) ;;
     *) fail "A/cold: the fixture is not the expected cold split: $read_out" ;;
 esac
+case "$read_out" in
+    *"extent    4096 bytes"*) ;;
+    *) fail "A/extent: the fixture carries no 4096-byte extent: $read_out" ;;
+esac
 host_digest="$(python3 "$TOOL" read --digest-only "$BUNDLE" 2>&1)" \
     || fail "A/digest: the tool could not digest the fixture: $host_digest"
 grep -a -q 'boot/app.bundle' sidecars.cpio \
@@ -146,8 +163,8 @@ staged="$(grep -a -o '\[BUNDLE\] staged name=hello v=0.1 digest=[0-9a-f]*' "$LOG
 kernel_digest="${staged##*digest=}"
 [ "$kernel_digest" = "$host_digest" ] \
     || fail "C/digest: kernel staged ${kernel_digest:0:16}…, the host tool says ${host_digest:0:16}…"
-grep -a -q '\[BUNDLE\] staged .* manifest=236 image=856' "$LOG" \
-    || { show_tail; fail "C/split: the staged split is not manifest=236 image=856"; }
+grep -a -q '\[BUNDLE\] staged .* manifest=236 image=856 extent=4096' "$LOG" \
+    || { show_tail; fail "C/split: the staged split is not manifest=236 image=856 extent=4096"; }
 
 # D. init re-keyed the placement and created the sidecar.
 grep -a -q '\[APP\] manifest patched: image=0x[0-9a-f]* (856 B) heap=0x[0-9a-f]* (65536 B)' "$LOG" \
@@ -184,6 +201,14 @@ n="$(grep -a -c "\[BUNDLE\] import refused: AB_REFUSE_CAP (image dst $overq_dst 
 [ "$n" = "1" ] \
     || { show_tail; fail "H/cap: expected exactly 1 AB_REFUSE_CAP refusal for the over-quota dst $overq_dst, saw $n"; }
 
+# I/J. A1c: the store is attached on import and the extent is written through.
+#      The attach is durable=1 only when the NVMe queue is up; init imports
+#      before it exists, so the RAM-backed line is the documented shape here.
+grep -a -q '\[ENV-STORAGE\] attach partition=0 index=7 base=[0-9]* bytes=1048576 .*durable=' "$LOG" \
+    || { show_tail; fail "I/attach: the import did not attach init's store (partition 0 index 7, 1 MiB)"; }
+grep -a -q '\[APP\] extent written through: 4096 bytes @lba 0 (store index 7' "$LOG" \
+    || { show_tail; fail "J/persist: init did not write the staged extent through the store"; }
+
 # F. No OTHER refusal anywhere.
 grep -a '\[BUNDLE\] import refused' "$LOG" \
     | grep -a -v 'AB_REFUSE_CAP (\(manifest\|image\) dst 0x1000' \
@@ -196,5 +221,7 @@ echo "D OK: init patched image/heap into the manifest and launched the sidecar"
 echo "E OK: the imported app ran — '[hello] starting' once, '[hello] done'"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
+echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"
+echo "J OK: the staged extent (4096 B) was written through the attached store"
 echo "F OK: no other import refusal"
-echo "app_bundle_import_check: OK (bound, verified, staged, re-keyed, launched, app ran)"
+echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, re-keyed, launched, app ran)"

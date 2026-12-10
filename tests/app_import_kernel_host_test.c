@@ -1,27 +1,29 @@
 /*
- * app_import_kernel_host_test.c — the runner for the A1b import verb's HOST
- * gate (tests/app_import_kernel_check.sh).
+ * app_import_kernel_host_test.c — the runner for the A1b/A1c import verb's
+ * HOST gate (tests/app_import_kernel_check.sh).
  *
  * ─── Why a host gate, when the boot gate already runs the verb ────────────
  * tests/app_bundle_import_check.sh boots the ISO as it ships, so it can only
  * exercise the refusals init happens to ask for: an uncovered address. The
- * other two refusals need bytes or placements the boot does not have:
+ * other refusals need bytes or placements the boot does not have:
  *
  *   * a BAD DIGEST needs a bundle that fails verification, and the initrd
  *     carries one bundle that must keep working;
- *   * an OVER-QUOTA destination needs a destination that starts inside a MEM
- *     cap and ends past it — init's real destinations are sized to fit, and
- *     a probe like that on a live boot would be a second door to nothing.
+ *   * an OVER-QUOTA DESTINATION needs a destination that starts inside a MEM
+ *     cap and ends past it — init's real destinations are sized to fit;
+ *   * an OVER-QUOTA STORE needs a partition whose storage quota is already
+ *     met by what the store holds — a state two boots create, not one.
  *
- * Both are decisions about bytes and ranges, so they are tested here: the
- * runner is linked against the REAL kernel/app_import.c and kernel/app_bundle.c
- * (nothing is reimplemented), and only the kernel services the verb touches
- * are stubbed — the serial writer, the caller's identity, the cap table and
- * the newc lookup. The cap table is DATA the test installs, so every case
- * below is a placement the test chose and a decision the verb made.
+ * All three are decisions about bytes, ranges and accounting, so they are
+ * tested here: the runner is linked against the REAL kernel/app_import.c,
+ * kernel/app_bundle.c, kernel/env_storage.c and kernel/storage_quota.c
+ * (nothing is reimplemented), and only the kernel services those files touch
+ * are stubbed — the serial writer, the caller's identity, the cap table, the
+ * newc lookup, the partition table and the NVMe device (a RAM disk behind the
+ * real entry points, the same stub tests/env_storage_host_test.c uses).
  *
  * ─── Cases, and what each one pins ────────────────────────────────────────
- *   covered        both parts copied, reply = (manifest_len << 32) | image_len
+ *   covered        all three parts copied, store attached, reply = lengths
  *   bad-digest     a name byte flipped (inside the identity digest) ->
  *                  AB_REFUSE_DIGEST, and NOTHING copied (canaries intact)
  *   quota-capacity the caller's declared buffer is 1 byte short ->
@@ -33,12 +35,21 @@
  *                  must not cover (the same rule cap_map_page uses)
  *   wrap-len       a 4096-page view stores LEN = 0; it must still cover
  *   no-write       a MEM cap without CAP_PERM_W must not cover
+ *   extent-cap     the extent region is not a whole page, or too small ->
+ *                  AB_REFUSE_ARGS
+ *   extent-view-end the extent destination runs past its cap -> AB_REFUSE_CAP
+ *   quota-store    a store whose persisted occupancy no longer fits the
+ *                  partition's quota refuses with AB_REFUSE_QUOTA BEFORE a
+ *                  byte is copied, and the entry keeps its identity and its
+ *                  charged pages
  *
  * Usage: app_import_kernel_host_test <bundle>
  *   Prints one line per case:
  *     CASE <label> rc=<n> name=<AB_...> dest=<untouched|changed> log=<none|refused|staged>
- *     REPLY <label> manifest=<n> image=<n>          (accepts only)
+ *     REPLY <label> manifest=<n> image=<n> extent=<n>   (accepts only)
  *     KLOG <label> <the refusal line the verb logged>
+ *     FIXTURE manifest=<n> image=<n> extent=<n>
+ *     STORE <label> charged=<n> base=<kept|lost>
  * Exit: 0 when the runner completed, 1 when it could not run a case,
  *       2 for an unusable invocation or a bundle the reader refuses.
  */
@@ -46,10 +57,14 @@
 #include "app_bundle.h"
 #include "boot_image.h"
 #include "cap.h"
+#include "env_storage.h"
 #include "kernel_io.h"
+#include "partition.h"
 #include "process.h"
+#include "storage_quota.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,8 +72,12 @@
 #define CALLER_PID      100u
 #define IMAGE_PAGES     64u
 #define MANIFEST_PAGES  1u
+#define EXTENT_PAGES    ENV_STORAGE_PAGES          /* 256 = one 1 MiB extent */
 #define IMAGE_BYTES     (IMAGE_PAGES * 4096u)
 #define MANIFEST_BYTES  4096u
+#define EXTENT_BYTES    (EXTENT_PAGES * 4096u)
+#define STORE_PARTITION PARTITION_SYSTEM
+#define STORE_INDEX     7u                          /* init's app store index */
 #define CANARY          0xA5u
 
 /* The destinations the test offers the verb. Page-aligned like the real ones;
@@ -66,6 +85,7 @@
  * numbers and never dereferences a cap's view itself. */
 static uint8_t g_manifest_dst[MANIFEST_BYTES] __attribute__((aligned(4096)));
 static uint8_t g_image_dst[IMAGE_BYTES] __attribute__((aligned(4096)));
+static uint8_t g_extent_dst[EXTENT_BYTES] __attribute__((aligned(4096)));
 
 /* The bundle bytes the verb re-reads (g_archive points at them). */
 static uint8_t* g_archive;
@@ -93,6 +113,9 @@ void kernel_serial_printf(const char* fmt, ...) {
     }
 }
 
+/* storage_quota.c's listing helper prints a bare string; quiet here. */
+void kernel_serial_print(const char* s) { (void)s; }
+
 void cap_lock(struct CapSpinlock* l) { (void)l; }     /* one thread here */
 void cap_unlock(struct CapSpinlock* l) { (void)l; }
 
@@ -106,6 +129,7 @@ static struct ProcessDescriptor g_caller;
 
 struct ProcessDescriptor* process_find_current(void) {
     g_caller.sidecar_authority = 1;   /* the E2 gate the verb checks first */
+    g_caller.partition_id = PARTITION_SYSTEM;
     return &g_caller;
 }
 
@@ -123,6 +147,73 @@ int boot_newc_find(const uint8_t* archive, uint32_t len, const char* name,
 struct CapTable  cap_tables[CAP_TABLE_MAX];
 struct CapObject cap_objects[CAP_OBJECT_MAX];
 
+/* ─── The partition table the store's gates consult ──────────────────────── */
+static uint32_t g_paused_partition = 0xFFFFFFFFu;
+
+int partition_exists(uint32_t partition_id) {
+    return partition_id == PARTITION_SYSTEM;
+}
+int partition_is_paused(uint32_t partition_id) {
+    return partition_id == g_paused_partition;
+}
+
+/* ─── The NVMe layer: a RAM disk behind the real entry points ───────────── */
+#define STUB_EXTENT_BAND_BYTES (ENV_STORAGE_MAX * ENV_STORAGE_EXTENT_BYTES)
+static uint8_t es_disk[STUB_EXTENT_BAND_BYTES];
+void* io_sq = (void*)1;   /* non-NULL: "the I/O queue exists" */
+void* io_cq = (void*)1;
+
+static int es_disk_ptr(uint64_t slba, uint8_t** out, uint64_t bytes) {
+    uint64_t off = slba * 512ull;
+    uint64_t base = ENV_STORAGE_DATA_LBA_BASE * 512ull;
+    if (off < base) return 0;
+    off -= base;
+    if (off + bytes > (uint64_t)STUB_EXTENT_BAND_BYTES) return 0;
+    *out = es_disk + off;
+    return 1;
+}
+
+static int es_buf_aligned(const void* buf) {
+    return ((uintptr_t)(const uint8_t*)buf & 4095u) == 0;
+}
+
+int nvme_read_sync(uint64_t slba, void* buf) {
+    uint8_t* p;
+    if (!es_buf_aligned(buf)) return 0xFC;
+    if (!es_disk_ptr(slba, &p, 4096)) return 1;
+    memcpy(buf, p, 4096);
+    return 0;
+}
+int nvme_write_sync(uint64_t slba, const void* buf) {
+    uint8_t* p;
+    if (!es_buf_aligned(buf)) return 0xFC;
+    if (!es_disk_ptr(slba, &p, 4096)) return 1;
+    memcpy(p, buf, 4096);
+    return 0;
+}
+int nvme_read_pages_sync(uint64_t slba, void* buf, uint32_t page_count) {
+    uint8_t* p;
+    if (page_count == 0) return 0;
+    if (page_count > 32) return 1;          /* NVME_MAX_PAGES_PER_XFER */
+    if (!es_buf_aligned(buf)) return 0xFC;
+    if (!es_disk_ptr(slba, &p, (uint64_t)page_count * 4096ull)) return 1;
+    memcpy(buf, p, (size_t)page_count * 4096u);
+    return 0;
+}
+int nvme_write_pages_sync(uint64_t slba, const void* buf, uint32_t page_count) {
+    uint8_t* p;
+    if (page_count == 0) return 0;
+    if (page_count > 32) return 1;
+    if (!es_buf_aligned(buf)) return 0xFC;
+    if (!es_disk_ptr(slba, &p, (uint64_t)page_count * 4096ull)) return 1;
+    memcpy(p, buf, (size_t)page_count * 4096u);
+    return 0;
+}
+int nvme_flush_sync(void) { return 0; }
+
+/* The directory's writer: not this test's subject. */
+void persist_env_storage(void) {}
+
 /* ─── The world each case runs in ───────────────────────────────────────── */
 
 static uint64_t mem_word(uint32_t obj, uint32_t off_pages, uint32_t len_pages,
@@ -134,9 +225,10 @@ static uint64_t mem_word(uint32_t obj, uint32_t off_pages, uint32_t len_pages,
            ((uint64_t)(len_pages & CAP_LEN_MASK) << CAP_LEN_SHIFT);
 }
 
-/* Object 0 is the image region, object 1 the manifest buffer. `image_cap_pages`
- * is what the caller's cap WORD says; `image_npages` is what the object really
- * is — the two differ in the cases that test a stale or wrapped view. */
+/* Object 0 is the image region, object 1 the manifest buffer, object 2 the
+ * storage region. `image_cap_pages` is what the caller's cap WORD says;
+ * `image_npages` is what the object really is — the two differ in the cases
+ * that test a stale or wrapped view. */
 static void world(uint32_t image_npages, uint32_t image_cap_pages,
                   uint32_t image_perms) {
     memset(cap_tables, 0, sizeof cap_tables);
@@ -154,9 +246,16 @@ static void world(uint32_t image_npages, uint32_t image_cap_pages,
     cap_objects[1].phys_base = (uint64_t)(uintptr_t)g_manifest_dst;
     cap_objects[1].npages = MANIFEST_PAGES;
 
+    cap_objects[2].active = 1;
+    cap_objects[2].kind = CAP_OBJ_KIND_MEM;
+    cap_objects[2].phys_base = (uint64_t)(uintptr_t)g_extent_dst;
+    cap_objects[2].npages = EXTENT_PAGES;
+
     cap_tables[1].slots[0].word =
         mem_word(1, 0, MANIFEST_PAGES, CAP_PERM_R | CAP_PERM_W);
     cap_tables[1].slots[1].word = mem_word(0, 0, image_cap_pages, image_perms);
+    cap_tables[1].slots[2].word =
+        mem_word(2, 0, EXTENT_PAGES, CAP_PERM_R | CAP_PERM_W);
 }
 
 /* ─── One case ──────────────────────────────────────────────────────────── */
@@ -167,9 +266,16 @@ static int dirty(const uint8_t* p, size_t n) {
     return 0;
 }
 
-static void run_case(const char* label, uint64_t manifest_dst,
-                     uint32_t manifest_cap, uint64_t image_dst,
-                     uint32_t image_cap) {
+struct Dest {
+    uint64_t manifest_dst;
+    uint32_t manifest_cap;
+    uint64_t image_dst;
+    uint32_t image_cap;
+    uint64_t extent_dst;
+    uint32_t extent_cap;
+};
+
+static void run_case(const char* label, const struct Dest* d) {
     struct SLSAppImportRequest req;
     const char* logged = "none";
     const char* name;
@@ -178,13 +284,18 @@ static void run_case(const char* label, uint64_t manifest_dst,
 
     memset(g_manifest_dst, CANARY, sizeof g_manifest_dst);
     memset(g_image_dst, CANARY, sizeof g_image_dst);
+    memset(g_extent_dst, CANARY, sizeof g_extent_dst);
     g_log_cursor = g_log_len;
 
     memset(&req, 0, sizeof req);
-    req.manifest_dst = manifest_dst;
-    req.manifest_cap = manifest_cap;
-    req.image_dst = image_dst;
-    req.image_cap = image_cap;
+    req.manifest_dst = d->manifest_dst;
+    req.manifest_cap = d->manifest_cap;
+    req.image_dst = d->image_dst;
+    req.image_cap = d->image_cap;
+    req.extent_dst = d->extent_dst;
+    req.extent_cap = d->extent_cap;
+    req.extent_index = STORE_INDEX;
+    req.extent_partition = 0;   /* the caller's own */
 
     ret = sys_sls_app_import(&req);
     v = (int64_t)ret;
@@ -201,13 +312,15 @@ static void run_case(const char* label, uint64_t manifest_dst,
         printf("CASE %s rc=ok name=%s", label, name);
     printf(" dest=%s log=%s\n",
            (dirty(g_manifest_dst, sizeof g_manifest_dst) ||
-            dirty(g_image_dst, sizeof g_image_dst)) ? "changed" : "untouched",
+            dirty(g_image_dst, sizeof g_image_dst) ||
+            dirty(g_extent_dst, sizeof g_extent_dst)) ? "changed" : "untouched",
            logged);
 
     if (v >= 0) {
-        printf("REPLY %s manifest=%llu image=%llu\n", label,
+        printf("REPLY %s manifest=%llu image=%llu extent=%u\n", label,
                (unsigned long long)(ret >> 32),
-               (unsigned long long)(uint32_t)ret);
+               (unsigned long long)(uint32_t)ret,
+               (unsigned)req.out_extent_len);
     } else {
         char* line = g_log + g_log_cursor;
         char* hit = strstr(line, "import refused");
@@ -243,8 +356,9 @@ static int read_file(const char* path) {
 int main(int argc, char** argv) {
     struct AppBundleView view;
     uint8_t* bad;
-    uint64_t m_dst, i_dst;
-    uint32_t m_cap, i_cap;
+    struct Dest d;
+    uint64_t store_base;
+    uint32_t charged;
     int rc;
 
     if (argc != 2) {
@@ -264,27 +378,32 @@ int main(int argc, char** argv) {
                 app_bundle_refusal_name(rc));
         return 2;
     }
-    if (view.manifest_len == 0 || view.image_len == 0 ||
-        view.manifest_len > MANIFEST_BYTES || view.image_len > IMAGE_BYTES) {
-        fprintf(stderr, "fixture: split %u+%u does not fit this test\n",
-                view.manifest_len, view.image_len);
+    if (view.manifest_len == 0 || view.image_len == 0 || view.extent_len == 0 ||
+        view.manifest_len > MANIFEST_BYTES || view.image_len > IMAGE_BYTES ||
+        view.extent_len > EXTENT_BYTES) {
+        fprintf(stderr, "fixture: split %u+%u+%u does not fit this test\n",
+                view.manifest_len, view.image_len, view.extent_len);
         return 2;
     }
-    printf("FIXTURE manifest=%u image=%u\n", view.manifest_len, view.image_len);
+    printf("FIXTURE manifest=%u image=%u extent=%u\n",
+           view.manifest_len, view.image_len, view.extent_len);
 
     if (!app_bundle_boot_capture(g_archive, g_archive_len)) {
         fprintf(stderr, "fixture: the capture did not bind %s\n", AB_APP_ENTRY);
         return 2;
     }
 
-    m_dst = (uint64_t)(uintptr_t)g_manifest_dst;
-    i_dst = (uint64_t)(uintptr_t)g_image_dst;
-    m_cap = MANIFEST_BYTES;
-    i_cap = IMAGE_BYTES;
+    d.manifest_dst = (uint64_t)(uintptr_t)g_manifest_dst;
+    d.manifest_cap = MANIFEST_BYTES;
+    d.image_dst = (uint64_t)(uintptr_t)g_image_dst;
+    d.image_cap = IMAGE_BYTES;
+    d.extent_dst = (uint64_t)(uintptr_t)g_extent_dst;
+    d.extent_cap = EXTENT_BYTES;
 
-    /* The accepting shape: both destinations inside a W cap. */
+    /* The accepting shape: all three destinations inside a W cap, and a store
+     * the partition can pay for. */
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
-    run_case("covered", m_dst, m_cap, i_dst, i_cap);
+    run_case("covered", &d);
 
     /* A bad digest: flip the first byte of the name, which the identity
      * digest covers. The parts are intact, so only the digest can refuse. */
@@ -294,38 +413,95 @@ int main(int argc, char** argv) {
     bad[AB_OFF_NAME] ^= 0xFF;
     if (!app_bundle_boot_capture(bad, g_archive_len)) return 1;
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
-    run_case("bad-digest", m_dst, m_cap, i_dst, i_cap);
+    run_case("bad-digest", &d);
     if (!app_bundle_boot_capture(g_archive, g_archive_len)) return 1;
     free(bad);
 
     /* Over quota, first way: the caller says the buffer is a byte too small.
      * Refused before any cap is consulted. */
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
-    run_case("quota-capacity", m_dst, view.manifest_len - 1, i_dst, i_cap);
+    d.manifest_cap = view.manifest_len - 1;
+    run_case("quota-capacity", &d);
+    d.manifest_cap = MANIFEST_BYTES;
 
     /* Over quota, second way: the destination starts inside its MEM cap and
      * ends past the cap's view. This is the case the cap gate exists for —
      * the range is only partly the caller's. */
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
-    run_case("quota-view-end", m_dst + MANIFEST_BYTES - 128, m_cap, i_dst, i_cap);
+    d.manifest_dst += MANIFEST_BYTES - 128;
+    run_case("quota-view-end", &d);
+    d.manifest_dst = (uint64_t)(uintptr_t)g_manifest_dst;
 
     /* Below the view: inside no cap, though the range is short. */
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
-    run_case("below-view", m_dst - 128, m_cap, i_dst, i_cap);
+    d.manifest_dst -= 128;
+    run_case("below-view", &d);
+    d.manifest_dst = (uint64_t)(uintptr_t)g_manifest_dst;
 
     /* A cap whose view runs past its object is stale: skipped, like
      * cap_map_page skips it, so it cannot cover anything. */
     world(IMAGE_PAGES, IMAGE_PAGES * 2, CAP_PERM_R | CAP_PERM_W);
-    run_case("view-overrun", m_dst, m_cap, i_dst, i_cap);
+    run_case("view-overrun", &d);
 
     /* 4096 pages store as LEN = 0 (the field is 12 bits). That must read as
      * the whole view, or init's own 16 MiB budget cap would cover nothing. */
     world(4096, 0, CAP_PERM_R | CAP_PERM_W);
-    run_case("wrap-len", m_dst, m_cap, i_dst, i_cap);
+    run_case("wrap-len", &d);
 
     /* Write right is required: a read-only MEM cap covers no destination. */
     world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R);
-    run_case("no-write", m_dst, m_cap, i_dst, i_cap);
+    run_case("no-write", &d);
 
+    /* The extent region is not a whole number of pages: a request that cannot
+     * describe a store is a bad argument, refused before any attach. */
+    world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
+    d.extent_cap = EXTENT_BYTES - 1;
+    run_case("extent-cap", &d);
+
+    /* The extent destination starts inside its cap and ends past it. */
+    d.extent_cap = EXTENT_BYTES;
+    d.extent_dst = (uint64_t)(uintptr_t)g_extent_dst + EXTENT_BYTES - 128;
+    run_case("extent-view-end", &d);
+    d.extent_dst = (uint64_t)(uintptr_t)g_extent_dst;
+
+    /* Over quota, the store's way. The `covered` case attached a store and
+     * copied the extent; persist those bytes so the store holds 1 charged
+     * page. Then the partition's quota drops to 1 page and the boot boundary
+     * (env_storage_boot_reset) is crossed, as a reboot would: the next attach
+     * must RE-CHARGE the occupancy and find the quota already met.
+     *
+     * This is the tooth A1c exists for: the refusal comes from the attach,
+     * which runs before the first copy, so all three destinations still hold
+     * the canary and the store keeps its identity and charged pages. */
+    if (env_storage_write((uint64_t)(uintptr_t)g_extent_dst, 0,
+                          view.extent_len) != ENV_STORAGE_OK) {
+        fprintf(stderr, "store: the covered import left no store to charge\n");
+        return 1;
+    }
+    store_base = 0;
+    charged = 0;
+    for (uint32_t i = 0; i < ENV_STORAGE_MAX; i++) {
+        if ((env_storage_table[i].flags & ENV_STORAGE_F_VALID) &&
+            env_storage_table[i].partition_id == STORE_PARTITION &&
+            env_storage_table[i].index == STORE_INDEX) {
+            store_base = env_storage_table[i].region_base;
+            charged = env_storage_table[i].charged_pages;
+        }
+    }
+    if (store_base == 0) {
+        fprintf(stderr, "store: the covered import did not attach a store\n");
+        return 1;
+    }
+    storage_set_page_quota(STORE_PARTITION, charged);   /* met by occupancy */
+    env_storage_boot_reset();                           /* cross a reboot    */
+
+    world(IMAGE_PAGES, IMAGE_PAGES, CAP_PERM_R | CAP_PERM_W);
+    run_case("quota-store", &d);
+
+    printf("STORE quota-store charged=%u base=%s\n",
+           charged,
+           store_base == env_storage_table[0].region_base ? "kept" : "lost");
+
+    storage_set_page_quota(STORE_PARTITION, 0);          /* unlimited again   */
     return 0;
 }

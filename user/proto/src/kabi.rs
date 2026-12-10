@@ -239,17 +239,24 @@ pub trait Kernel {
         Err(ERR_NOTFOUND)
     }
 
-    /// Verify the initrd's cold app bundle and stage its two parts
-    /// (`SYS_SLS_APP_IMPORT`, 330 — App-Bundles A1b). The packed 310 manifest
-    /// is copied into `manifest`; the app image into the caller-allocated
-    /// region at `image_dst`. Returns `(manifest_len, image_len)`, or the
-    /// named AB_REFUSE_* code (positive, as everywhere in this ABI) — the
-    /// kernel logs the name. Gated to the sidecar creator tree.
+    /// Verify the initrd's cold app bundle, stage its three parts and attach
+    /// the store (`SYS_SLS_APP_IMPORT`, 330 — App-Bundles A1b/A1c). The packed
+    /// 310 manifest is copied into `manifest`; the app image into the region
+    /// at `image_dst`; the app's files (the bundle's extent) into the head of
+    /// the storage region at `extent_dst`, which is attached under
+    /// (`extent_partition`, `extent_index`) BEFORE the first copy — so a store
+    /// the partition cannot pay for refuses the import with AB_REFUSE_QUOTA
+    /// and no buffer is touched. Returns `(manifest_len, image_len,
+    /// extent_len)`, or the named AB_REFUSE_* code (positive, as everywhere in
+    /// this ABI) — the kernel logs the name. Gated to the sidecar creator
+    /// tree.
     /// Default: unsupported (`ERR_NOTFOUND`), for fakes with no initrd.
-    fn app_import(&self, manifest: &mut [u8], image_dst: u64, image_cap: u32)
-        -> Result<(u32, u32), i32> {
+    fn app_import(&self, manifest: &mut [u8], image_dst: u64, image_cap: u32,
+                  extent_dst: u64, extent_cap: u32, extent_index: u32)
+        -> Result<(u32, u32, u32), i32> {
         self.app_import_at(manifest.as_mut_ptr() as u64, manifest.len() as u32,
-                           image_dst, image_cap)
+                           image_dst, image_cap, extent_dst, extent_cap,
+                           extent_index)
     }
 
     /// The same import asked by ADDRESS, for a caller that wants a destination
@@ -259,8 +266,11 @@ pub trait Kernel {
     /// buffer and a region its own MEM caps cover.
     /// Default: unsupported (`ERR_NOTFOUND`).
     fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
-                     image_dst: u64, image_cap: u32) -> Result<(u32, u32), i32> {
-        let _ = (manifest_dst, manifest_cap, image_dst, image_cap);
+                     image_dst: u64, image_cap: u32, extent_dst: u64,
+                     extent_cap: u32, extent_index: u32)
+        -> Result<(u32, u32, u32), i32> {
+        let _ = (manifest_dst, manifest_cap, image_dst, image_cap,
+                 extent_dst, extent_cap, extent_index);
         Err(ERR_NOTFOUND)
     }
 
@@ -1230,20 +1240,43 @@ mod abi {
         image_dst: u64,
         image_cap: u32,
         _pad1: u32,
+        extent_dst: u64,
+        extent_cap: u32,
+        extent_index: u32,
+        extent_partition: u32,
+        out_extent_len: u32,
+        _pad2: u32,
+        _pad3: u32,
     }
 
     #[no_mangle]
     pub extern "C" fn k_app_import(manifest_dst: *mut u8, manifest_cap: u32,
-                                   image_dst: u64, image_cap: u32) -> u64 {
-        let req = AppImportReq {
+                                   image_dst: u64, image_cap: u32,
+                                   extent_dst: u64, extent_cap: u32,
+                                   extent_index: u32,
+                                   out_extent_len: *mut u32) -> u64 {
+        let mut req = AppImportReq {
             manifest_dst: manifest_dst as u64,
             manifest_cap,
             _pad0: 0,
             image_dst,
             image_cap,
             _pad1: 0,
+            extent_dst,
+            extent_cap,
+            extent_index,
+            extent_partition: 0,   /* the caller's own partition */
+            out_extent_len: 0,
+            _pad2: 0,
+            _pad3: 0,
         };
-        unsafe { sls_syscall(SYS_APP_IMPORT, &req as *const AppImportReq as u64) }
+        let ret = unsafe {
+            sls_syscall(SYS_APP_IMPORT, &mut req as *mut AppImportReq as u64)
+        };
+        if (ret as i64) >= 0 && !out_extent_len.is_null() {
+            unsafe { *out_extent_len = req.out_extent_len };
+        }
+        ret
     }
 
     #[no_mangle]
@@ -1596,14 +1629,18 @@ mod abi {
         /// complement of a named AB_REFUSE_* code. Splitting it here keeps
         /// the sign test in one place instead of at every caller.
         fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
-                         image_dst: u64, image_cap: u32) -> Result<(u32, u32), i32> {
+                         image_dst: u64, image_cap: u32, extent_dst: u64,
+                         extent_cap: u32, extent_index: u32)
+            -> Result<(u32, u32, u32), i32> {
+            let mut extent_len: u32 = 0;
             let rc = k_app_import(manifest_dst as *mut u8, manifest_cap,
-                                  image_dst, image_cap);
+                                  image_dst, image_cap, extent_dst, extent_cap,
+                                  extent_index, &mut extent_len);
             let signed = rc as i64;
             if signed < 0 {
                 return Err((-signed) as i32);
             }
-            Ok(((rc >> 32) as u32, (rc & 0xFFFF_FFFF) as u32))
+            Ok(((rc >> 32) as u32, (rc & 0xFFFF_FFFF) as u32, extent_len))
         }
 
         fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)

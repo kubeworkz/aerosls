@@ -117,6 +117,8 @@ struct AppBundleRun { uint32_t off; uint32_t len; };
 #define AB_REFUSE_FLAGS          15   /* a flags bit this format does not define */
 #define AB_REFUSE_MANIFEST       16   /* the cold split does not add up */
 #define AB_REFUSE_CAP            17   /* import destination not in a caller MEM cap */
+#define AB_REFUSE_QUOTA          18   /* the store's extent cannot be charged */
+#define AB_REFUSE_STORE          19   /* no store: bad partition, slot or identity */
 
 /* A verified bundle, split into its parts. The pointers address the caller's
  * buffer; nothing is copied except the fixed-size text fields. */

@@ -1202,6 +1202,7 @@ SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
 # writes it, the kernel reads it.
 APP_IMAGE_BIN ?= user/examples/hello.bin
 APP_MANIFEST  ?= build/app.manifest
+APP_EXTENT    ?= build/app.extent
 APP_BUNDLE    ?= build/app.bundle
 
 $(APP_MANIFEST): $(APP_IMAGE_BIN)
@@ -1209,10 +1210,18 @@ $(APP_MANIFEST): $(APP_IMAGE_BIN)
 	$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
 		app-manifest --image "$(APP_IMAGE_BIN)" --out "$@"
 
-$(APP_BUNDLE): $(APP_MANIFEST) $(APP_IMAGE_BIN)
+# A1c: the app's files, as one page. Deterministic (byte i = (i*29 + 17) & 0xFF)
+# so the boot gate can require the bytes that come back off the device, and
+# small enough that the fixture stays a fixture.
+$(APP_EXTENT):
+	@mkdir -p $(dir $@)
+	python3 -c 'import sys; sys.stdout.buffer.write(bytes(((i * 29 + 17) & 0xFF) for i in range(4096)))' > $@
+
+$(APP_BUNDLE): $(APP_MANIFEST) $(APP_IMAGE_BIN) $(APP_EXTENT)
 	@mkdir -p $(dir $@)
 	python3 tools/app_bundle.py write --record-fixture \
-		--payload "$(APP_IMAGE_BIN)" --manifest "$(APP_MANIFEST)" --out "$@" \
+		--payload "$(APP_IMAGE_BIN)" --manifest "$(APP_MANIFEST)" \
+		--extent "$(APP_EXTENT)" --out "$@" \
 		--name hello --app-version 0.1 --arch x86_64
 	@echo "[SELFHOST] cold app bundle: $@ ($$(wc -c < $@) bytes)"
 

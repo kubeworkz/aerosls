@@ -12,12 +12,16 @@
 #   * AN OVER-QUOTA DESTINATION needs a destination that starts inside a MEM
 #     cap and ends past it. init's destinations are sized to fit, and a live
 #     probe for it would exist only for the test.
+#   * AN OVER-QUOTA STORE needs a partition whose quota is already met by what
+#     the store holds — a state two boots create, not one.
 #
-# Both are decisions about bytes and ranges, so this gate builds the verb
-# (kernel/app_import.c) and the reader (kernel/app_bundle.c) on the HOST with
-# the kernel services they call stubbed: the serial writer, the caller's
-# identity, the cap table and the newc lookup. The verb and the reader are the
-# real files — nothing here reimplements them.
+# They are decisions about bytes, ranges and accounting, so this gate builds
+# the verb (kernel/app_import.c), the reader (kernel/app_bundle.c) and the
+# store (kernel/env_storage.c, kernel/storage_quota.c) on the HOST with the
+# kernel services they call stubbed: the serial writer, the caller's identity,
+# the cap table, the newc lookup, the partition table and the NVMe device (a
+# RAM disk). The kernel files are the real ones — nothing here reimplements
+# them.
 #
 # ─── The invariants ────────────────────────────────────────────────────────
 #   A. Preconditions: gcc and python3 run here and the A0 tool writes the
@@ -35,8 +39,14 @@
 #      passes its object, and a cap without CAP_PERM_W are refused; a
 #      4096-page view (LEN stored as 0) still covers, so init's own 16 MiB
 #      budget cap cannot regress to covering nothing.
-#   F. The accepting shape still copies both parts and replies with
-#      (manifest_len << 32) | image_len.
+#   F. The accepting shape still copies all three parts and replies with
+#      (manifest_len << 32) | image_len, plus the extent length.
+#   G. A bad extent request is refused before any attach: a region that is not
+#      a whole page (AB_REFUSE_ARGS) and a range past its cap (AB_REFUSE_CAP).
+#   H. AN OVER-QUOTA ATTACH refuses before a byte is copied: the store's
+#      persisted occupancy no longer fits the partition's quota, so the verb
+#      returns AB_REFUSE_QUOTA, all three destinations still hold the canary,
+#      and the store keeps its identity and its charged pages.
 #
 # ─── Where this runs ───────────────────────────────────────────────────────
 # Host gate: needs gcc and python3, not QEMU. On this Windows host gcc lives in
@@ -59,7 +69,8 @@ RUNNER="tests/app_import_kernel_host_test.c"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # ─── A. Preconditions ──────────────────────────────────────────────────────
-for f in "$TOOL" "$VERB" "$READER" "$RUNNER" kernel/sha256.c; do
+for f in "$TOOL" "$VERB" "$READER" "$RUNNER" kernel/sha256.c \
+         kernel/env_storage.c kernel/storage_quota.c; do
     [ -f "$f" ] || { echo "ABORT: $f not found in $ROOT" >&2; exit 2; }
 done
 command -v gcc >/dev/null 2>&1 || {
@@ -104,7 +115,7 @@ struct.pack_into("<I", rec, 88, 1048576)
 open(tmp + "/record.bin", "wb").write(bytes(rec))
 open(tmp + "/manifest.bin", "wb").write(bytes((i * 5 + 1) & 0xFF for i in range(236)))
 open(tmp + "/image.bin", "wb").write(bytes((i * 13 + 3) & 0xFF for i in range(856)))
-open(tmp + "/extent.bin", "wb").write(bytes((i * 29 + 17) & 0xFF for i in range(512)))
+open(tmp + "/extent.bin", "wb").write(bytes((i * 29 + 17) & 0xFF for i in range(4096)))
 PY
 
 python3 "$TOOL" write --record "$TMP/record.bin" --payload "$TMP/image.bin" \
@@ -116,8 +127,9 @@ python3 "$TOOL" write --record "$TMP/record.bin" --payload "$TMP/image.bin" \
 # ─── B. Build the verb + reader, and accept the fixture ──────────────────
 EXE="$TMP/app_import_kernel_host_test"
 gcc -no-pie -Wall -Wextra -Werror -std=c11 -I . -I kernel \
-    -o "$EXE" "$RUNNER" "$VERB" "$READER" kernel/sha256.c 2>"$TMP/build.err" \
-    || { echo "FAIL: B/build: $RUNNER + $VERB do not compile:" >&2;
+    -o "$EXE" "$RUNNER" "$VERB" "$READER" kernel/sha256.c \
+    kernel/env_storage.c kernel/storage_quota.c 2>"$TMP/build.err" \
+    || { echo "FAIL: B/build: $RUNNER + $VERB + env_storage do not compile:" >&2;
          cat "$TMP/build.err" >&2; exit 1; }
 
 OUT="$TMP/run.out"
@@ -136,8 +148,8 @@ want_prefix() {   # want_prefix <start of line> <why>  (lines that carry an addr
         fail "$2"; }
 }
 
-want "FIXTURE manifest=236 image=856" \
-     "B/fixture: the runner did not read the expected 236 + 856 split"
+want "FIXTURE manifest=236 image=856 extent=4096" \
+     "B/fixture: the runner did not read the expected 236 + 856 + 4096 split"
 
 # ─── C. Bad digest: refused by name, nothing copied ──────────────────────
 want "CASE bad-digest rc=-13 name=AB_REFUSE_DIGEST dest=untouched log=refused" \
@@ -165,16 +177,36 @@ want "CASE wrap-len rc=ok name=AB_OK dest=changed log=staged" \
 want "CASE no-write rc=-17 name=AB_REFUSE_CAP dest=untouched log=refused" \
      "E/write: a MEM cap without CAP_PERM_W covered a destination"
 
+# ─── G. The extent's own request gates ──────────────────────────────────
+want "CASE extent-cap rc=-14 name=AB_REFUSE_ARGS dest=untouched log=refused" \
+     "G/extent-cap: a region that is not a whole page did not produce AB_REFUSE_ARGS"
+want_prefix "KLOG extent-cap import refused: AB_REFUSE_ARGS (extent region " \
+     "G/log: the verb did not log the extent region's size"
+want "CASE extent-view-end rc=-17 name=AB_REFUSE_CAP dest=untouched log=refused" \
+     "G/extent-view-end: an extent destination past its cap was not refused"
+want_prefix "KLOG extent-view-end import refused: AB_REFUSE_CAP (extent dst 0x" \
+     "G/log: the verb did not log AB_REFUSE_CAP for the extent"
+
 # ─── F. The accepting shape ──────────────────────────────────────────────
 want "CASE covered rc=ok name=AB_OK dest=changed log=staged" \
      "F/covered: a destination inside a W cap was not imported"
-want "REPLY covered manifest=236 image=856" \
-     "F/reply: the reply is not (manifest_len << 32) | image_len"
+want "REPLY covered manifest=236 image=856 extent=4096" \
+     "F/reply: the reply is not (manifest_len << 32) | image_len + extent"
+
+# ─── H. The over-quota attach: refused before a byte is copied ──────────
+want "CASE quota-store rc=-18 name=AB_REFUSE_QUOTA dest=untouched log=refused" \
+     "H/store: an attach the quota cannot cover was not refused AB_REFUSE_QUOTA with the destinations untouched"
+want_prefix "KLOG quota-store import refused: AB_REFUSE_QUOTA (extent attach " \
+     "H/log: the verb did not log the store's quota refusal"
+want "STORE quota-store charged=1 base=kept" \
+     "H/entry: the refused attach changed the store's charged pages or its base"
 
 echo "A OK: fixture written by A0 (manifest 236 + image 856)"
 echo "B OK: the verb and the reader build on the host and accept the fixture"
 echo "C OK: a bad digest refuses by name (AB_REFUSE_DIGEST) and copies nothing"
 echo "D OK: over quota refuses both ways — AB_REFUSE_ARGS and AB_REFUSE_CAP — and copies nothing"
 echo "E OK: below-view, stale view, wrapping view and read-only cap all decided right"
-echo "F OK: the covered import copies both parts and replies 236<<32 | 856"
-echo "app_import_kernel_check: OK (digest, capacity, view-end, view-start, stale view, wrap, rights, accept)"
+echo "G OK: a bad extent region is refused (ARGS) and a range past its cap too (CAP)"
+echo "F OK: the covered import copies all three parts and replies 236<<32 | 856 + 4096"
+echo "H OK: an over-quota attach refuses before a byte is copied, store entry kept"
+echo "app_import_kernel_check: OK (digest, capacity, view-end, view-start, stale view, wrap, rights, extent, store, accept)"

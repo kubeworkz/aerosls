@@ -1364,27 +1364,38 @@ struct SLSPlacementCanHoldRequest {
 };
 uint64_t sys_sls_placement_can_hold(struct SLSPlacementCanHoldRequest* req);
 
-/* ─── SYS_SLS_APP_IMPORT (330) — App-Bundles A1b ────────────────────────
- * "Verify the cold bundle in the initrd and stage its two parts where I can
- * read them." init cannot read the initrd (ring 3), so the kernel verifies
- * `boot/app.bundle` with the A1a reader and copies the packed 310 manifest
- * into `manifest_dst` and the app image into `image_dst`. Both addresses
- * are init's own: the manifest buffer is on init's stack, the image region
- * is one init allocated with SYS_SLS_ALLOC_REGION. Nothing is created and
- * nothing is patched here — init patches the manifest footer (image_kaddr)
- * and calls create_sidecar_in, because only init knows its region's base.
+/* ─── SYS_SLS_APP_IMPORT (330) — App-Bundles A1b/A1c ─────────────────────
+ * "Verify the cold bundle in the initrd, stage its three parts where I can
+ * read them, and attach the environment's durable store." init cannot read
+ * the initrd (ring 3), so the kernel verifies `boot/app.bundle` with the A1a
+ * reader and copies the packed 310 manifest into `manifest_dst`, the app
+ * image into `image_dst`, and the bundle's extent (the app's files) into
+ * `extent_dst`. All three addresses are init's own: the manifest buffer is
+ * on init's stack, the image and the extent regions are ones init allocated
+ * with SYS_SLS_ALLOC_REGION. Nothing is created and nothing is patched here
+ * — init patches the manifest footer (image_kaddr) and calls
+ * create_sidecar_in, because only init knows its region's base.
  *
- * Reply: on success `(manifest_len << 32) | image_len`; on refusal
- * `-(int64_t)AB_REFUSE_*` (kernel/app_bundle.h), the same named code the
- * kernel logs on the serial wire. A refusal copies nothing, so both buffers
- * are untouched. Gated to the sidecar creator tree (`sidecar_authority`),
- * like every other placement call.
+ * A1c adds the store. `extent_dst` is the head of a 1 MiB storage region
+ * (page aligned, exactly `extent_cap` bytes, at most one extent) and the
+ * verb ATTACHES it under (`extent_partition`, `extent_index`) before it
+ * copies a byte. The order is the point: an attach the partition cannot pay
+ * for (ENV_STORAGE_ERR_QUOTA) refuses the whole import with AB_REFUSE_QUOTA
+ * and leaves all three destinations untouched. A1c's gate proves exactly
+ * that, with canaries on the host.
  *
- * Both destinations must also be covered by one of the CALLER'S OWN MEM caps
- * (CAP_TYPE_MEM, CAP_PERM_W), because the verb writes to them. An address no
- * caller cap covers is refused AB_REFUSE_CAP by name — without this, a ring-3
- * caller could pass a kernel address and the manifest or image would be
- * copied into it. */
+ * Reply: on success `(manifest_len << 32) | image_len`, and the extent's
+ * length in `out_extent_len` (an OUT field: the kernel writes it); on
+ * refusal `-(int64_t)AB_REFUSE_*` (kernel/app_bundle.h), the same named code
+ * the kernel logs on the serial wire. A refusal copies nothing, so all three
+ * buffers are untouched. Gated to the sidecar creator tree
+ * (`sidecar_authority`), like every other placement call.
+ *
+ * All three destinations must also be covered by one of the CALLER'S OWN MEM
+ * caps (CAP_TYPE_MEM, CAP_PERM_W), because the verb writes to them. An
+ * address no caller cap covers is refused AB_REFUSE_CAP by name — without
+ * this, a ring-3 caller could pass a kernel address and the manifest, image
+ * or extent would be copied into it. */
 #define SYS_SLS_APP_IMPORT 330
 struct SLSAppImportRequest {
     uint64_t manifest_dst;    /* kaddr of the caller's manifest buffer */
@@ -1393,6 +1404,13 @@ struct SLSAppImportRequest {
     uint64_t image_dst;       /* kaddr of the caller's image region */
     uint32_t image_cap;       /* bytes available there */
     uint32_t _pad1;
+    uint64_t extent_dst;      /* kaddr of the caller's storage region */
+    uint32_t extent_cap;      /* region bytes: page-aligned, <= one extent */
+    uint32_t extent_index;    /* the environment's index in its partition */
+    uint32_t extent_partition;/* 0 = the caller's own partition */
+    uint32_t out_extent_len;  /* OUT: bytes of extent content staged */
+    uint32_t _pad2;
+    uint32_t _pad3;
 };
 uint64_t sys_sls_app_import(struct SLSAppImportRequest* req);
 

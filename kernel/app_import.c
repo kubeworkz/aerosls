@@ -1,14 +1,16 @@
 /*
- * app_import.c — the A1b import verb (SYS_SLS_APP_IMPORT, 330).
+ * app_import.c — the A1b/A1c import verb (SYS_SLS_APP_IMPORT, 330).
  *
  * The verify is kernel/app_bundle.c's (A1a), unchanged: this file adds no
  * second parser, so a bundle that the host gate accepts cannot be refused
- * here over the same bytes. What it adds is the two copies and the gate.
+ * here over the same bytes. What it adds is the three copies, the store, and
+ * the gates.
  *
  * The order matters. Verify FIRST, then check the caller's capacities, then
- * copy. A refused import therefore touches neither destination buffer: the
- * host gate for a bad digest (tests/app_import_kernel_check.sh) leaves a
- * canary in the image region and sees it still there.
+ * attach the store, then copy. A refused import therefore touches none of the
+ * destination buffers: the host gate for a bad digest and for an over-quota
+ * attach (tests/app_import_kernel_check.sh) leaves a canary in all three
+ * regions and sees it still there.
  *
  * ─── Why a MEM cap covers each destination ────────────────────────────────
  * init runs in ring 3, so an address in its request is just a number: the
@@ -21,6 +23,22 @@
  * user/init/src/app_import.rs ask for exactly that (a manifest buffer at
  * 0x1000, which no cap covers; then a range that starts inside the image cap
  * and ends past it) so the refusal is seen on a real boot.
+ *
+ * ─── Why A1c attaches the store HERE ──────────────────────────────────────
+ * The plan's install order is: check the placement gate, allocate the
+ * regions, allocate a fresh extent, verify the digest, re-key. The extent is
+ * the one step that can be refused for a REASON OUTSIDE the bundle — the
+ * partition's storage quota — and that refusal must cost nothing. If init
+ * copied the extent's bytes first and called env_storage_attach afterwards, a
+ * quota refusal would leave the app's files in a region with no store. So the
+ * attach runs before the first copy: the store exists only if the partition
+ * can pay for it, and a refusal is AB_REFUSE_QUOTA with all three
+ * destinations still holding the caller's bytes.
+ *
+ * The store's bytes reach the medium one step later, in init: after this verb
+ * returns, init calls env_storage_write() over the staged extent (first-touch
+ * charging), then reads it back with env_storage_restore() to prove the bytes
+ * are on the device. THIS file does not write the medium; it only attaches.
  */
 
 #include "app_import.h"
@@ -28,7 +46,9 @@
 #include "app_bundle.h"
 #include "boot_image.h"
 #include "cap.h"
+#include "env_storage.h"
 #include "kernel_io.h"
+#include "partition.h"
 #include "process.h"
 
 #include <stddef.h>
@@ -117,6 +137,13 @@ static void log_digest(const uint8_t* d) {
         kernel_serial_printf("%02x", d[i]);
 }
 
+/* The store's refusal, as a named import refusal. QUOTA keeps its own code so
+ * a boot or a host case can require "the partition could not pay" rather than
+ * "something said no". */
+static int store_refusal(uint64_t st) {
+    return st == ENV_STORAGE_ERR_QUOTA ? AB_REFUSE_QUOTA : AB_REFUSE_STORE;
+}
+
 uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
     struct ProcessDescriptor* caller = process_find_current();
     if (!caller || !caller->sidecar_authority) {
@@ -162,8 +189,24 @@ uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
             req->image_cap, v.image_len);
         return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_ARGS);
     }
-    /* Both ranges must live in a MEM cap the CALLER holds, or ring 3 could
-     * name any kernel address and the two copies below would write there. */
+    /* The extent lands in the head of the storage region, so the region must
+     * be a whole number of pages and no bigger than one extent: attach()
+     * decides that too, but a request that cannot describe a store is a bad
+     * ARGUMENT, not a refused store. */
+    if (v.extent_len != 0) {
+        if (!req->extent_dst || req->extent_cap < v.extent_len ||
+            (req->extent_cap % ENV_STORAGE_PAGE_BYTES) != 0 ||
+            req->extent_cap > ENV_STORAGE_EXTENT_BYTES) {
+            kernel_serial_printf(
+                "[BUNDLE] import refused: AB_REFUSE_ARGS (extent region %u for %u B "
+                "is not 1..%u bytes in whole pages)\n",
+                req->extent_cap, v.extent_len,
+                (unsigned)ENV_STORAGE_EXTENT_BYTES);
+            return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_ARGS);
+        }
+    }
+    /* Every range must live in a MEM cap the CALLER holds, or ring 3 could
+     * name any kernel address and the copies below would write there. */
     if (!caller_mem_covers(cap_current_pid(), req->manifest_dst, v.manifest_len)) {
         kernel_serial_printf(
             "[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x%llx not in a caller MEM cap)\n",
@@ -176,12 +219,59 @@ uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
             (unsigned long long)req->image_dst);
         return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_CAP);
     }
+    if (v.extent_len != 0 &&
+        !caller_mem_covers(cap_current_pid(), req->extent_dst, req->extent_cap)) {
+        kernel_serial_printf(
+            "[BUNDLE] import refused: AB_REFUSE_CAP (extent dst 0x%llx not in a caller MEM cap)\n",
+            (unsigned long long)req->extent_dst);
+        return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_CAP);
+    }
 
-    /* Verified and it fits: copy both parts, manifest first. */
+    /* The store, before the first copy: the only step here that another
+     * partition's accounting can refuse. Mirrors sys_sls_env_storage_attach
+     * (kernel/cap.c): only the system partition creates environments, the
+     * target must exist and must not be paused. */
+    uint32_t part = req->extent_partition ? req->extent_partition
+                                          : caller->partition_id;
+    if (v.extent_len != 0) {
+        if (caller->partition_id != PARTITION_SYSTEM) {
+            kernel_serial_printf(
+                "[BUNDLE] import refused: AB_REFUSE_STORE (pid=%u in partition %u "
+                "may not create stores)\n",
+                (unsigned)cap_current_pid(), (unsigned)caller->partition_id);
+            return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_STORE);
+        }
+        if (part >= PARTITION_MAX || !partition_exists(part) ||
+            partition_is_paused(part)) {
+            kernel_serial_printf(
+                "[BUNDLE] import refused: AB_REFUSE_STORE (partition %u is not an "
+                "active, unpaused partition)\n", (unsigned)part);
+            return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_STORE);
+        }
+        uint64_t st = env_storage_attach(part, req->extent_index,
+                                         req->extent_dst, req->extent_cap);
+        if (st != ENV_STORAGE_OK) {
+            int code = store_refusal(st);
+            kernel_serial_printf(
+                "[BUNDLE] import refused: %s (extent attach partition=%u index=%u "
+                "bytes=%u returned ENV_STORAGE_%s)\n",
+                app_bundle_refusal_name(code), (unsigned)part,
+                (unsigned)req->extent_index, req->extent_cap,
+                st == ENV_STORAGE_ERR_QUOTA ? "ERR_QUOTA" : "ERR");
+            return (uint64_t)(int64_t)(-(int64_t)code);
+        }
+    }
+
+    /* Verified, it fits and the store exists: copy all three parts. */
     uint8_t* mdst = (uint8_t*)(uintptr_t)req->manifest_dst;
     uint8_t* idst = (uint8_t*)(uintptr_t)req->image_dst;
     for (uint32_t i = 0; i < v.manifest_len; i++) mdst[i] = v.manifest[i];
     for (uint32_t i = 0; i < v.image_len; i++) idst[i] = v.image[i];
+    if (v.extent_len != 0) {
+        uint8_t* edst = (uint8_t*)(uintptr_t)req->extent_dst;
+        for (uint32_t i = 0; i < v.extent_len; i++) edst[i] = v.extent[i];
+    }
+    req->out_extent_len = v.extent_len;
 
     kernel_serial_printf("[BUNDLE] staged name=");
     for (int i = 0; v.name[i] && i < AB_NAME_MAX; i++)
@@ -191,10 +281,14 @@ uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
         kernel_serial_printf("%c", v.app_version[i]);
     kernel_serial_printf(" digest=");
     log_digest(v.digest);
-    kernel_serial_printf(" manifest=%u image=%u manifest_dst=0x%llx image_dst=0x%llx\n",
-                         v.manifest_len, v.image_len,
-                         (unsigned long long)req->manifest_dst,
-                         (unsigned long long)req->image_dst);
+    kernel_serial_printf(
+        " manifest=%u image=%u extent=%u manifest_dst=0x%llx image_dst=0x%llx "
+        "extent_dst=0x%llx store=%u/%u\n",
+        v.manifest_len, v.image_len, v.extent_len,
+        (unsigned long long)req->manifest_dst,
+        (unsigned long long)req->image_dst,
+        (unsigned long long)req->extent_dst,
+        (unsigned)part, (unsigned)req->extent_index);
 
     return ((uint64_t)v.manifest_len << 32) | (uint64_t)v.image_len;
 }
