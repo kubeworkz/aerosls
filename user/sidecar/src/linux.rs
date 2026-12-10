@@ -1366,6 +1366,11 @@ struct FdSlot {
     /// the initial state and are never logged.
     sum: u32,
     sum_len: u64,
+    /// The store kind's read offset: the live region view is consumed like a
+    /// file (lseek moves this, read advances it), so a second read continues
+    /// where the first stopped while every byte still comes from the region
+    /// at read time.
+    off: u64,
 }
 
 const FD_KIND_CONSOLE: u8 = 0;
@@ -1373,7 +1378,35 @@ const FD_KIND_FILE: u8 = 1;
 const FD_KIND_EVENTFD: u8 = 2;
 const FD_KIND_EPOLL: u8 = 3;
 const FD_KIND_SOCKET: u8 = 4;
+/// App-Bundles A1: `/app.store`, the imported app's store, served from the
+/// READ-only MEM grant init sent. Not a VFS file: there is no inode and no
+/// copy, so a read sees the store as it is at that moment.
+const FD_KIND_STORE: u8 = 5;
 const LINUX_MAX_FDS: usize = 16;
+
+/// Serial log, as the rest of this sidecar writes it. The host build has no
+/// `entry` module (the real entry point is target-only), so the stub keeps
+/// this module part of the host-testable library.
+#[cfg(feature = "target")]
+use crate::entry::klog;
+#[cfg(not(feature = "target"))]
+fn klog(_tag: &[u8], _val: u32, _extra: &[u8]) {}
+
+/// The granted store region, installed by `app_launch::spawn` before the
+/// child is created. `(base, len)` are the grant's identity-mapped range; 0
+/// means no store was imported this boot and `/app.store` answers ENOSYS.
+static mut STORE_VIEW: (u64, u64) = (0, 0);
+
+/// Install the store view (see `STORE_VIEW`).
+pub fn set_store_view(base: u64, len: u64) {
+    // SAFETY: single-threaded sidecar; the writer runs before the spawn that
+    // can open the path.
+    unsafe { STORE_VIEW = (base, len) }
+}
+
+fn store_view() -> (u64, u64) {
+    unsafe { STORE_VIEW }
+}
 
 /// Linux's own open-flag numbers as x86-64 musl hands them (measured by
 /// the candidate's three opens under qemu-x86_64 -strace — the flag
@@ -1424,7 +1457,7 @@ fn alloc_fd(fds: &mut [FdSlot], kind: u8, vfs_fd: u32, flags: u32) -> Result<u64
     for (i, s) in fds.iter_mut().enumerate() {
         if !s.used {
             *s = FdSlot { used: true, kind, vfs_fd, flags, members: 0,
-                          sum: 0xFFFF_FFFF, sum_len: 0 };
+                          sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
             return Ok(i as u64);
         }
     }
@@ -1744,6 +1777,12 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
         LINUX_READ => match slot_of(fds, args[0]) {
             Ok(s) if s.kind == FD_KIND_CONSOLE =>
                 console_read_answer(console, args[2] as usize),
+            /* The store view: copied out of the granted region AT THIS
+             * MOMENT, so a write that landed after the import is visible and
+             * a read past the bundle's extent is not EOF — a one-time copy
+             * of the extent could do neither. */
+            Ok(s) if s.kind == FD_KIND_STORE =>
+                store_read_answer(fds, args[0] as usize, args[2] as usize),
             /* M1: read on a socket is recv; data crosses back as the
              * reply's payload, count-truth like the file arm. */
             Ok(s) if s.kind == FD_KIND_SOCKET => {
@@ -1831,6 +1870,24 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
              * 64-bit here, so the bit carries no information — musl
              * ORs it into every open, and refusing it would refuse the
              * candidate's first open by name. */
+            /* App-Bundles A1: the imported app's store. The path names the
+             * live store view, not a VFS file — no inode is created and no
+             * bytes are copied, so every later read sees the store as it is
+             * then. O_WRONLY/O_RDWR is EACCES: the grant init sent is
+             * READ-only, and this arm must not widen it. */
+            if !want_dir && path == crate::app_launch::EXTENT_PATH {
+                let (sbase, slen) = store_view();
+                if sbase == 0 || slen == 0 {
+                    return Answer::Reply(0, E_NOSYS);
+                }
+                if flags & 0x3 != 0 {
+                    return Answer::Reply(0, E_ACCES);
+                }
+                return match alloc_fd(fds, FD_KIND_STORE, 0, flags) {
+                    Ok(li) => Answer::Reply(li, STATUS_OK),
+                    Err(x) => Answer::Reply(0, x),
+                };
+            }
             let opened = if want_dir {
                 vfs.open_dir(vt, path)
             } else {
@@ -1927,6 +1984,26 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                 match vfs.lseek(vt, s.vfs_fd, args[1] as i64, args[2] as u32) {
                     Ok(off) => Answer::Reply(off, STATUS_OK),
                     Err(e) => Answer::Reply(0, cap_of(e)),
+                }
+            }
+            /* The store view's offset: SEEK_SET/CUR/END over the region's
+             * length, negative results EINVAL as Linux itself answers. */
+            Ok(s) if s.kind == FD_KIND_STORE => {
+                let (_, slen) = store_view();
+                let want = match args[2] {
+                    0 => args[1] as i64,
+                    1 => (s.off as i64).wrapping_add(args[1] as i64),
+                    2 => (slen as i64).wrapping_add(args[1] as i64),
+                    _ => return Answer::Reply(0, E_INVAL),
+                };
+                if want < 0 {
+                    Answer::Reply(0, E_INVAL)
+                } else {
+                    let i = args[0] as usize;
+                    if let Some(slot) = fds.get_mut(i) {
+                        slot.off = want as u64;
+                    }
+                    Answer::Reply(want as u64, STATUS_OK)
                 }
             }
             Ok(_) => Answer::Reply(0, E_SPIPE),
@@ -2323,6 +2400,35 @@ fn answer_net(
 /// when the buffer is empty; an empty buffer PARKS the request, and a closed console
 /// channel is EOF. The kernel's reply shape carries the count as both rax and
 /// payload length, so `n` is the whole truth here as well.
+/// The store view's read half: copy `want` bytes (clamped) out of the granted
+/// region AT THIS MOMENT. EOF is a zero-count success (POSIX), never EAGAIN:
+/// the region's length is fixed, so there is nothing to wait for.
+fn store_read_answer(fds: &mut [FdSlot], idx: usize, want: usize) -> Answer {
+    let want = want.min(FD_PAYLOAD_CAP);
+    let (base, len) = store_view();
+    let s = match fds.get_mut(idx) {
+        Some(s) if s.used && s.kind == FD_KIND_STORE => s,
+        _ => return Answer::Reply(0, E_BADF),
+    };
+    if want == 0 {
+        return Answer::ReplyBytes(0, 0, [0u8; FD_PAYLOAD_CAP]);
+    }
+    if base == 0 || s.off >= len {
+        return Answer::Reply(0, STATUS_OK);
+    }
+    let n = core::cmp::min(want as u64, len - s.off) as usize;
+    let mut buf = [0u8; FD_PAYLOAD_CAP];
+    // SAFETY: the kernel's grant hook identity-mapped `base..base+len` into
+    // this address space before the child was created; `n` stays inside it.
+    unsafe {
+        core::ptr::copy_nonoverlapping((base + s.off) as *const u8,
+                                       buf.as_mut_ptr(), n);
+    }
+    klog(b"[APP] store read off=", s.off as u32, b"");
+    s.off += n as u64;
+    Answer::ReplyBytes(n as u64, n, buf)
+}
+
 fn console_read_answer(console: &CharNode, want: usize) -> Answer {
     let want = want.min(FD_PAYLOAD_CAP);
     if want == 0 {
@@ -2688,7 +2794,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         partition: 0,
         vfs_task: 0,
         fds: [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
               LINUX_MAX_FDS],
         brk_base: 0,
         brk_limit: 0,
@@ -2765,8 +2871,8 @@ pub fn track(
          * accept writes (a tty is bidirectional; write(0) is not EBADF
          * on Linux), and the slots are what later increments grow by
          * open()'s hand. */
-        t.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                t.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
                   LINUX_MAX_FDS];
         for slot in t.fds.iter_mut().take(3) {
             slot.used = true;
@@ -3935,7 +4041,7 @@ mod tests {
 
     fn fds() -> [FdSlot; LINUX_MAX_FDS] {
                 [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0, members: 0,
-                  sum: 0xFFFF_FFFF, sum_len: 0 }; LINUX_MAX_FDS]
+                  sum: 0xFFFF_FFFF, sum_len: 0, off: 0 }; LINUX_MAX_FDS]
     }
 
     /* E7 increment 27 (P1-C): the park's wake. Six cases, one per branch of

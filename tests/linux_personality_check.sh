@@ -509,7 +509,7 @@ if grep -qF 'const E_BADF: i32 = -2;' "$LRS" && \
    grep -qF 'None => Answer::Reply(0, E_BADF),' "$LRS" && \
    grep -qF 'fds: [FdSlot; LINUX_MAX_FDS],' "$LRS" && \
    grep -qF 't.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,' "$LRS" && \
-   grep -qF 'members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };' "$LRS" && \
+   grep -qF 'members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };' "$LRS" && \
    grep -qF 't.fds.iter_mut().take(3)' "$LRS"; then
     ok "M5. the sidecar's fd table exists per task (console slots plus step 4's File kind carrying the VFS fd and flags), is born with console stdio (0/1/2), and an unknown descriptor is EBADF — CAP_EBADF pinned at -2 so §5.7 delivers 9"
 else

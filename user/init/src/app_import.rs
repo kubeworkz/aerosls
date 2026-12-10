@@ -344,9 +344,11 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     // region it holds either (a cap is not a mapping). The way the files
     // reach the app is therefore a GRANT: a READ-only view of the store
     // region crosses with the first launch message, the kernel maps it into
-    // the POSIX sidecar (its grant hook), and the sidecar publishes it as a
-    // file the app can open. The extent's length is the bundle's, not the
-    // region's — the rest of the store is untouched and unpublished.
+    // the POSIX sidecar (its grant hook), and the sidecar serves `/app.store`
+    // from that region at read time — no copy — so every read sees the store
+    // as it is then and the view's length is the region's, not the extent's.
+    // `extent_len` says what the import filled; the grant covers the region
+    // init itself made, so this hands the app no authority init did not hold.
     let extent_send = SendCap {
         slot: extent_cap as u32,
         offset: 0,
@@ -370,7 +372,7 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
         msg[HEADER_BYTES..].copy_from_slice(&image[off..off + n]);
         let sent = if off == 0 {
             // The first message carries the extent grant with it, so the
-            // sidecar has the bytes before it publishes the file.
+            // store view is installed before the child can open it.
             posix.send_with_cap(MSG_APP_LAUNCH, &msg, &extent_send)
         } else {
             posix.request(MSG_APP_LAUNCH, &msg)

@@ -25,10 +25,14 @@
 //! this sidecar a READ-only MEM cap over that region on the first launch
 //! message. The kernel identity-maps a granted MEM cap into the receiver
 //! (kernel/cap.c's grant hook), so the bytes are readable here at the cap's
-//! base. This module publishes them as `/tmp/app.extent` in the sidecar's
-//! VFS — the file the app opens. The child's fd class is this sidecar's VFS,
-//! so a file in it is reachable to the app with no extra authority: the child
-//! still holds zero caps.
+//! base.
+//!
+//! The app opens `/app.store`, and the fd class serves EVERY read from that
+//! region at the moment of the read — there is no inode, no copy and no
+//! cache. A write that lands in the store after the import is therefore
+//! visible, and a read past the bundle's extent is not EOF (the view is the
+//! whole store region, not the extent's length). The child still holds zero
+//! caps: it opens a path, and the authority to read the region stays here.
 //!
 //! ─── What the child gets ──────────────────────────────────────────────────
 //! A zero-capability manifest, like every E7 spawn: the child's table holds
@@ -47,7 +51,7 @@ use aerosls_proto::manifest::{
     ManifestCap, HEADER_LEN, MAX_MANIFEST_CAPS,
 };
 use aerosls_proto::kabi::Kernel;
-use aerosls_vfs::{BufferAlloc, Vfs, O_CREAT, O_RDWR, O_TRUNC};
+use aerosls_vfs::{BufferAlloc, Vfs};
 
 use crate::linux::LINUX_DEFAULT_ENV;
 
@@ -75,8 +79,12 @@ pub const MAX_EXTENT: usize = 1024 * 1024;
 /// The chunk a sender can put behind the header in one 4 KiB message.
 pub const CHUNK_BYTES: usize = 4096 - HEADER_BYTES;
 
-/// Where the app finds the files its bundle carried.
-pub const EXTENT_PATH: &str = "/tmp/app.extent";
+/// Where the app finds its store. The POSIX fd class resolves this path to the
+/// store view rather than to a VFS file: every read is served from the granted
+/// region at the moment of the read, so a later store write is visible and a
+/// read past the bundle's extent succeeds (a copy of the extent would end
+/// there).
+pub const EXTENT_PATH: &str = "/app.store";
 
 /// The child's layout, mirrored from the kernel's create-side arithmetic
 /// (kernel/cap.c steps 5-6) — the twin discipline of e7_candidate.rs.
@@ -215,47 +223,23 @@ impl Default for Assembler {
     }
 }
 
-/// Publish the imported extent at `EXTENT_PATH`, read through the READ-only
-/// MEM cap init granted. The cap is identity-mapped into this address space
-/// by the kernel's grant path (kernel/cap.c), so its base is readable here.
-fn publish_extent<K: Kernel, A: BufferAlloc>(
-    vfs: &mut Vfs<K, A>,
-    base: u64,
-    len: u32,
-    cap_len: u64,
-) -> Result<(), i32> {
-    if len == 0 {
+/// Install the store view the fd class serves (`FD_KIND_STORE`). The grant is
+/// READ-only and the kernel identity-mapped it into this address space
+/// (kernel/cap.c's grant hook), so `base..base+cap_len` is readable here — and
+/// read AT READ TIME, never copied: that is what keeps a later store write
+/// visible and a read past the extent answerable.
+fn publish_store(base: u64, extent_len: u32, cap_len: u64) -> Result<(), i32> {
+    if extent_len == 0 {
         return Ok(());
     }
-    if base == 0 || len as u64 > cap_len || len as usize > MAX_EXTENT {
-        log_tag(b"[APP] extent refused: cap too small", len);
+    if base == 0 || cap_len == 0 || extent_len as u64 > cap_len
+        || cap_len as usize > MAX_EXTENT
+    {
+        log_tag(b"[APP] store refused: cap too small", extent_len);
         return Err(-4);
     }
-    // The grant is a MEM cap the kernel mapped into this table; reading it is
-    // the whole point of the grant.
-    let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
-
-    let fd = match vfs.open(0, EXTENT_PATH, O_CREAT | O_RDWR | O_TRUNC, 0o644) {
-        Ok(fd) => fd,
-        Err(_) => {
-            log_tag(b"[APP] extent refused: no VFS file", 0);
-            return Err(-5);
-        }
-    };
-    let mut off = 0usize;
-    while off < bytes.len() {
-        match vfs.write(0, fd, &bytes[off..]) {
-            Ok(0) => break,
-            Ok(n) => off += n,
-            Err(_) => {
-                let _ = vfs.close(0, fd);
-                log_tag(b"[APP] extent refused: write failed", off as u32);
-                return Err(-6);
-            }
-        }
-    }
-    let _ = vfs.close(0, fd);
-    log_tag(b"[APP] extent published", len);
+    crate::linux::set_store_view(base, cap_len);
+    log_tag(b"[APP] store view bytes=", cap_len as u32);
     Ok(())
 }
 
@@ -273,10 +257,10 @@ pub fn spawn<K: Kernel, A: BufferAlloc>(
     }
     let name = core::str::from_utf8(&a.name[..a.name_len]).unwrap_or("app");
 
-    // The files first: a child that starts before its extent is published
+    // The store view first: a child that starts before its store is reachable
     // would see a missing file, and "it was there a moment later" is not a
     // claim this launch makes.
-    publish_extent(vfs, a.extent_base, a.extent_len, a.extent_cap_len)?;
+    publish_store(a.extent_base, a.extent_len, a.extent_cap_len)?;
 
     let image_kaddr = image.as_ptr() as u64;
 
