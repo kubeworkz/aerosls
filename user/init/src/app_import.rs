@@ -267,6 +267,30 @@ pub fn import_and_launch() -> Result<(u32, u32), i32> {
         }
     };
 
+    // Boot tooth: the store's key is now TAKEN, and the same key asked for
+    // with a different region size must be refused BY NAME, not quietly
+    // re-placed on this environment's frames. A second attach of (partition,
+    // index) with other bytes is ENV_STORAGE_ERR_ID, which the verb reports as
+    // AB_REFUSE_STORE before it copies a byte. Expected, and the real store is
+    // untouched by it.
+    match RealKernel.app_import(
+        &mut manifest,
+        image_base,
+        image_frames_cap,
+        extent_base,
+        (APP_EXTENT_BYTES / 2) as u32,
+        APP_EXTENT_INDEX,
+    ) {
+        Ok(_) => log_fmt(format_args!(
+            "[APP] store probe: WARNING — the verb re-placed the store at index {}\n",
+            APP_EXTENT_INDEX
+        )),
+        Err(_) => log_fmt(format_args!(
+            "[APP] store probe: taken index {} with other bytes refused, as expected\n",
+            APP_EXTENT_INDEX
+        )),
+    }
+
     // The store exists (the verb attached it before copying). Write the
     // staged bytes through: first-touch charging happens here, and a quota
     // refusal reverts the touched pages. The bytes move kernel-side; init

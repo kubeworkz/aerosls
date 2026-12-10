@@ -41,6 +41,13 @@
 #      init imports before the queue exists — then `[APP] extent written
 #      through: 4096 bytes @lba 0`. Durability on the device is NOT claimed
 #      here; tests/env_storage_host_test.c owns that half.
+#   K. A TAKEN STORE INDEX is refused by name, not failed on. After the real
+#      import, init asks the verb for the same (partition, index) with a
+#      different region size; the attach answers ENV_STORAGE_ERR_ID and the
+#      verb AB_REFUSE_STORE, before any byte is copied. Why index 7 is safe:
+#      it is the last of the eight stores, the boot's only store attach is
+#      init's own (I), and a collision would now NAME itself here rather than
+#      leave the app unlaunched with no reason.
 #
 # ─── What it does NOT prove (stated here so no one reads more into a pass) ──
 # The bad-digest refusal, the declared-buffer-too-small refusal and the
@@ -209,10 +216,18 @@ grep -a -q '\[ENV-STORAGE\] attach partition=0 index=7 base=[0-9]* bytes=1048576
 grep -a -q '\[APP\] extent written through: 4096 bytes @lba 0 (store index 7' "$LOG" \
     || { show_tail; fail "J/persist: init did not write the staged extent through the store"; }
 
+# K. A taken store index is a NAMED refusal on a real boot.
+grep -a -q '\[APP\] store probe: taken index 7 with other bytes refused, as expected' "$LOG" \
+    || { show_tail; fail "K/probe: init did not see the taken index refused (or the verb re-placed the live store)"; }
+store_refusals="$(grep -a -c '\[BUNDLE\] import refused: AB_REFUSE_STORE (extent attach partition=0 index=7' "$LOG")"
+[ "$store_refusals" = "1" ] \
+    || { show_tail; fail "K/refusal: expected exactly 1 AB_REFUSE_STORE for the taken index 7, saw $store_refusals"; }
+
 # F. No OTHER refusal anywhere.
 grep -a '\[BUNDLE\] import refused' "$LOG" \
     | grep -a -v 'AB_REFUSE_CAP (\(manifest\|image\) dst 0x1000' \
-    | grep -a -v "AB_REFUSE_CAP (image dst $overq_dst" >/dev/null \
+    | grep -a -v "AB_REFUSE_CAP (image dst $overq_dst" \
+    | grep -a -v 'AB_REFUSE_STORE (extent attach partition=0 index=7' >/dev/null \
     && { show_tail; fail "F/refused: the kernel refused an import this boot"; }
 
 echo "B OK: kernel bound boot/app.bundle ($bundle_bytes bytes) from the initrd"
@@ -223,5 +238,6 @@ echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"
 echo "J OK: the staged extent (4096 B) was written through the attached store"
+echo "K OK: a taken store index is refused by name (AB_REFUSE_STORE), and init's index 7 is the boot's only store"
 echo "F OK: no other import refusal"
 echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, re-keyed, launched, app ran)"
