@@ -334,12 +334,31 @@ elif [ "$((qu))" -eq 0 ] || [ "$((pp))" -eq 0 ] || [ "$((qu))" -eq "$((pp))" ]; 
     bad "P. the two flag bits must be non-zero and distinct (got $qu and $pp) — sharing a bit makes \"frozen for this capture\" indistinguishable from \"the operator paused it\""
 elif ! has kernel/env_ckpt.h "#define ENV_CKPT_REFUSE_BAD_FLAGS"; then
     bad "P. ENV_CKPT_REFUSE_BAD_FLAGS is not defined, so env_ckpt_valid()'s unknown-flag refusal has no code"
-elif ! has kernel/env_ckpt.c "rec->flags & ~(ENV_CKPT_FLAG_QUIESCED | ENV_CKPT_FLAG_PARTITION_PAUSED)"; then
-    bad "P. env_ckpt_valid() no longer refuses an unknown flag bit — a record whose meaning is partly unknown would be accepted"
-elif ! has kernel/env_ckpt.c "case ENV_CKPT_REFUSE_BAD_FLAGS:"; then
+else
+    # The mask must name EVERY flag the header defines. A new bit that the
+    # validator does not know would refuse every record carrying it (the A2
+    # bundle mark would have refused every imported record as foreign); a
+    # missing `& ~(` arm would accept a bit this build cannot interpret.
+    mask=$(awk '/rec->flags & ~\(/{grab=1} grab{print} grab&&/\)/{exit}' kernel/env_ckpt.c)
+    unknown=""
+    for fl in $(grep -oE '^#define ENV_CKPT_FLAG_[A-Z_]+' kernel/env_ckpt.h | awk '{print $2}'); do
+        case "$mask" in
+            *"$fl"*) ;;
+            *) unknown="$unknown $fl" ;;
+        esac
+    done
+    if [ -z "$mask" ]; then
+        bad "P. env_ckpt_valid() no longer refuses an unknown flag bit — a record whose meaning is partly unknown would be accepted"
+    elif [ -n "$unknown" ]; then
+        bad "P. these flag bits are defined but not in env_ckpt_valid()'s known-flags mask:$unknown — a record carrying one is refused as foreign, which is the opposite of what the bit is for"
+    else
+        ok "P. QUIESCED=$qu and PARTITION_PAUSED=$pp are distinct, an unknown flag bit is refused, and every defined flag bit is in the mask"
+    fi
+fi
+if ! has kernel/env_ckpt.c "case ENV_CKPT_REFUSE_BAD_FLAGS:"; then
     bad "P. the BAD_FLAGS refusal has no rendering — the serial transcript would say nothing about why the record was refused"
 else
-    ok "P. QUIESCED=$qu and PARTITION_PAUSED=$pp are distinct, and an unknown flag bit is refused with its own code and rendering"
+    ok "P. the BAD_FLAGS refusal has its own code and rendering"
 fi
 
 # ── Q. The restore re-applies the recorded pauses, after adopt() ───────────
