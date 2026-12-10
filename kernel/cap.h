@@ -1412,6 +1412,13 @@ struct SLSAppImportRequest {
     uint32_t _pad2;
     uint32_t _pad3;
 };
+/* The layout the Rust request is #[repr(C)] of. The kernel WRITES
+ * `out_extent_len` into the caller's struct, so a drift here does not fail a
+ * syscall — it writes a length over the caller's neighbouring field. Pinned
+ * on the C side here and across the two languages by
+ * tests/app_import_pin_check.sh (with teeth in its smoke). */
+_Static_assert(sizeof(struct SLSAppImportRequest) == 64,
+               "SLSAppImportRequest must stay 64 bytes (the Rust twin is its image)");
 uint64_t sys_sls_app_import(struct SLSAppImportRequest* req);
 
 /* ─── SYS_SLS_SIDECAR_PID (322) — POSIX-Environments E5 ──────────────────
