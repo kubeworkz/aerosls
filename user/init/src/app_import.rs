@@ -36,10 +36,13 @@
 //! The region is a cap init holds, not memory mapped into its page table, so
 //! the kernel stages and the verb copies through physical addresses: the
 //! bytes only ever move kernel-side until A1d. A1d's live-write tooth is the
-//! one deliberate exception — after the launch, init maps its OWN cap over
-//! the region (CAP_PERM_MAP) at `STORE_MAP_VA`, stores the 8-byte marker at
-//! offset 4096, and unmaps. That is a plain store by init, not a kernel copy,
-//! and it lands in the same frames the sidecar serves to the app.
+//! one deliberate exception, and it is a GATE PROFILE (`AB_STORE_PROOF=1`):
+//! after the launch, init maps its OWN cap over the region (CAP_PERM_MAP) at
+//! `STORE_MAP_VA`, waits for the sidecar's notice that the app read offset
+//! 4096, stores the 8-byte marker there, and unmaps. That is a plain store by
+//! init, not a kernel copy, and it lands in the same frames the sidecar serves
+//! to the app. An ordinary build maps nothing and writes nothing, so a real
+//! launch is never held and the app's store is left as the app leaves it.
 //! Durability itself is not claimed here: init runs before the NVMe queue is
 //! up, so this boot's store is RAM-backed by design (env_storage.h), and the
 //! serial line says so. tests/env_storage_host_test.c owns the device half.
@@ -102,9 +105,20 @@ const STORE_MAP_VA: u64 = 0x0000_5000_0000_0000;
 /// the launch channel's reverse end, and init writes the marker only after it
 /// — so the app's first read is zero BY CONSTRUCTION, not by a timer.
 const MSG_STORE_READ: u32 = 0x0008;
-/// The longest wait for that notice. A timeout still writes the marker (so the
-/// app can finish and exit) but says the order is unproven.
-const STORE_READ_WAIT_NS: u64 = 5_000_000_000;
+/// The live-write proof is a GATE PROFILE: only a build made with
+/// `AB_STORE_PROOF=1` maps the region, waits for the notice and writes the
+/// marker. An ordinary build does none of that, so a real app launch is never
+/// held and its store is left untouched. Rust records the value as a build
+/// input (`option_env!`), so switching it rebuilds this crate.
+const STORE_READ_PROOF: bool = option_env!("AB_STORE_PROOF").is_some();
+/// The proof build's ceiling on the wait for that notice. It is a MEASURED
+/// bound: the app reached its read at 1.1–4.8 s on an idle build host and at
+/// 4.9–7.7 s while six busy loops loaded that host, so 10 s is about 30 %
+/// above the worst of those. A larger ceiling buys no safety (a boot that
+/// misses it reds by name) and only lengthens the tooth's timeout; a smaller
+/// one leaves no margin. tests/app_bundle_import_check.sh pins this value and
+/// refuses a notice that uses all of it.
+const STORE_READ_WAIT_NS: u64 = 10_000_000_000;
 
 /// The launch message: tag, 48-byte header (magic u32, total u32, offset u32,
 /// extent_len u32, name_len u32, reserved u32, name 24 bytes), then the image
@@ -383,20 +397,25 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
         flags: 0x00,  // transient (default)
     };
 
-    // A1d: map the region NOW, while this side of the archive still holds the
-    // cap. The launch message MOVES the cap across the channel (the grant hook
-    // is the receive half of that move), so after the send init can no longer
-    // name it — but a mapping already made stays, and it is the mapping the
-    // marker write below goes through. Nothing is written yet: the write must
-    // land after the launch, so it happens after the loop.
-    let mapped = match RealKernel.cap_map(extent_cap as u16, STORE_MAP_VA, 0x3) {
-        Ok(()) => true,
-        Err(e) => {
-            log_fmt(format_args!(
-                "[APP] store marker refused: cannot map the region (code {}) — the live write is not proven\n",
-                e
-            ));
-            false
+    // A1d (proof build only): map the region NOW, while this side of the
+    // archive still holds the cap. The launch message MOVES the cap across the
+    // channel (the grant hook is the receive half of that move), so after the
+    // send init can no longer name it — but a mapping already made stays, and
+    // it is the mapping the marker write below goes through. Nothing is
+    // written yet. An ordinary build maps nothing and writes nothing: the
+    // app's store belongs to the app.
+    let mapped = if !STORE_READ_PROOF {
+        false
+    } else {
+        match RealKernel.cap_map(extent_cap as u16, STORE_MAP_VA, 0x3) {
+            Ok(()) => true,
+            Err(e) => {
+                log_fmt(format_args!(
+                    "[APP] store marker refused: cannot map the region (code {}) — the live write is not proven\n",
+                    e
+                ));
+                false
+            }
         }
     };
 
@@ -442,14 +461,23 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     // store through the mapping made above and say so. This is a plain store
     // by init into the same frames the sidecar serves — no kernel copy, no
     // second buffer, nothing the app's read could be a snapshot of.
-    if mapped {
-        // Wait for the app's own first read at the marker's offset. The
-        // sidecar serves that read and sends the notice on the reverse end of
-        // this channel, so when init writes next, the zero the app printed can
-        // only be pre-write state — and its poll then sees the change.
+    if !STORE_READ_PROOF {
+        // Ordinary build: no map, no wait, no marker. The launch never touches
+        // the app's store past the extent its bundle carried.
+        log_fmt(format_args!(
+            "[APP] store marker skipped: this is not the proof build (AB_STORE_PROOF=1)\n"
+        ));
+    } else if mapped {
+        // The proof profile waits for the app's own first read at the marker's
+        // offset. The sidecar serves that read and sends the notice on the
+        // reverse end of this channel, so when init writes next, the zero the
+        // app printed can only be pre-write state — and its poll then sees the
+        // change.
         let mut notice = [0u8; 8];
-        let deadline = RealKernel.now_ns() + STORE_READ_WAIT_NS;
-        let ordered = match posix.recv_msg_deadline(&mut notice, deadline) {
+        let started = RealKernel.now_ns();
+        // The kernel reads this as a RELATIVE timeout in ns, rounds it up
+        // to whole ~10 ms ticks and parks on the deadline.
+        let ordered = match posix.recv_msg_deadline(&mut notice, STORE_READ_WAIT_NS) {
             Ok(tag) if tag == MSG_STORE_READ => true,
             Ok(tag) => {
                 log_fmt(format_args!(
@@ -474,6 +502,13 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
             );
         }
         if ordered {
+            // The measured margin over the bound: a boot that waits here must
+            // be a few ms of handshake, not a timeout in disguise.
+            let waited_ms = RealKernel.now_ns().saturating_sub(started) / 1_000_000;
+            log_fmt(format_args!(
+                "[APP] store read notice: {} ms after the launch (ceiling {} ms)\n",
+                waited_ms, STORE_READ_WAIT_NS / 1_000_000
+            ));
             log_fmt(format_args!(
                 "[APP] store marker written: {} bytes @offset {} after the app's first read of that offset\n",
                 STORE_MARKER.len(), STORE_MARKER_OFF

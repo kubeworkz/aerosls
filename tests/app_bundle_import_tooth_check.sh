@@ -6,9 +6,9 @@
 # app's first read of that offset, and the app's first read to come back zero.
 # That order is a handshake: the sidecar sends MSG_STORE_READ when it serves
 # the read, and init waits for it. This tooth builds the sidecar WITHOUT the
-# notice (`AB_STORE_NOTICE_TOOTH=1`), so init's wait times out, it writes the
-# marker with its own "WITHOUT the read notice" line, and the app's first read
-# sees the marker instead of zeros.
+# notice (`AB_STORE_NOTICE_TOOTH=1`), so init's wait (the proof build's)
+# times out, it writes the marker with its own "WITHOUT the read notice" line,
+# and the app's first read sees the marker instead of zeros.
 #
 # What this script requires:
 #   1. the gate exits 1 (red), and
@@ -17,11 +17,10 @@
 #   3. the rest of the run still worked (M OK, the app ran), so the red comes
 #      from the missing notice and not from an unrelated breakage.
 #
-# Build the tooth ISO first, in this order (the pack step must carry the tooth,
-# and the ISO rule verifies the stamp):
-#   AB_STORE_NOTICE_TOOTH=1 CARGO_INCREMENTAL=0 make selfhost-bootimage
+# The tooth is a PROOF build with the notice removed, so both switches go on:
+#   AB_STORE_PROOF=1 AB_STORE_NOTICE_TOOTH=1 CARGO_INCREMENTAL=0 make selfhost-bootimage
 #   make -B -j4 x86-iso && cp sls_operating_system.iso /tmp/app_bundle_import_tooth.iso
-# Then, from the same tree, re-pack and rebuild WITHOUT the variable so the
+# Then, from the same tree, re-pack and rebuild WITHOUT either variable so the
 # committed sidecars.cpio never carries the tooth:
 #   CARGO_INCREMENTAL=0 make selfhost-bootimage && make -B -j4 x86-iso
 #

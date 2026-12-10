@@ -43,7 +43,15 @@
 #      offset through the same open fd. The sidecar serves that first read and
 #      sends a notice back to init, and only THEN does init write "LIVESTOR"
 #      at offset 4096 through a mapping of its own cap: the order is a
-#      handshake, not a timer. The app then prints
+#      handshake, not a timer. The wait exists ONLY in the proof build
+#      (`AB_STORE_PROOF=1`, which is how this gate's sidecars are packed), so
+#      an ordinary build maps nothing, writes nothing and is never held; a boot
+#      without the proof names itself (`store marker skipped`), and the gate
+#      checks that name BEFORE E/done so a plain ISO reds at once. The boot
+#      prints the measured latency and its ceiling; this gate pins the ceiling
+#      to the 10 s it measured on a loaded host (7.7 s was the worst notice)
+#      and refuses a notice that leaves less than 1 s under it. The app then
+#      prints
 #      `[hello] linux app: marker 4c49564553544f52`. The clause requires the
 #      zero read, the marker value, the zero line BEFORE the marker line, and
 #      at least two store reads at 4096 — so the retry path is proven, not
@@ -103,9 +111,12 @@
 # retrying; the flake guard is where repeated boots belong.
 #
 # ─── Before running ────────────────────────────────────────────────────────
+#   AB_STORE_PROOF=1 CARGO_INCREMENTAL=0 make selfhost-bootimage
 #   make -B -j4 x86-iso
-# That rebuilds the kernel (the import verb) and packs the ISO from the
-# COMMITTED sidecars.cpio. The fixture bundle (build/app.bundle) is a build
+# The first line packs the sidecars with the live-write proof (an ordinary
+# pack builds init without it, and this gate then fails at N/proof by name);
+# the second rebuilds the kernel (the import verb) and packs the ISO from the
+# sidecars.cpio just made. The fixture bundle (build/app.bundle) is a build
 # artifact and is not in the repo; when it is missing this gate builds it with
 # `make build/app.bundle`, which writes the fixture and leaves sidecars.cpio
 # alone, so one command works from a clean clone. Build that file by hand only
@@ -184,7 +195,12 @@ trap 'kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null' EXIT
 
 deadline=$(( $(date +%s) + WINDOW ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
-    if [ -f "$LOG" ] && grep -a -q '\[hello\] done' "$LOG"; then break; fi
+    # Also stop at a non-proof build: its boot writes no marker, so the fixture
+    # would poll until this window ends for a write that is not coming.
+    if [ -f "$LOG" ] \
+       && grep -a -q '\[hello\] done\|store marker skipped: this is not the proof build' "$LOG"; then
+        break
+    fi
     kill -0 "$qpid" 2>/dev/null || break
     sleep 0.5
 done
@@ -197,6 +213,13 @@ show_tail() {
     grep -a "BUNDLE\|\[APP\]\|\[hello\]\|app.hello" "$LOG" | tail -24 >&2
     echo "--- end ---" >&2
 }
+
+# N/proof. Checked FIRST, long before E/done: an ordinary build maps nothing
+# and writes no marker, so its fixture would poll to the end of the window for
+# a write that never comes. This gate needs the profile that makes the ordered
+# write, and a plain ISO must red by name here, at once.
+grep -a -q 'store marker skipped: this is not the proof build' "$LOG" \
+    && { show_tail; fail "N/proof: this ISO is not the proof build — pack the sidecars with AB_STORE_PROOF=1"; }
 
 # B. The kernel bound the entry, at its real size.
 bound="$(grep -a -o '\[BUNDLE\] bound boot/app.bundle: [0-9]* bytes' "$LOG" | head -1)"
@@ -252,6 +275,29 @@ grep -a -q '\[hello\] linux app: extent 112e4b6885a2bfdc' "$LOG" \
 #    and prints it.
 grep -a -q 'store marker written: .*WITHOUT the read notice' "$LOG" \
     && { show_tail; fail "N/order: init wrote the marker without the app's read notice"; }
+# The live-write proof is a GATE PROFILE: only an ISO packed with
+# AB_STORE_PROOF=1 waits for the notice and writes the marker. An ordinary
+# build skips both, so a real app launch is never held; this gate names that
+# case rather than reading it as a broken handshake.
+notice_line="$(grep -a -o "\[APP\] store read notice: [0-9]* ms after the launch (ceiling [0-9]* ms)" "$LOG" | head -1)"
+[ -n "$notice_line" ] \
+    || { show_tail; fail "N/notice: init did not log the store read notice's latency"; }
+notice_ms="$(printf '%s\n' "$notice_line" | sed 's/.*notice: \([0-9]*\) ms.*/\1/')"
+ceiling_ms="$(printf '%s\n' "$notice_line" | sed 's/.*ceiling \([0-9]*\) ms.*/\1/')"
+# The ceiling is a MEASURED bound, not a number to grow when a boot is slow.
+# The worst notice this gate saw on a loaded host (six busy loops on the build
+# host, four vCPUs in the guest) was 7.7 s, against 1.1–4.8 s idle; 10 s is the
+# shortest ceiling that keeps that worst case green. A larger ceiling buys no
+# safety — a missed notice still reds at N/order — and only lengthens the
+# tooth's timeout, so this clause refuses one. A notice that eats the margin
+# reds too: that means the ceiling is no longer the measured bound.
+CEILING_MS=10000
+MIN_MARGIN_MS=1000
+[ "$ceiling_ms" = "$CEILING_MS" ] \
+    || { show_tail; fail "N/notice: the boot's ceiling is ${ceiling_ms} ms, but this gate measured ${CEILING_MS} ms under load — re-measure before the ceiling changes"; }
+spare_ms=$(( ceiling_ms - notice_ms ))
+[ "$spare_ms" -ge "$MIN_MARGIN_MS" ] \
+    || { show_tail; fail "N/notice: the notice took ${notice_ms} ms of its ${ceiling_ms} ms ceiling — only ${spare_ms} ms spare, under the ${MIN_MARGIN_MS} ms margin"; }
 mark_line="$(grep -an "\[APP\] store marker written: 8 bytes @offset 4096 after the app's first read" "$LOG" | head -1 | cut -d: -f1)"
 sent_line="$(grep -an '\[APP\] launch sent:' "$LOG" | head -1 | cut -d: -f1)"
 [ -n "$mark_line" ] \
@@ -330,7 +376,7 @@ echo "D OK: init staged the manifest and handed all $img_bytes bytes to the POSI
 echo "E OK: the imported app ran — '[hello] linux app: starting' once, '... done'"
 echo "L OK: the POSIX sidecar spawned it through 328 and tracked it"
 echo "M OK: the extent reached the app — it read 112e4b6885a2bfdc from /app.store"
-echo "N OK: offset 4096 read zero first, then LIVESTOR after the boot's write — the retry path ran"
+echo "N OK: offset 4096 read zero first, then LIVESTOR after the boot's write — the retry path ran (notice in ${notice_ms} ms of a ${ceiling_ms} ms proof ceiling)"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"
