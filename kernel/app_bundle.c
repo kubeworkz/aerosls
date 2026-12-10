@@ -90,6 +90,25 @@ const char* app_bundle_refusal_name(int code) {
     }
 }
 
+/* The bundle this boot bound (see kernel/app_bundle.h). One binding for both
+ * import verbs, in the module that already owns the bundle's bytes. */
+static const uint8_t* ab_bound_raw;
+static uint32_t       ab_bound_len;
+
+int app_bundle_bind(const uint8_t* raw, uint32_t len) {
+    if (!raw || len == 0) return 0;
+    ab_bound_raw = raw;
+    ab_bound_len = len;
+    return 1;
+}
+
+int app_bundle_bound(const uint8_t** raw, uint32_t* len) {
+    if (!ab_bound_raw || ab_bound_len == 0) return 0;
+    if (raw) *raw = ab_bound_raw;
+    if (len) *len = ab_bound_len;
+    return 1;
+}
+
 int app_bundle_read(const void* raw_in, uint32_t len, struct AppBundleView* out) {
     const uint8_t* raw = (const uint8_t*)raw_in;
 

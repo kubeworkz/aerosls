@@ -57,15 +57,10 @@
  * note): resolve a pid to its bound capability table. */
 int cap_table_index(uint32_t pid);
 
-static const uint8_t* g_archive;
-static uint32_t       g_len;
-static uint32_t       g_off;
-static int            g_have;
+static uint32_t g_off;   /* where the entry sat in the archive, for the log */
 
 int app_bundle_boot_capture(const uint8_t* archive, uint32_t len) {
-    g_archive = 0;
-    g_off = g_len = 0;
-    g_have = 0;
+    g_off = 0;
     if (!archive || len == 0) return 0;
 
     uint32_t off = 0, size = 0;
@@ -81,14 +76,14 @@ int app_bundle_boot_capture(const uint8_t* archive, uint32_t len) {
             AB_APP_ENTRY, off, size, len);
         return 0;
     }
-    g_archive = archive;
-    g_off = off;
-    g_len = size;
-    g_have = 1;
+    if (!app_bundle_bind(archive + off, size)) return 0;
+    g_off = off;   /* for the log line only; the reader takes the bound bytes */
     kernel_serial_printf("[BUNDLE] bound %s: %u bytes @archive+0x%x\n",
                          AB_APP_ENTRY, size, off);
     return 1;
 }
+
+
 
 /* True when one of `pid`'s own MEM caps, with write rights, spans
  * [dst, dst + len). The window tested is the CAP's view — CAP_OFF plus
@@ -153,13 +148,15 @@ uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
         return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_ARGS);
     }
     if (!req) return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_ARGS);
-    if (!g_have || !g_archive) {
+    const uint8_t* raw = (const uint8_t*)0;
+    uint32_t raw_len = 0;
+    if (!app_bundle_bound(&raw, &raw_len)) {
         kernel_serial_printf("[BUNDLE] import refused: AB_REFUSE_ARGS (no bundle captured)\n");
         return (uint64_t)(int64_t)(-(int64_t)AB_REFUSE_ARGS);
     }
 
     struct AppBundleView v;
-    int rc = app_bundle_read(g_archive + g_off, g_len, &v);
+    int rc = app_bundle_read(raw, raw_len, &v);
     if (rc != AB_OK) {
         kernel_serial_printf("[BUNDLE] import refused: %s\n",
                              app_bundle_refusal_name(rc));
@@ -292,3 +289,4 @@ uint64_t sys_sls_app_import(struct SLSAppImportRequest* req) {
 
     return ((uint64_t)v.manifest_len << 32) | (uint64_t)v.image_len;
 }
+

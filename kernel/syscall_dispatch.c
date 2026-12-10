@@ -19,6 +19,7 @@
 #include "frame_pool.h"
 #include "storage_quota.h"   // Storage Isolation Roadmap Phase 1 -- SYS_SLS_PARTITION_STORAGE_QUOTA_SET/LIST
 #include "env_payload.h"     // E7 inc. 22: the gate teeth's codes (E7G_TOOTH compiles the arms out)
+#include "app_bundle_entry.h" // App-Bundles A2: SYS_SLS_APP_WARM_INSTALL (331)
 #include "env_storage.h"     // POSIX-Environments Roadmap v0.2 Phase P1b -- durable environment stores
 #include "../net/tcp_quota.h" // Network Fairness Phase 2 -- SYS_SLS_PARTITION_CONN_QUOTA_SET/LIST
 #include "sql_exec.h"
@@ -2284,6 +2285,14 @@ uint64_t do_syscall(uint64_t num, void* arg) {
     // creates the sidecar. Gated inside the callee (sidecar_authority).
     case SYS_SLS_APP_IMPORT:
         return sys_sls_app_import((struct SLSAppImportRequest*)arg);
+
+    // ─── App-Bundles A2: install a WARM bundle into a created environment
+    // (331). The kernel runs the import order (admit, claim a slot and an
+    // extent, re-key, name, store) and refuses a bundle the gate rejects
+    // before any claim. Gated inside the callee (sidecar_authority, the
+    // system partition, an active unpaused target).
+    case SYS_SLS_APP_WARM_INSTALL:
+        return sys_sls_app_warm_install((struct SLSAppWarmInstallRequest*)arg);
 
     // ─── POSIX-Environments P3 increment 1: the placement gate (327) ────
     // "Can partition P hold N more frames?" — the pre-flight that lets a

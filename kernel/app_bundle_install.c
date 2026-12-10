@@ -216,6 +216,7 @@ const char* app_bundle_install_refusal_name(uint32_t code) {
     case AB_INSTALL_SLOT:   return "AB_INSTALL_SLOT";
     case AB_INSTALL_EXTENT: return "AB_INSTALL_EXTENT";
     case AB_INSTALL_STORE:  return "AB_INSTALL_STORE";
+    case AB_INSTALL_BUNDLE: return "AB_INSTALL_BUNDLE";
     default:                return "AB_INSTALL_<unknown>";
     }
 }

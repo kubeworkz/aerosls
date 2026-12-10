@@ -146,6 +146,17 @@ struct AppBundleView {
  * AB_REFUSE_* code and leaves `out` zeroed. `len` is the whole file. */
 int app_bundle_read(const void* raw, uint32_t len, struct AppBundleView* out);
 
+/* ─── The bundle this boot bound ───────────────────────────────────────────
+ * The initrd path finds boot/app.bundle and binds its bytes here; a host gate
+ * that already has the bundle file binds it directly. One binding serves both
+ * import verbs: the cold one (330, kernel/app_import.c) and the warm one (331,
+ * kernel/app_bundle_entry.c) read the SAME bytes, so neither can be handed a
+ * bundle the other would parse differently. */
+int app_bundle_bind(const uint8_t* raw, uint32_t len);
+
+/* 1 and the bound bytes when one is bound, 0 otherwise. */
+int app_bundle_bound(const uint8_t** raw, uint32_t* len);
+
 /* The code's name, for a log line or a test's expected-code comparison. */
 const char* app_bundle_refusal_name(int code);
 

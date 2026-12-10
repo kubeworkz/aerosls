@@ -54,6 +54,7 @@
 
 #include <stdint.h>
 
+#include "app_bundle_admit.h"   /* struct AppBundleRefusal */
 #include "env_ckpt.h"
 
 /* The bundle's record bytes, and the environment this node created for it. */
@@ -101,6 +102,10 @@ struct AppBundleInstallResult {
                                  * store — refused before the attach, so
                                  * no rollback can release it       */
 #define AB_INSTALL_STORE   6u   /* a=env_ckpt_record's ENV_CKPT_REFUSE_* */
+#define AB_INSTALL_BUNDLE  7u   /* the entry point's own code: a=0 no
+                                 * bundle bound, 1 the A1a reader's code,
+                                 * 2 the bundle carries no record (it is
+                                 * a plain/cold bundle, not a warm one)  */
 
 /* AB_INSTALL_OK, or a code above. `out` may be NULL. On any refusal nothing
  * is left claimed and nothing is stored. */

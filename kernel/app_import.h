@@ -66,4 +66,9 @@ int app_bundle_boot_capture(const uint8_t* archive, uint32_t len);
  * by name, because a bundle with no manifest has nothing to create from. */
 uint64_t sys_sls_app_import(struct SLSAppImportRequest* req);
 
+/* The bundle's bytes are bound in kernel/app_bundle.c (app_bundle_bind /
+ * app_bundle_bound): app_bundle_boot_capture() finds the entry in the archive
+ * and binds it, and BOTH import verbs — the cold one here and the warm one in
+ * kernel/app_bundle_entry.c — read those same bytes. */
+
 #endif /* SLS_APP_IMPORT_H */

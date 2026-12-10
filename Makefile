@@ -267,6 +267,7 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/app_bundle_admit.c \
               kernel/app_bundle_rekey.c \
               kernel/app_bundle_install.c \
+              kernel/app_bundle_entry.c \
               kernel/env_payload_slots.c \
               kernel/env_storage.c \
               kernel/env_payload.c \
