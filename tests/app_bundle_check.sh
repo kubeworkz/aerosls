@@ -240,4 +240,17 @@ python3 "$TMP/mutate.py" "$TMP/magic.bin" 0 0xFF \
     || fail "E/mutation: magic flip did not apply"
 expect_refusal "magic" AB_REFUSE_MAGIC "$TMP/magic.bin"
 
-echo "app_bundle_check: OK (pin, round-trip, canonical form, 7 named refusals)"
+# ─── F. A2's input: the warm bundle ────────────────────────────────────────
+# The warm class — a full record with the bundle mark, plus the payload — is
+# what A2's import gate reads. Its host test round-trips it and requires a bad
+# digest or version to be refused by name. It lives in its own file because it
+# drives the tool as a MODULE, which this guard cannot do as a black box.
+if [ ! -f "$ROOT/tests/app_bundle_warm_host_test.py" ]; then
+    fail "F/warm: tests/app_bundle_warm_host_test.py is missing — the warm bundle has no host test"
+fi
+if ! out="$(python3 "$ROOT/tests/app_bundle_warm_host_test.py" --root "$ROOT" 2>&1)"; then
+    printf '%s\n' "$out" | grep -E '^(FAIL|ABORT)' | sed 's/^/      /' >&2
+    fail "F/warm: the warm bundle host test failed (bad digest or version not refused by name, or a part did not round-trip)"
+fi
+
+echo "app_bundle_check: OK (pin, round-trip, canonical form, warm bundle, 7 named refusals)"

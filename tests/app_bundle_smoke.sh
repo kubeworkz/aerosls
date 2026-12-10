@@ -47,6 +47,8 @@ build_root() {   # build_root <dir>
     mkdir -p "$1/tools" "$1/kernel" "$1/tests" || return 2
     cp "$ROOT/tools/app_bundle.py" "$1/tools/app_bundle.py" || return 2
     cp "$ROOT/kernel/env_ckpt.h" "$1/kernel/env_ckpt.h" || return 2
+    cp "$ROOT/tests/app_bundle_warm_host_test.py" \
+       "$1/tests/app_bundle_warm_host_test.py" || return 2
     cp "$ROOT/tests/usable_python.sh" "$1/tests/usable_python.sh" || return 2
 }
 
@@ -164,7 +166,21 @@ t6() {
     uint32_t n_regions;'
 }
 
-# ── Tooth 7 (vacuity control): the unmutated copy is GREEN ─────────────────
+# ── Tooth 7: two same-size record fields swap, and a warm stamp moves ──────
+# The record's SIZE and every placement run stay put, so only the offsets the
+# warm writer stamps (REC_OFF_N_REGIONS, REC_OFF_N_CHANS) disagree. Without
+# that check the writer would stamp a warm record whose counts and regions are
+# in the wrong bytes and the round trip would still "work".
+t7() {
+    build_root "$TMP/root" || return 2
+    mutate "$TMP/root/kernel/env_ckpt.h" \
+        '    uint32_t n_regions;
+    uint32_t n_chans;' \
+        '    uint32_t n_chans;
+    uint32_t n_regions;'
+}
+
+# ── Tooth 8 (vacuity control): the unmutated copy is GREEN ─────────────────
 build_root "$TMP/root" || { echo "ABORT: cannot build the control root" >&2; exit 2; }
 if out="$(bash "$GUARD" "$TMP/root" 2>&1)"; then
     echo "PASS  vacuity: unmutated tree is green"
@@ -182,6 +198,7 @@ tooth "widened chans moves the pinned layout"     "AB_REFUSE_PIN" t2
 tooth "state_lba stays out of the canonical form" "canonical form is recording placement" t3
 tooth "part digest refusal stays named"           "AB_REFUSE_RECORD_DIGEST" t4
 tooth "stdlib-only gate"                          "not stdlib allowlisted" t5
+tooth "warm record stamps pin against the struct"  "this tool stamps" t7
 
 echo
 if [ "$fail" -gt 0 ]; then

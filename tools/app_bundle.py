@@ -46,6 +46,14 @@
 # `version` field inside the record) so a bundle written against a different
 # layout is refused by name rather than misread.
 #
+# ─── Classes: plain, cold, warm ────────────────────────────────────────────
+# `write` builds three kinds of bundle. A plain bundle (no flags) is A0's. A
+# cold bundle (`--manifest`) carries no usable record and launches through A1b's
+# path. A WARM bundle (`--warm-record`) carries a full EnvCkptRecord with the
+# bundle mark (ENV_CKPT_FLAG_FROM_BUNDLE) plus the captured payload, which is
+# the input A2's import gate reads. The bundle mark lives in the RECORD, not in
+# the header's flags word, so a warm bundle stays readable by the A1a reader.
+#
 # ─── Refusals are named, not just non-zero ─────────────────────────────────
 # Every refusal is a code, so a smoke can require the RIGHT one and a kernel
 # import can map it onto the same refusal surface the rest of this subsystem
@@ -154,6 +162,47 @@ PLACEMENT_RUNS = (
 REC_OFF_MAGIC = 0
 REC_OFF_VERSION = 8
 REC_OFF_SIZE = 12
+
+# The rest of the record, as offsets, for the WARM writer (A2). PLACEMENT_RUNS
+# above already pins sequence/partition/index/console/chans/state_lba; these are
+# the fields a warm record must also survive a round trip with. `pin` walks the
+# struct and refuses if any of them moves, so neither table can rot alone.
+REC_OFF_FLAGS = 40
+REC_OFF_N_TASKS = 44
+REC_OFF_N_REGIONS = 48
+REC_OFF_N_CHANS = 52
+REC_OFF_STATE_SECTORS = 80
+REC_OFF_STATE_BYTES = 88
+REC_OFF_REGIONS = 96
+REC_OFF_TASKS = 144
+
+# The two flag bits a warm record carries, from kernel/env_ckpt.h. The bundle
+# mark is what A2's admission gate requires and what the crash-replay path
+# refuses; `pin` refuses if the header moves either value.
+REC_FLAG_QUIESCED = 0x0001
+REC_FLAG_FROM_BUNDLE = 0x0004
+
+# ─── The warm class (A2's input) ───────────────────────────────────────────
+# Until A3 captures a real environment, A2's import gate needs a bundle whose
+# RECORD is a full warm record: three kind-labelled regions, two sidecar tasks,
+# four channels, a storage extent and the bundle mark. `write --warm-record`
+# synthesizes exactly that from the layout pinned above, so the record cannot
+# drift away from kernel/env_ckpt.h. The placement it describes is fixed and
+# printed by the host test; a real capture replaces these values, not the shape.
+WARM_SEQUENCE = 41          # deliberately NOT a boot's first sequence
+WARM_PARTITION_ID = 1
+WARM_INDEX = 0
+WARM_REGIONS = (
+    # base, frames, kind (POSIX heap, ramdisk heap, ramdisk storage)
+    (0x100000, 1024, 1),
+    (0x200000, 64, 2),
+    (0x300000, 256, 3),
+)
+WARM_TASKS = (
+    # name, kind, cap_count, entry, stack_bottom, stack_top
+    ("aerosls.posix.0", 0, 5, 0x401000, 0x700000, 0x701000),
+    ("drv.ramdisk.0", 1, 4, 0x402000, 0x702000, 0x703000),
+)
 
 # ─── Refusals ──────────────────────────────────────────────────────────────
 AB_REFUSE_TRUNCATED = "AB_REFUSE_TRUNCATED"
@@ -582,6 +631,8 @@ def pin(root):
         ("ENV_CKPT_MAX_REGIONS", RECORD_MAX_REGIONS),
         ("ENV_CKPT_MAX_TASKS", RECORD_MAX_TASKS),
         ("ENV_CKPT_MAX_CHANS", RECORD_MAX_CHANS),
+        ("ENV_CKPT_FLAG_QUIESCED", REC_FLAG_QUIESCED),
+        ("ENV_CKPT_FLAG_FROM_BUNDLE", REC_FLAG_FROM_BUNDLE),
     )
     for macro, expected in wanted:
         if macro not in defs:
@@ -627,6 +678,35 @@ def pin(root):
                 "placement runs are %r, header says %r, tool pins %r"
                 % (runs, want_runs, PLACEMENT_RUNS))
 
+    # The warm record's own fields, one by one: a field inserted before any of
+    # them moves a stamp into the wrong bytes, and the round trip would still
+    # "work" while describing a different record.
+    for field, off in (("flags", REC_OFF_FLAGS),
+                       ("n_tasks", REC_OFF_N_TASKS),
+                       ("n_regions", REC_OFF_N_REGIONS),
+                       ("n_chans", REC_OFF_N_CHANS),
+                       ("state_sectors", REC_OFF_STATE_SECTORS),
+                       ("state_bytes", REC_OFF_STATE_BYTES),
+                       ("regions", REC_OFF_REGIONS),
+                       ("tasks", REC_OFF_TASKS)):
+        if record[2][field] != off:
+            _refuse(AB_REFUSE_PIN,
+                    "struct EnvCkptRecord.%s is at %d, this tool stamps %d"
+                    % (field, record[2][field], off))
+    for field, off in (("base", 0), ("frames", 8), ("kind", 12)):
+        if region[2][field] != off:
+            _refuse(AB_REFUSE_PIN,
+                    "struct EnvCkptRegion.%s is at %d, this tool stamps %d"
+                    % (field, region[2][field], off))
+    for field, off in (("name", 0), ("kind", 24), ("leader", 25),
+                       ("thread_index", 26), ("group_id", 28),
+                       ("cap_count", 32), ("entry", 40),
+                       ("stack_bottom", 48), ("stack_top", 56)):
+        if task[2][field] != off:
+            _refuse(AB_REFUSE_PIN,
+                    "struct EnvCkptTask.%s is at %d, this tool stamps %d"
+                    % (field, task[2][field], off))
+
     return {
         "record_size": record[0],
         "region_size": region[0],
@@ -671,9 +751,66 @@ def _synthesize_record():
     return bytes(rec)
 
 
+def _synthesize_warm_record(sequence=WARM_SEQUENCE, partition_id=WARM_PARTITION_ID,
+                            index=WARM_INDEX):
+    """A full warm EnvCkptRecord for A2's import gate to read.
+
+    Everything env_ckpt_valid() requires is here (three distinct region kinds
+    with nonzero frames, resolvable task entries, known flag bits), plus the
+    bundle mark. The record is written with the offsets the pin derives from
+    kernel/env_ckpt.h, never with guessed numbers.
+    """
+    rec = bytearray(RECORD_SIZE)
+    struct.pack_into("<Q", rec, REC_OFF_MAGIC, RECORD_MAGIC)
+    struct.pack_into("<I", rec, REC_OFF_VERSION, RECORD_VERSION)
+    struct.pack_into("<I", rec, REC_OFF_SIZE, RECORD_SIZE)
+    struct.pack_into("<Q", rec, 16, sequence)                # sequence
+    struct.pack_into("<I", rec, 24, partition_id)
+    struct.pack_into("<I", rec, 28, index)
+    struct.pack_into("<I", rec, 32, 100)                     # env_id
+    struct.pack_into("<I", rec, 36, index)                   # console_id
+    struct.pack_into("<I", rec, REC_OFF_FLAGS,
+                     REC_FLAG_QUIESCED | REC_FLAG_FROM_BUNDLE)
+    struct.pack_into("<I", rec, REC_OFF_N_TASKS, len(WARM_TASKS))
+    struct.pack_into("<I", rec, REC_OFF_N_REGIONS, len(WARM_REGIONS))
+    struct.pack_into("<I", rec, REC_OFF_N_CHANS, RECORD_MAX_CHANS)
+    for i in range(RECORD_MAX_CHANS):
+        struct.pack_into("<I", rec, 56 + 4 * i, 0x11 + i)     # chans
+    struct.pack_into("<Q", rec, 72, 1130496)                 # state_lba
+    struct.pack_into("<Q", rec, REC_OFF_STATE_SECTORS, 2048)
+    struct.pack_into("<I", rec, REC_OFF_STATE_BYTES, 1048576)
+
+    for i, (base, frames, kind) in enumerate(WARM_REGIONS):
+        off = REC_OFF_REGIONS + i * REGION_SIZE
+        struct.pack_into("<Q", rec, off, base)
+        struct.pack_into("<I", rec, off + 8, frames)
+        struct.pack_into("<I", rec, off + 12, kind)
+
+    for i, task in enumerate(WARM_TASKS):
+        name, kind, caps, entry, stack_bottom, stack_top = task
+        off = REC_OFF_TASKS + i * TASK_SIZE
+        raw = name.encode("ascii")
+        if len(raw) >= RECORD_NAME_LEN:
+            _refuse(AB_REFUSE_LENGTH,
+                    "task name %r does not fit %d bytes"
+                    % (name, RECORD_NAME_LEN))
+        rec[off:off + RECORD_NAME_LEN] = raw.ljust(RECORD_NAME_LEN, b"\x00")
+        struct.pack_into("<B", rec, off + 24, kind)
+        struct.pack_into("<I", rec, off + 32, caps)          # cap_count
+        struct.pack_into("<Q", rec, off + 40, entry)
+        struct.pack_into("<Q", rec, off + 48, stack_bottom)
+        struct.pack_into("<Q", rec, off + 56, stack_top)
+    return bytes(rec)
+
+
 def _cmd_write(args):
     manifest = _read_file(args.manifest) if args.manifest else b""
-    record = _synthesize_record() if args.record_fixture else _read_file(args.record)
+    if args.warm_record:
+        record = _synthesize_warm_record(args.warm_sequence)
+    elif args.record_fixture:
+        record = _synthesize_record()
+    else:
+        record = _read_file(args.record)
     extent = _read_file(args.extent) if args.extent else b""
     bundle = build_bundle(
         record, _read_file(args.payload),
@@ -742,6 +879,14 @@ def main(argv):
     write.add_argument("--record-fixture", action="store_true",
                        help="ignore --record and synthesize a stamped, all-zero"
                             " EnvCkptRecord (the A1b import fixture)")
+    write.add_argument("--warm-record", action="store_true",
+                       help="ignore --record and synthesize a WARM EnvCkptRecord:"
+                            " three regions, two sidecar tasks, four channels,"
+                            " the bundle mark set (A2's input)")
+    write.add_argument("--warm-sequence", type=int,
+                       default=WARM_SEQUENCE,
+                       help="sequence the synthesized warm record carries"
+                            " (default %d)" % WARM_SEQUENCE)
     write.add_argument("--payload")
     write.add_argument("--extent",
                        help="optional; omitted means a zero-length extent")
