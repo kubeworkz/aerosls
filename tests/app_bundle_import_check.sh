@@ -48,7 +48,12 @@
 #      zero read, the marker value, the zero line BEFORE the marker line, and
 #      at least two store reads at 4096 — so the retry path is proven, not
 #      assumed. A frozen view would print NONE (its poll timed out) or SHORT
-#      (EOF at 4096), and this clause refuses both.
+#      (EOF at 4096), and this clause refuses both. The negative side of the
+#      handshake is a build tooth: `AB_STORE_NOTICE_TOOTH=1` compiles the
+#      sidecar without the notice, and tests/app_bundle_import_tooth_check.sh
+#      requires this clause to fail with "N/order: init wrote the marker
+#      without the app's read notice" — a green run here means the handshake
+#      is load-bearing, not decorative.
 #   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
 #   G. The cap gate refuses a destination no cap covers, on BOTH halves: the
 #      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
@@ -245,9 +250,9 @@ grep -a -q '\[hello\] linux app: extent 112e4b6885a2bfdc' "$LOG" \
 # N. The read is the store itself, and it sees a write that landed AFTER the
 #    launch: init writes LIVESTOR at offset 4096, the app polls that offset
 #    and prints it.
-mark_line="$(grep -an "\[APP\] store marker written: 8 bytes @offset 4096 after the app's first read" "$LOG" | head -1 | cut -d: -f1)"
 grep -a -q 'store marker written: .*WITHOUT the read notice' "$LOG" \
     && { show_tail; fail "N/order: init wrote the marker without the app's read notice"; }
+mark_line="$(grep -an "\[APP\] store marker written: 8 bytes @offset 4096 after the app's first read" "$LOG" | head -1 | cut -d: -f1)"
 sent_line="$(grep -an '\[APP\] launch sent:' "$LOG" | head -1 | cut -d: -f1)"
 [ -n "$mark_line" ] \
     || { show_tail; fail "N/write: init did not write the store marker after the launch"; }

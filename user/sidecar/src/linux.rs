@@ -1390,6 +1390,14 @@ const LINUX_MAX_FDS: usize = 16;
 static mut PARENT_W: Option<u32> = None;
 static mut STORE_NOTIFIED: bool = false;
 
+/// A1d tooth: with `AB_STORE_NOTICE_TOOTH=1` at BUILD time the sidecar never
+/// sends the store-read notice, so init's wait times out and it writes the
+/// marker without the order. tests/app_bundle_import_tooth_check.sh builds
+/// that ISO and requires the boot gate to redden with the unproven-order line.
+/// `option_env!` makes rustc record the value as a build input, so switching
+/// it rebuilds this crate.
+const STORE_NOTICE_ENABLED: bool = option_env!("AB_STORE_NOTICE_TOOTH").is_none();
+
 /// Install the write end the store-read notice goes out on.
 pub fn set_parent_chan(w: Option<u32>) {
     // SAFETY: single-threaded sidecar, called once at boot before any fd.
@@ -1403,7 +1411,8 @@ fn notify_store_read(off: u64) {
     #[cfg(feature = "target")]
     // SAFETY: single-threaded; the flag and the slot are set on this thread.
     unsafe {
-        if STORE_NOTIFIED || off != crate::app_launch::STORE_MARKER_OFF {
+        if !STORE_NOTICE_ENABLED || STORE_NOTIFIED
+            || off != crate::app_launch::STORE_MARKER_OFF {
             return;
         }
         if let Some(w) = PARENT_W {
