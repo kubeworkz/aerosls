@@ -4,8 +4,12 @@
  *
  * ─── What this drives ─────────────────────────────────────────────────────
  * The REAL kernel/app_bundle_admit.c and kernel/env_ckpt.c, not a
- * reimplementation. One well-formed, bundle-marked record is the base; every
- * clause spoils exactly one fact, so a failure names the fact:
+ * reimplementation. The base record is NOT built here: it is the record from
+ * a warm bundle that tools/app_bundle.py wrote, extracted and passed as the
+ * one argument. So the gate's input is the tool's real output, and a record
+ * layout that changes in kernel/env_ckpt.h reddens here as well as in the
+ * tool's own pin. Every clause spoils exactly one fact, so a failure names
+ * the fact:
  *
  *   - a record that lands where it was captured, carries a different
  *     sequence and the bundle mark is ADMITTED (and still writes nothing);
@@ -29,11 +33,15 @@
  * own bytes are unchanged (the gate takes it const). That is the half a
  * later positive path could break without touching the codes.
  *
- * Build and run:
+ * Build and run (the argument is the 784-byte record the tool extracted):
  *   gcc -Wall -Wextra -std=c11 -I . -I kernel -I drivers \
  *       -o /tmp/app_bundle_admit_host_test tests/app_bundle_admit_host_test.c \
  *       kernel/app_bundle_admit.c kernel/env_ckpt.c
- *   /tmp/app_bundle_admit_host_test
+ *   /tmp/app_bundle_admit_host_test /tmp/warm/record.bin
+ *
+ * With no argument the test FAILS rather than falling back to a record built
+ * in C: a fallback would let the very thing this change removes come back
+ * without a red line.
  */
 #include "kernel/app_bundle_admit.h"
 #include "kernel/checkpoint_delta.h"
@@ -67,48 +75,19 @@ static int checks_failed = 0;
     else         { printf("ok:   %s\n", msg); checks_passed++; } \
 } while (0)
 
-/* A record the record layer accepts, carrying the bundle mark. Same shape as
- * tests/env_ckpt_host_test.c's, so a field the validator starts requiring is
- * a failure in both tests rather than a surprise in one. */
-static struct EnvCkptRecord good_record(void) {
-    struct EnvCkptRecord r;
-    memset(&r, 0, sizeof r);
-    r.magic        = ENV_CKPT_REC_MAGIC;
-    r.version      = ENV_CKPT_REC_VERSION;
-    r.size         = (uint32_t)sizeof(struct EnvCkptRecord);
-    r.sequence     = 41;                 /* NOT the local sequence below */
-    r.partition_id = 3;
-    r.index        = 0;
-    r.env_id       = 100;
-    r.console_id   = 3;
-    r.flags        = ENV_CKPT_FLAG_QUIESCED | ENV_CKPT_FLAG_FROM_BUNDLE;
-    r.n_tasks      = 2;
-    r.n_regions    = 3;
-    r.n_chans      = 4;
-    r.chans[0] = 0x11; r.chans[1] = 0x12; r.chans[2] = 0x13; r.chans[3] = 0x14;
+/* The record the tool wrote. Loaded once from the argument; every clause works
+ * on a copy, so the loaded bytes stay untouched as the reference. */
+static struct EnvCkptRecord g_base;
 
-    r.regions[0].base = 0x100000ull; r.regions[0].frames = 1024;
-    r.regions[0].kind = ENV_CKPT_REGION_POSIX_HEAP;
-    r.regions[1].base = 0x200000ull; r.regions[1].frames = 64;
-    r.regions[1].kind = ENV_CKPT_REGION_RD_HEAP;
-    r.regions[2].base = 0x300000ull; r.regions[2].frames = 256;
-    r.regions[2].kind = ENV_CKPT_REGION_RD_STORAGE;
-
-    strcpy(r.tasks[0].name, "aerosls.posix.0");
-    r.tasks[0].kind      = ENV_CKPT_TASK_POSIX_SIDECAR;
-    r.tasks[0].cap_count = 5;
-    r.tasks[0].entry     = 0x401000ull;
-    r.tasks[0].stack_bottom = 0x700000ull;
-    r.tasks[0].stack_top    = 0x701000ull;
-
-    strcpy(r.tasks[1].name, "drv.ramdisk.0");
-    r.tasks[1].kind      = ENV_CKPT_TASK_RAMDISK_SIDECAR;
-    r.tasks[1].cap_count = 4;
-    r.tasks[1].entry     = 0x402000ull;
-    r.tasks[1].stack_bottom = 0x702000ull;
-    r.tasks[1].stack_top    = 0x703000ull;
-    return r;
+static int load_record(const char* path) {
+    FILE* handle = fopen(path, "rb");
+    if (handle == NULL) return 0;
+    size_t got = fread(&g_base, 1, sizeof g_base, handle);
+    fclose(handle);
+    return got == sizeof g_base;
 }
+
+static struct EnvCkptRecord good_record(void) { return g_base; }
 
 #define LOCAL_SEQ 7ull
 
@@ -160,16 +139,33 @@ static void expect_refusal(const char* what, const struct EnvCkptRecord* rec,
     CHECK(last.code == (uint32_t)want_code && last.a == want_a && last.b == want_b, msg);
 }
 
-int main(void) {
+int main(int argc, char** argv) {
     printf("=== app_bundle_admit: A2 import refusal skeleton ===\n\n");
+
+    if (argc < 2) {
+        printf("FAIL: no record path — this test reads the record from the\n"
+               "      warm bundle tools/app_bundle.py wrote; it does not build\n"
+               "      one in C.\n");
+        return 1;
+    }
+    if (!load_record(argv[1])) {
+        printf("FAIL: cannot read a %d-byte record from %s — the tool's warm\n"
+               "      bundle is the only accepted input\n",
+               (int)sizeof(struct EnvCkptRecord), argv[1]);
+        return 1;
+    }
 
     env_ckpt_reset();
     g_dirty_mask = 0; g_mark_calls = 0;
 
-    /* ── 0. The base record is one the record layer accepts ──────────────── */
+    /* ── 0. The base record IS the tool's warm bundle ────────────────────── */
     struct EnvCkptRecord r = good_record();
     CHECK(env_ckpt_valid(&r) == ENV_CKPT_REFUSE_NONE,
-          "the base record validates — including ENV_CKPT_FLAG_FROM_BUNDLE, which the known-flags mask must not refuse");
+          "the record tools/app_bundle.py wrote validates — including ENV_CKPT_FLAG_FROM_BUNDLE, which the known-flags mask must not refuse");
+    CHECK((r.flags & ENV_CKPT_FLAG_FROM_BUNDLE) != 0 &&
+          r.sequence != LOCAL_SEQ &&
+          r.n_regions == ENV_CKPT_MAX_REGIONS && r.n_tasks == 2,
+          "the input is a WARM record (marked, three regions, two sidecar tasks) whose sequence this boot does not claim");
 
     /* ── 1. A record that re-keys cleanly is admitted, and still writes ──── */
     {

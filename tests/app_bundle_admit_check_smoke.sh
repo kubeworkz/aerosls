@@ -7,7 +7,8 @@
 # untouched copy. Every tooth names the claim it removes.
 #
 # The copy is deliberately narrow: the check reads the Makefile, the gate, the
-# record layer and its own host test — nothing else. Copying the whole tree
+# record layer, its own host test and the bundle tool that writes the gate's
+# input — nothing else. Copying the whole tree
 # (with the ISOs and archives) took minutes on this host and proved nothing
 # extra.
 #
@@ -21,9 +22,10 @@ trap 'rm -rf "$W"' EXIT
 
 copy_tree() {
     rm -rf "$W/t"
-    mkdir -p "$W/t/tests" "$W/t/drivers" "$W/t/kernel"
+    mkdir -p "$W/t/tests" "$W/t/drivers" "$W/t/kernel" "$W/t/tools"
     cp -a "$ROOT/Makefile" "$W/t/Makefile" || return 1
     cp -a "$ROOT"/kernel/*.c "$ROOT"/kernel/*.h "$W/t/kernel/" 2>/dev/null
+    cp -a "$ROOT/tools/app_bundle.py" "$W/t/tools/" || return 1
     cp -a "$ROOT/tests/app_bundle_admit_host_test.c" \
           "$ROOT/tests/partition_host_stubs.h" \
           "$ROOT/tests/app_bundle_admit_check.sh" "$W/t/tests/" || return 1
@@ -90,6 +92,15 @@ tooth "the known-flags mask no longer names the bundle mark" \
 copy_tree
 sed -i '/kernel\/app_bundle_admit\.c/d' "$W/t/Makefile"
 tooth "the Makefile stops building the gate" "not in the Makefile's X86_C_SRC"
+
+# ── 5. The host test stops being given the tool's record ─────────────────
+# This is the tooth for the change itself: without the extracted record the
+# test has no input, and it must refuse rather than fall back to a record it
+# built in C. (The substitute path is a directory, so the read cannot succeed
+# by accident.)
+copy_tree
+sed -i 's|/out/record.bin||' "$W/t/tests/app_bundle_admit_check.sh"
+tooth "the host test is no longer handed the tool's record" "cannot read a"
 
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: A2's refusal skeleton has a tooth that does not bite"
