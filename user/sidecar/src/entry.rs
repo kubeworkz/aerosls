@@ -536,6 +536,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         .iter()
         .find(|c| c.name.is_empty() && c.ty == CAP_CHAN)
         .map(|c| c.slot);
+    // The pair's OTHER unnamed end: the write end back to init. A1d's
+    // store-read notice goes out on it, so init writes its marker only after
+    // the app has read the store once.
+    let parent_w = bib
+        .caps()
+        .iter()
+        .find(|c| c.name.is_empty() && c.ty == CAP_CHAN_W)
+        .map(|c| c.slot);
+    crate::linux::set_parent_chan(parent_w);
 
     // NOTE: nettest is now run via init.rc (applet ctx.net() path),
     // not via raw syscalls in the event loop.  The set_net() call

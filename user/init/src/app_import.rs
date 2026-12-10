@@ -97,6 +97,14 @@ pub const STORE_MARKER_OFF: u64 = 4096;
 /// Where init maps its own cap over the region to write the marker. High in
 /// the user half, clear of the image (0x400000000000) and the heap.
 const STORE_MAP_VA: u64 = 0x0000_5000_0000_0000;
+/// The sidecar's notice that the app has read the store at the marker's
+/// offset (user/sidecar/src/app_launch.rs's `MSG_STORE_READ`). It arrives on
+/// the launch channel's reverse end, and init writes the marker only after it
+/// — so the app's first read is zero BY CONSTRUCTION, not by a timer.
+const MSG_STORE_READ: u32 = 0x0008;
+/// The longest wait for that notice. A timeout still writes the marker (so the
+/// app can finish and exit) but says the order is unproven.
+const STORE_READ_WAIT_NS: u64 = 5_000_000_000;
 
 /// The launch message: tag, 48-byte header (magic u32, total u32, offset u32,
 /// extent_len u32, name_len u32, reserved u32, name 24 bytes), then the image
@@ -435,6 +443,27 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     // by init into the same frames the sidecar serves — no kernel copy, no
     // second buffer, nothing the app's read could be a snapshot of.
     if mapped {
+        // Wait for the app's own first read at the marker's offset. The
+        // sidecar serves that read and sends the notice on the reverse end of
+        // this channel, so when init writes next, the zero the app printed can
+        // only be pre-write state — and its poll then sees the change.
+        let mut notice = [0u8; 8];
+        let deadline = RealKernel.now_ns() + STORE_READ_WAIT_NS;
+        let ordered = match posix.recv_msg_deadline(&mut notice, deadline) {
+            Ok(tag) if tag == MSG_STORE_READ => true,
+            Ok(tag) => {
+                log_fmt(format_args!(
+                    "[APP] store marker: unexpected notice tag 0x{:x}\n", tag
+                ));
+                false
+            }
+            Err(e) => {
+                log_fmt(format_args!(
+                    "[APP] store marker: no read notice ({}), the order is not proven\n", e
+                ));
+                false
+            }
+        };
         // SAFETY: cap_map mapped the region's pages at STORE_MAP_VA, and
         // offset 4096 is page 1 of that mapping; the region stays allocated
         // for the boot, so the frames cannot leave under this store.
@@ -444,10 +473,17 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
                 STORE_MARKER,
             );
         }
-        log_fmt(format_args!(
-            "[APP] store marker written: {} bytes @offset {} (the app polls for it)\n",
-            STORE_MARKER.len(), STORE_MARKER_OFF
-        ));
+        if ordered {
+            log_fmt(format_args!(
+                "[APP] store marker written: {} bytes @offset {} after the app's first read of that offset\n",
+                STORE_MARKER.len(), STORE_MARKER_OFF
+            ));
+        } else {
+            log_fmt(format_args!(
+                "[APP] store marker written: {} bytes @offset {} WITHOUT the read notice (order unproven)\n",
+                STORE_MARKER.len(), STORE_MARKER_OFF
+            ));
+        }
         // The cap moved with the launch, but the map record is keyed by the
         // slot it was made from, so the kernel can still take the mapping
         // down; a refusal here leaves init's alias in place, nothing more.

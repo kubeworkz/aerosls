@@ -12,12 +12,15 @@
  *
  *   1. offset 0, 8 bytes. The fixture extent is byte i = (i*29 + 17) & 0xFF,
  *      so this is 112e4b6885a2bfdc: the bundle's own files.
- *   2. offset 4096, 8 bytes, POLLED until it is not zero: the boot writes
- *      "LIVESTOR" there after this app was launched. The import left that
- *      page zeroed and the extent ends at 4096, so these bytes can only be
- *      the boot's later write into the store — read back through the same
- *      open fd. A one-time copy of the extent would answer 0 (EOF) here and
- *      print SHORT; a snapshot that never changes would print NONE.
+ *   2. offset 4096, 8 bytes, read ONCE and printed as "before": the import
+ *      left that page zeroed, so this is eight zeros. It is printed, not
+ *      dropped, because the gate needs to see that the marker was NOT there
+ *      yet when the app first looked.
+ *   3. the same offset, POLLED through the same open fd until it is not
+ *      zero: the boot writes "LIVESTOR" there after this app is launched, so
+ *      the bytes can only come from that later write. A copy of the extent
+ *      would answer 0 (EOF) and print SHORT; a frozen view would time out
+ *      and print NONE.
  *
  * Syscalls: openat(257), read(0), lseek(8), write(1), exit_group(231) — all
  * seams the shim already answers.
@@ -74,25 +77,35 @@ _start:
     mov     $.Lline_len, %edx
     syscall
 
-    /* 2. Poll the store at offset 4096 for the marker the boot writes AFTER
-     *    the launch. The import left page 1 zeroed and the extent is 4096
-     *    bytes, so a nonzero 8 bytes there can only be the boot's own write
-     *    into the region — and the poll is why the order is not a race: the
-     *    app keeps re-reading the same open fd until the bytes appear. */
-    mov     $1000000, %r14d
-.Lpoll:
-    mov     $8, %eax
-    mov     %r12d, %edi
-    mov     $4096, %esi
-    xor     %edx, %edx
-    syscall
+    /* 2. FIRST read of offset 4096, printed as it came back. The import left
+     *    that page zeroed, and the boot writes the marker only after this app
+     *    is running, so this line is the "before" — it must be eight zeros.
+     *    If it already held the marker, the poll below would prove nothing. */
+    call    .Lread4096
     test    %rax, %rax
     js      .Lshort
-    mov     $0, %eax
-    mov     %r12d, %edi
-    mov     %r13, %rsi
-    mov     $8, %edx
+    cmp     $8, %rax
+    jne     .Lshort
+    lea     .Lbefore(%rip), %rsi
+    lea     16(%r13), %rdi
+    mov     $.Lline_len, %ecx
+    rep     movsb
+    call    .Lhex_encode
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     16(%r13), %rsi
+    mov     $.Lline_len, %edx
     syscall
+
+    /* 3. Poll the same offset through the SAME open fd until the marker
+     *    appears. This is the retry path: the bytes were not there the first
+     *    time, so seeing them now can only come from the boot's later write
+     *    into the region. */
+    mov     $1000000, %r14d
+.Lpoll:
+    call    .Lread4096
+    test    %rax, %rax
+    js      .Lshort
     cmp     $8, %rax
     jne     .Lshort
     mov     (%r13), %rax
@@ -158,6 +171,24 @@ _start:
 .Lpark:
     jmp     .Lpark
 
+/* lseek(fd, 4096, SEEK_SET) then read(fd, r13, 8); returns the read's count in
+ * rax (a negative errno stays negative). Called with r12 = fd, r13 = buffer. */
+.Lread4096:
+    mov     $8, %eax
+    mov     %r12d, %edi
+    mov     $4096, %esi
+    xor     %edx, %edx
+    syscall
+    test    %rax, %rax
+    js      .Lrdbad
+    mov     $0, %eax
+    mov     %r12d, %edi
+    mov     %r13, %rsi
+    mov     $8, %edx
+    syscall
+.Lrdbad:
+    ret
+
 /* Hex-encode the 8 bytes at r13 into 16 bytes at r13+42. Preserves nothing
  * but r13 and the callee-saved set; the caller reloads what it needs. */
 .Lhex_encode:
@@ -187,6 +218,9 @@ _start:
 .Lextent:
     .ascii  "[hello] linux app: extent ................\n"
     .set    .Lline_len, . - .Lextent
+.Lbefore:
+    .ascii  "[hello] linux app: before ................\n"
+    .set    .Lbefore_len, . - .Lbefore
 .Lmarkert:
     .ascii  "[hello] linux app: marker ................\n"
     .set    .Lmarkert_len, . - .Lmarkert

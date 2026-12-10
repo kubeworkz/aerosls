@@ -1384,6 +1384,39 @@ const FD_KIND_SOCKET: u8 = 4;
 const FD_KIND_STORE: u8 = 5;
 const LINUX_MAX_FDS: usize = 16;
 
+/// The messenger write end back to this sidecar's creator (init), and whether
+/// the store-read notice has been sent. Installed by `entry.rs` beside the
+/// receive end the launch arrives on.
+static mut PARENT_W: Option<u32> = None;
+static mut STORE_NOTIFIED: bool = false;
+
+/// Install the write end the store-read notice goes out on.
+pub fn set_parent_chan(w: Option<u32>) {
+    // SAFETY: single-threaded sidecar, called once at boot before any fd.
+    unsafe { PARENT_W = w }
+}
+
+/// Tell init the app has read the store at `off`. Sent ONCE per boot, after
+/// the bytes were copied: the read happened, so the boot's own write that
+/// follows can never be what this read saw.
+fn notify_store_read(off: u64) {
+    #[cfg(feature = "target")]
+    // SAFETY: single-threaded; the flag and the slot are set on this thread.
+    unsafe {
+        if STORE_NOTIFIED || off != crate::app_launch::STORE_MARKER_OFF {
+            return;
+        }
+        if let Some(w) = PARENT_W {
+            STORE_NOTIFIED = true;
+            use aerosls_proto::kabi::{Kernel, RealKernel};
+            let _ = RealKernel.send(w, crate::app_launch::MSG_STORE_READ, 0,
+                                    &[], &[], 0);
+        }
+    }
+    #[cfg(not(feature = "target"))]
+    let _ = off;
+}
+
 /// Serial log, as the rest of this sidecar writes it. The host build has no
 /// `entry` module (the real entry point is target-only), so the stub keeps
 /// this module part of the host-testable library.
@@ -2425,6 +2458,7 @@ fn store_read_answer(fds: &mut [FdSlot], idx: usize, want: usize) -> Answer {
                                        buf.as_mut_ptr(), n);
     }
     klog(b"[APP] store read off=", s.off as u32, b"");
+    notify_store_read(s.off);
     s.off += n as u64;
     Answer::ReplyBytes(n as u64, n, buf)
 }

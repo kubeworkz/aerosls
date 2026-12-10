@@ -79,6 +79,17 @@ pub const MAX_EXTENT: usize = 1024 * 1024;
 /// The chunk a sender can put behind the header in one 4 KiB message.
 pub const CHUNK_BYTES: usize = 4096 - HEADER_BYTES;
 
+/// The one-byte notice the fd class sends init when the app first reads the
+/// store at the marker's offset. It is what makes the boot's write come AFTER
+/// the app's first read by construction, not by a timer: init waits for this
+/// before it writes the marker (A1d).
+pub const MSG_STORE_READ: u32 = 0x0008;
+
+/// The offset the notice keys on: the store page the boot writes its marker
+/// into after the launch. Mirrored by user/init/src/app_import.rs's
+/// `STORE_MARKER_OFF` — 4096 is past the fixture's 4096-byte extent.
+pub const STORE_MARKER_OFF: u64 = 4096;
+
 /// Where the app finds its store. The POSIX fd class resolves this path to the
 /// store view rather than to a VFS file: every read is served from the granted
 /// region at the moment of the read, so a later store write is visible and a
