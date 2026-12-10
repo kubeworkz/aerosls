@@ -471,6 +471,18 @@ int env_payload_restore(uint32_t partition, uint32_t index,
 /* 1 when a valid directory entry exists for this identity. */
 int env_payload_present(uint32_t partition, uint32_t index);
 
+/* ─── A2: the slots this boot's directory already names ─────────────────────
+ * Fills `out[0..cap)` with the slot numbers of every VALID directory entry
+ * and returns how many there are (the count is returned whether or not the
+ * buffer was big enough). An absent or unreadable directory answers 0: it
+ * names no payload, the same answer the capture gives it.
+ *
+ * The importer needs this because a slot it takes must be free BOTH in the
+ * directory (a blob exists there) and of the boot-local claims an import
+ * holds (kernel/env_payload_slots.h) — and only this layer can read the
+ * directory. */
+int env_payload_used_slots(uint32_t* out, uint32_t cap);
+
 /* The last refusal and its rendering (the code is the contract; the text
  * exists so the serial transcript says why the contents did not come
  * back). */
