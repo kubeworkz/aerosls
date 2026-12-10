@@ -1032,11 +1032,12 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 let mut mc = [aerosls_proto::kabi::GrantedCap::default(); 1];
                 if let Ok(rr) = RealKernel.recv(pr, &mut m, &mut mc) {
                     if rr.kind == aerosls_proto::CH_KIND_MSG && rr.len > 0 {
-                        if let Some((image, name, nlen)) = app_asm.feed(&m[..rr.len]) {
-                            let name = core::str::from_utf8(&name[..nlen]).unwrap_or("app");
-                            klog(b"[APP] launch received", image.len() as u32, b"bytes");
+                        if let Some(assembled) =
+                            app_asm.feed(&m[..rr.len], mc[0].base, mc[0].len)
+                        {
+                            klog(b"[APP] launch received", assembled.image.len() as u32, b"bytes");
                             match crate::app_launch::spawn(
-                                &RealKernel, &mut booted.proc.vfs, &image, name,
+                                &RealKernel, &mut booted.proc.vfs, assembled,
                             ) {
                                 Ok((r, _w)) => {
                                     app_launched = true;

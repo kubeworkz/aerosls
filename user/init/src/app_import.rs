@@ -63,7 +63,7 @@
 //! releases what it allocated — a refused import leaves no frames held and no
 //! store behind.
 
-use aerosls_proto::kabi::{Kernel, RealKernel, ERR_NOMEM};
+use aerosls_proto::kabi::{Kernel, RealKernel, SendCap, ERR_NOMEM};
 use aerosls_proto::manifest::{parse_manifest, HEADER_LEN};
 use core::fmt::Write as _;
 
@@ -84,12 +84,15 @@ pub const APP_EXTENT_INDEX: u32 = 7;
 /// A packed 310 manifest is a few hundred bytes; 4 KiB is the ceiling.
 const MANIFEST_MAX: usize = 4096;
 
-/// The launch message: tag, 40-byte header (magic u32, total u32, offset u32,
-/// name_len u32, name 24 bytes), then the image chunk. Mirrored by
-/// user/sidecar/src/app_launch.rs — the two ends of one wire.
+/// The launch message: tag, 48-byte header (magic u32, total u32, offset u32,
+/// extent_len u32, name_len u32, reserved u32, name 24 bytes), then the image
+/// chunk. The first message also carries a READ-only MEM cap over the store
+/// region. Mirrored by user/sidecar/src/app_launch.rs — the two ends of one
+/// wire.
 pub const MSG_APP_LAUNCH: u32 = 0x0007;
 const MAGIC: u32 = 0x5050_4141; /* "AAPP" little-endian */
-const HEADER_BYTES: usize = 40;
+const HEADER_BYTES: usize = 48;
+const NAME_OFFSET: usize = 24;
 const NAME_MAX: usize = 24;
 const CHUNK_BYTES: usize = 4096 - HEADER_BYTES;
 
@@ -337,6 +340,21 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     let nlen = app_name.len().min(NAME_MAX);
     name[..nlen].copy_from_slice(&app_name.as_bytes()[..nlen]);
 
+    // The app has no cap for the store, and this sidecar cannot read the
+    // region it holds either (a cap is not a mapping). The way the files
+    // reach the app is therefore a GRANT: a READ-only view of the store
+    // region crosses with the first launch message, the kernel maps it into
+    // the POSIX sidecar (its grant hook), and the sidecar publishes it as a
+    // file the app can open. The extent's length is the bundle's, not the
+    // region's — the rest of the store is untouched and unpublished.
+    let extent_send = SendCap {
+        slot: extent_cap as u32,
+        offset: 0,
+        len: APP_EXTENT_BYTES as u32,
+        rights: 0x01, // R only
+        flags: 0x00,  // transient (default)
+    };
+
     let total = image_len as usize;
     let mut off = 0usize;
     let mut chunks = 0u32;
@@ -346,10 +364,18 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
         msg[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         msg[4..8].copy_from_slice(&(total as u32).to_le_bytes());
         msg[8..12].copy_from_slice(&(off as u32).to_le_bytes());
-        msg[12..16].copy_from_slice(&(nlen as u32).to_le_bytes());
-        msg[16..16 + nlen].copy_from_slice(&name[..nlen]);
+        msg[12..16].copy_from_slice(&extent_len.to_le_bytes());
+        msg[16..20].copy_from_slice(&(nlen as u32).to_le_bytes());
+        msg[NAME_OFFSET..NAME_OFFSET + nlen].copy_from_slice(&name[..nlen]);
         msg[HEADER_BYTES..].copy_from_slice(&image[off..off + n]);
-        if let Err(e) = posix.request(MSG_APP_LAUNCH, &msg) {
+        let sent = if off == 0 {
+            // The first message carries the extent grant with it, so the
+            // sidecar has the bytes before it publishes the file.
+            posix.send_with_cap(MSG_APP_LAUNCH, &msg, &extent_send)
+        } else {
+            posix.request(MSG_APP_LAUNCH, &msg)
+        };
+        if let Err(e) = sent {
             unwind(extent_base, extent_cap, extent_len != 0);
             log_fmt(format_args!("[APP] launch refused: send failed ({})\n", e));
             return Err(ERR_NOMEM);
@@ -359,6 +385,10 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
     }
 
     log_fmt(format_args!(
+        "[APP] extent handed to the POSIX sidecar: {} bytes (R cap over the store region)\n",
+        extent_len
+    ));
+    log_fmt(format_args!(
         "[APP] launch sent: {} chunk(s), {} bytes to the POSIX sidecar\n",
         chunks, total
     ));
@@ -367,7 +397,7 @@ pub fn import_and_launch(posix: Option<&InitChannel<RealKernel>>) -> Result<u32,
 
 // The header length is part of the wire both ends share; a change here is a
 // change to user/sidecar/src/app_launch.rs, and the boot gate's line.
-const _: () = assert!(HEADER_BYTES == 40);
+const _: () = assert!(HEADER_BYTES == 48);
 const _: () = assert!(CHUNK_BYTES <= 4096);
-const _: () = assert!(HEADER_BYTES == 16 + NAME_MAX);
+const _: () = assert!(HEADER_BYTES == NAME_OFFSET + NAME_MAX);
 const _: () = assert!(HEADER_LEN == 24);

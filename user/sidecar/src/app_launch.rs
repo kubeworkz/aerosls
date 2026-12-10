@@ -1,4 +1,5 @@
-//! app_launch.rs — App-Bundles A1: run an IMPORTED app from this sidecar.
+//! app_launch.rs — App-Bundles A1: run an IMPORTED app from this sidecar,
+//! with the files its bundle carried.
 //!
 //! A1's first shape spawned the bundle's flat SLS image through 310, inside
 //! init. That cannot work for a Linux app: a LINUX-personality child forwards
@@ -10,13 +11,24 @@
 //!
 //! ─── The crossing ─────────────────────────────────────────────────────────
 //! init imports the bundle (SYS_SLS_APP_IMPORT, 330), which stages the image
-//! into a buffer INIT owns, and sends those bytes here over the messenger
-//! channel its create returned. A message payload is bounded at
-//! CAP_MSG_MAX_PAYLOAD (4096), so the transfer is chunked: a fixed header,
-//! then the bytes at their offset. This module reassembles them into ONE
-//! heap allocation — the budget region is identity-mapped (the kernel reads
-//! `image_kaddr` as a physical address), so the buffer's own address is the
-//! address the create copies from.
+//! AND the extent into memory init owns, and sends them here over the
+//! messenger channel its create returned. A message payload is bounded at
+//! CAP_MSG_MAX_PAYLOAD (4096), so the image transfer is chunked: a fixed
+//! header, then the bytes at their offset. This module reassembles them into
+//! ONE heap allocation — the budget region is identity-mapped (the kernel
+//! reads `image_kaddr` as a physical address), so the buffer's own address is
+//! the address the create copies from.
+//!
+//! ─── The extent ───────────────────────────────────────────────────────────
+//! The bundle's files are its extent, and the extent is a store attached to
+//! INIT's partition — a region the app has no cap for. init therefore grants
+//! this sidecar a READ-only MEM cap over that region on the first launch
+//! message. The kernel identity-maps a granted MEM cap into the receiver
+//! (kernel/cap.c's grant hook), so the bytes are readable here at the cap's
+//! base. This module publishes them as `/tmp/app.extent` in the sidecar's
+//! VFS — the file the app opens. The child's fd class is this sidecar's VFS,
+//! so a file in it is reachable to the app with no extra authority: the child
+//! still holds zero caps.
 //!
 //! ─── What the child gets ──────────────────────────────────────────────────
 //! A zero-capability manifest, like every E7 spawn: the child's table holds
@@ -35,7 +47,7 @@ use aerosls_proto::manifest::{
     ManifestCap, HEADER_LEN, MAX_MANIFEST_CAPS,
 };
 use aerosls_proto::kabi::Kernel;
-use aerosls_vfs::{BufferAlloc, Vfs};
+use aerosls_vfs::{BufferAlloc, Vfs, O_CREAT, O_RDWR, O_TRUNC};
 
 use crate::linux::LINUX_DEFAULT_ENV;
 
@@ -46,17 +58,25 @@ use crate::entry::klog;
 /// — one number, two crates, pinned by the boot gate's line).
 pub const MSG_APP_LAUNCH: u32 = 0x0007;
 
-/// Payload header: magic u32, total u32, offset u32, name_len u32,
-/// name (24 bytes, NUL-padded). The chunk's bytes follow.
+/// Payload header: magic u32, total u32, offset u32, extent_len u32,
+/// name_len u32, reserved u32, name (24 bytes, NUL-padded). The image chunk's
+/// bytes follow.
 pub const MAGIC: u32 = 0x5050_4141; /* "AAPP" little-endian */
-pub const HEADER_BYTES: usize = 40;
+pub const HEADER_BYTES: usize = 48;
+pub const NAME_OFFSET: usize = 24;
 pub const NAME_MAX: usize = 24;
 /// A small static ELF with slack; the bundle's image is 4.7 KiB today and a
 /// larger one is refused by name rather than silently truncated.
 pub const MAX_IMAGE: usize = 16 * 1024;
+/// The published extent's ceiling: one whole store region. Larger is refused
+/// rather than read past the grant.
+pub const MAX_EXTENT: usize = 1024 * 1024;
 
 /// The chunk a sender can put behind the header in one 4 KiB message.
 pub const CHUNK_BYTES: usize = 4096 - HEADER_BYTES;
+
+/// Where the app finds the files its bundle carried.
+pub const EXTENT_PATH: &str = "/tmp/app.extent";
 
 /// The child's layout, mirrored from the kernel's create-side arithmetic
 /// (kernel/cap.c steps 5-6) — the twin discipline of e7_candidate.rs.
@@ -65,24 +85,52 @@ const HEAP_GUARD_BYTES: u64 = 4096;
 const MEM_BUDGET_BYTES: u64 = 64 * 1024;
 const STACK_BUDGET_BYTES: u64 = 16 * 1024;
 
+/// What the last chunk completes into.
+pub struct Assembled {
+    pub image: Vec<u8>,
+    pub name: [u8; NAME_MAX],
+    pub name_len: usize,
+    pub extent_len: u32,
+    pub extent_base: u64,
+    pub extent_cap_len: u64,
+}
+
 /// Reassembles the image from the chunks init sends.
 pub struct Assembler {
     total: u32,
     got: u32,
     name: [u8; NAME_MAX],
     name_len: usize,
+    extent_len: u32,
+    extent_base: u64,
+    extent_cap_len: u64,
     image: Option<Vec<u8>>,
 }
 
 impl Assembler {
     pub fn new() -> Self {
-        Self { total: 0, got: 0, name: [0; NAME_MAX], name_len: 0, image: None }
+        Self {
+            total: 0,
+            got: 0,
+            name: [0; NAME_MAX],
+            name_len: 0,
+            extent_len: 0,
+            extent_base: 0,
+            extent_cap_len: 0,
+            image: None,
+        }
     }
 
-    /// Take one message payload. Returns the image and its name once the last
-    /// byte has arrived; `None` while more are owed, and also `None` after a
-    /// refusal (logged, transfer dropped — the next chunk starts over).
-    pub fn feed(&mut self, payload: &[u8]) -> Option<(Vec<u8>, [u8; NAME_MAX], usize)> {
+    /// Take one message payload and the grant that came with it. Returns the
+    /// assembled image once the last byte has arrived; `None` while more are
+    /// owed, and also `None` after a refusal (logged, transfer dropped — the
+    /// next chunk starts over).
+    pub fn feed(
+        &mut self,
+        payload: &[u8],
+        grant_base: u64,
+        grant_len: u64,
+    ) -> Option<Assembled> {
         if payload.len() < HEADER_BYTES {
             self.drop_and_log(b"[APP] launch refused: short header");
             return None;
@@ -90,7 +138,8 @@ impl Assembler {
         let magic = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
         let total = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
         let off = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
-        let name_len = u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]])
+        let extent_len = u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]);
+        let name_len = u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]])
             as usize;
         let data = &payload[HEADER_BYTES..];
 
@@ -113,7 +162,11 @@ impl Assembler {
             self.got = 0;
             self.name = [0; NAME_MAX];
             self.name_len = name_len;
-            self.name[..name_len].copy_from_slice(&payload[16..16 + name_len]);
+            self.name[..name_len]
+                .copy_from_slice(&payload[NAME_OFFSET..NAME_OFFSET + name_len]);
+            self.extent_len = extent_len;
+            self.extent_base = grant_base;
+            self.extent_cap_len = grant_len;
             self.image = Some(alloc::vec![0u8; total as usize]);
         } else if self.image.is_none() || self.total != total {
             self.drop_and_log(b"[APP] launch refused: chunk without its first");
@@ -135,11 +188,17 @@ impl Assembler {
         }
 
         let image = self.image.take()?;
-        let name = self.name;
-        let name_len = self.name_len;
+        let out = Assembled {
+            image,
+            name: self.name,
+            name_len: self.name_len,
+            extent_len: self.extent_len,
+            extent_base: self.extent_base,
+            extent_cap_len: self.extent_cap_len,
+        };
         self.total = 0;
         self.got = 0;
-        Some((image, name, name_len))
+        Some(out)
     }
 
     fn drop_and_log(&mut self, why: &[u8]) {
@@ -156,18 +215,69 @@ impl Default for Assembler {
     }
 }
 
-/// Plant the received image and spawn it through the real 328 path. The
-/// buffer is the heap allocation the image already lives in (identity-mapped
-/// budget memory), so no second copy happens.
+/// Publish the imported extent at `EXTENT_PATH`, read through the READ-only
+/// MEM cap init granted. The cap is identity-mapped into this address space
+/// by the kernel's grant path (kernel/cap.c), so its base is readable here.
+fn publish_extent<K: Kernel, A: BufferAlloc>(
+    vfs: &mut Vfs<K, A>,
+    base: u64,
+    len: u32,
+    cap_len: u64,
+) -> Result<(), i32> {
+    if len == 0 {
+        return Ok(());
+    }
+    if base == 0 || len as u64 > cap_len || len as usize > MAX_EXTENT {
+        log_tag(b"[APP] extent refused: cap too small", len);
+        return Err(-4);
+    }
+    // The grant is a MEM cap the kernel mapped into this table; reading it is
+    // the whole point of the grant.
+    let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
+
+    let fd = match vfs.open(0, EXTENT_PATH, O_CREAT | O_RDWR | O_TRUNC, 0o644) {
+        Ok(fd) => fd,
+        Err(_) => {
+            log_tag(b"[APP] extent refused: no VFS file", 0);
+            return Err(-5);
+        }
+    };
+    let mut off = 0usize;
+    while off < bytes.len() {
+        match vfs.write(0, fd, &bytes[off..]) {
+            Ok(0) => break,
+            Ok(n) => off += n,
+            Err(_) => {
+                let _ = vfs.close(0, fd);
+                log_tag(b"[APP] extent refused: write failed", off as u32);
+                return Err(-6);
+            }
+        }
+    }
+    let _ = vfs.close(0, fd);
+    log_tag(b"[APP] extent published", len);
+    Ok(())
+}
+
+/// Plant the received image, publish its extent, and spawn the app through
+/// the real 328 path. The buffer is the heap allocation the image already
+/// lives in (identity-mapped budget memory), so no second copy happens.
 pub fn spawn<K: Kernel, A: BufferAlloc>(
     k: &K,
     vfs: &mut Vfs<K, A>,
-    image: &[u8],
-    name: &str,
+    a: Assembled,
 ) -> Result<(u32, u32), i32> {
+    let image = &a.image[..];
     if image.is_empty() {
         return Err(-1);
     }
+    let name = core::str::from_utf8(&a.name[..a.name_len]).unwrap_or("app");
+
+    // The files first: a child that starts before its extent is published
+    // would see a missing file, and "it was there a moment later" is not a
+    // claim this launch makes.
+    publish_extent(vfs, a.extent_base, a.extent_len, a.extent_cap_len)?;
+
     let image_kaddr = image.as_ptr() as u64;
 
     // §3.5 as construction: zero capability records — the child's table will

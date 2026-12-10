@@ -28,6 +28,15 @@
 #      through 310: `[APP] launch received ... bytes`, `[APP] launched 328
 #      ch_r=...` and the kernel's `[SIDECAR] PID ... 'aerosls.app.hello.0'
 #      released` are all on the boot. init never creates the app itself.
+#   M. The app REACHED its bundle's files. init sent a READ-only MEM cap over
+#      the store region (`[APP] extent handed to the POSIX sidecar: 4096
+#      bytes`), the sidecar published those bytes as `/tmp/app.extent`
+#      (`[APP] extent published00001000`), and the app opened that file,
+#      read its first 8 bytes and wrote them as hex:
+#      `[hello] linux app: extent 112e4b6885a2bfdc`. That prefix is the
+#      fixture's own definition (byte i = (i*29 + 17) & 0xFF), so a pass
+#      means the app read the imported bytes, not some other file. A missing
+#      file is a named MISSING line, and this clause refuses it.
 #   F. No `[BUNDLE] import refused` line anywhere EXCEPT the cap-gate tooth.
 #   G. The cap gate refuses a destination no cap covers, on BOTH halves: the
 #      boot shows `[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000
@@ -209,6 +218,17 @@ grep -a -q '\[APP\] app running ch_r=' "$LOG" \
 grep -a -q "\[SIDECAR\] PID [0-9]* 'aerosls.app.hello.0' released" "$LOG" \
     || { show_tail; fail "L/create: the kernel did not create 'aerosls.app.hello.0'"; }
 
+# M. The app reached the extent its bundle carried.
+grep -a -q '\[APP\] extent handed to the POSIX sidecar: 4096 bytes' "$LOG" \
+    || { show_tail; fail "M/grant: init did not hand the store region to the POSIX sidecar"; }
+extent_hex="$(printf '%08X' 4096)"
+grep -a -q "\[APP\] extent published$extent_hex" "$LOG" \
+    || { show_tail; fail "M/publish: the POSIX sidecar did not publish the 4096-byte extent"; }
+grep -a -q '\[hello\] linux app: extent MISSING' "$LOG" \
+    && { show_tail; fail "M/missing: the app could not open /tmp/app.extent"; }
+grep -a -q '\[hello\] linux app: extent 112e4b6885a2bfdc' "$LOG" \
+    || { show_tail; fail "M/read: the app did not read the extent's first 8 bytes (112e4b6885a2bfdc)"; }
+
 # G. The cap gate refused the uncovered probe destinations (checked before F,
 #    because those lines ARE `import refused` lines by design).
 for part in 'manifest dst 0x1000' 'image dst 0x1000'; do
@@ -259,10 +279,11 @@ echo "C OK: kernel verified it and staged manifest 236 + image $img_bytes (diges
 echo "D OK: init staged the manifest and handed all $img_bytes bytes to the POSIX sidecar"
 echo "E OK: the imported app ran — '[hello] linux app: starting' once, '... done'"
 echo "L OK: the POSIX sidecar spawned it through 328 and tracked it"
+echo "M OK: the extent reached the app — it read 112e4b6885a2bfdc from /tmp/app.extent"
 echo "G OK: the cap gate refused both uncovered probe addresses (AB_REFUSE_CAP)"
 echo "H OK: the cap gate refused an over-quota image range (AB_REFUSE_CAP image dst $overq_dst)"
 echo "I OK: the bundle carried a 4096-byte extent and the store was attached (1 MiB, partition 0 index 7)"
 echo "J OK: the staged extent (4096 B) was written through the attached store"
 echo "K OK: a taken store index is refused by name (AB_REFUSE_STORE), and init's index 7 is the boot's only store"
 echo "F OK: no other import refusal"
-echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, handed to POSIX, spawned via 328, app ran)"
+echo "app_bundle_import_check: OK (bound, verified, staged, store attached, extent persisted, handed to POSIX, spawned via 328, app ran, extent reachable)"
