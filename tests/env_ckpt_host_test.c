@@ -374,7 +374,10 @@ int main(void) {
           "the FULL refusal reads as the table being full");
 
     /* ── 14. A flag this build does not know is refused, not skipped ────── */
-    bad = good_record(3, 0); bad.flags = 0x0004u;   /* not QUIESCED, not PAUSED */
+    /* 0x0004 is ENV_CKPT_FLAG_FROM_BUNDLE (A2), so the unknown bit is 0x0008:
+     * a bit no definition claims. 0x0004 was this clause's fixture until the
+     * flag was defined, and it then stopped testing "unknown". */
+    bad = good_record(3, 0); bad.flags = 0x0008u;   /* not a defined flag */
     CHECK(env_ckpt_valid(&bad) == ENV_CKPT_REFUSE_BAD_FLAGS,
           "an unknown flag bit is refused (a record whose meaning is partly unknown cannot be vouched for)");
 
