@@ -63,6 +63,11 @@
 # every E3 pack -- and the exemption is the file the record NAMES, not one
 # special path.
 #
+# The O tooth holds the refusal that keeps a bare `repack-bootimage` away from
+# the SHIPPED archive: delete it in the copy and a hand repack would stamp the
+# previous binaries with the sources this tree now holds, an archive B, H and K
+# all pass. The tooth requires the guard to exit 1 naming O.
+#
 # The N teeth hold the E3 pack's OWN four files to the one-run rule wherever
 # they exist: the two E3 stamps must be fields of a record that recomputes to
 # the E3 archive, so a hand-refreshed E3 stamp or a hand-written E3 record
@@ -835,6 +840,26 @@ else
     printf '%s\n' "$out" | sed 's/^/      /'
     failed=$((failed + 1))
 fi
+
+# ── O. a bare repack cannot stamp the shipped archive ─────────────────────
+# The refusal is what stops a hand `make repack-bootimage` from stamping the
+# binaries a previous build left with the sources this tree now holds. Delete
+# it and B, H and K all agree with that archive -- the sources are the ones the
+# stamp names, the bytes are the ones that were packed, and one run wrote all
+# three files. Only O can name it, so this tooth is the one that keeps the
+# refusal from being deleted as "just a test shortcut".
+seed "$W/o1"
+python3 - "$W/o1/Makefile" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+start = next(i for i, l in enumerate(lines) if '= "$(SIDECAR_SHIPPED_CPIO)"' in l)
+end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "fi")
+assert start < end, "the shipped-archive refusal was not found to delete"
+del lines[start:end + 1]
+open(p, "w").write("\n".join(lines))
+PY
+tooth "O: the shipped-archive refusal is deleted, so a bare repack may stamp sidecars.cpio" O "$W/o1"
 
 # ── The vacuity control ───────────────────────────────────────────────────
 # Without this arm a guard that failed unconditionally would pass every tooth
