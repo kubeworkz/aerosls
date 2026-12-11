@@ -44,6 +44,7 @@ pub mod heap;
 pub mod posix_manifest;
 pub mod ramdisk_manifest;
 pub mod net_manifest;
+pub mod wasm_manifest;
 
 #[cfg(feature = "target")]
 mod entry;

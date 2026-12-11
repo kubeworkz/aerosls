@@ -1,57 +1,77 @@
 //! The sidecar entry point over the real kernel ABI (cargo feature `target`).
 //!
 //! 1. crt0 (`src/crt0.S`, at address 0 by wasm.ld) hands us the BootInfo
-//!    pointer in `rdi`. This first image ignores it: the module needs no
-//!    capability, no channel and no device.
-//! 2. Install the static heap. `wasmi` needs an allocator the moment it
-//!    parses a module (the arena, the store, the module's evidence), and a
-//!    sidecar has no allocator unless it makes one. The arena lives in
-//!    `.bss`; the kernel's loader zeroes it, so it starts empty.
-//! 3. Run the hand-encoded module and write ONE line — `[wasm] PASS` with
+//!    pointer in `rdi`.
+//! 2. Find the `budget` MEM cap and make the region it names the heap. This
+//!    is the e1000 driver's pattern, for the same reason: a sidecar's memory
+//!    is the budget the kernel stamped at create, identity-mapped at its
+//!    physical base, and a fixed `.bss` arena is a size the manifest cannot
+//!    negotiate. `wasmi` needs an allocator the moment it parses a module
+//!    (the arena, the store, the module's own evidence), so the region must
+//!    outlast the run.
+//! 3. A region below [`HEAP_FLOOR`] is a NAMED failure before anything is
+//!    built: `[wasm] FAIL: budget too small: ...`. The same is true if the
+//!    arena runs out mid-run — the allocator writes `[wasm] FAIL: heap
+//!    exhausted: ...` before it answers null. Both lines exist so a boot log
+//!    says WHICH size was too small, instead of a bare allocation abort.
+//! 4. Run the hand-encoded module and write ONE line — `[wasm] PASS` with
 //!    the guest's own arithmetic — to the kernel serial log
 //!    (`SYS_SLS_SERIAL_WRITE`, 165), the line a boot gate can grep.
-//! 4. A failure writes `[wasm] FAIL: <reason>` and `#UD`s, so the kernel
+//! 5. A failure writes `[wasm] FAIL: <reason>` and `#UD`s, so the kernel
 //!    kills the process instead of leaving a half-built runtime parked. A
 //!    successful run yields (`SYS_YIELD`, 300) forever: an idle sidecar must
 //!    not spin, and v1 has nothing to serve yet.
 
+use aerosls_proto::bootinfo::BootInfo;
+use aerosls_proto::kabi::CAP_MEM;
+
 use crate::encoded::ADD_MODULE;
 use crate::engine::run_add;
+use crate::HEAP_FLOOR;
 
 /// Kernel serial log (`SYS_SLS_SERIAL_WRITE`, 165) — the boot log a gate greps.
 const SYS_SERIAL_WRITE: u64 = 165;
 /// `SYS_YIELD` (300) — the v1 idle loop's pace.
 const SYS_YIELD: u64 = 300;
 
-/// The heap `wasmi` allocates from: a fixed `.bss` arena. 1 MiB holds the
-/// interpreter's arena for the small modules this sidecar runs today. It is
-/// deliberately static — sizing it from a budget MEM cap is the manifest
-/// step this crate has not taken yet, and a fixed arena that runs out is a
-/// `[wasm] FAIL: out of memory` line, not a silent truncation.
-const HEAP_BYTES: usize = 1024 * 1024;
-
+/// The allocator over the budget region: a bump pointer, because wasmi frees
+/// only at teardown and this sidecar runs one module, once. `base` 0 means
+/// "not initialised", which cannot happen after `rust_entry` refuses a BIB
+/// with no budget cap.
 struct Bump {
+    base: usize,
+    len: usize,
     used: usize,
 }
 
 impl Bump {
     const fn new() -> Self {
-        Bump { used: 0 }
+        Bump { base: 0, len: 0, used: 0 }
+    }
+    unsafe fn init(&mut self, base: usize, len: usize) {
+        self.base = base;
+        self.len = len;
+        self.used = 0;
     }
     unsafe fn alloc(&mut self, size: usize, align: usize) -> *mut u8 {
         let a = align.max(1);
         let used = (self.used + a - 1) & !(a - 1);
         let end = used.checked_add(size).unwrap_or(usize::MAX);
-        if end > HEAP_BYTES {
+        if self.base == 0 || end > self.len {
+            // Named: this is the line a short budget must produce. The panic
+            // that follows (alloc's handler) says the same thing in its own
+            // words; this one carries the numbers.
+            klog_fmt(core::format_args!(
+                "[wasm] FAIL: heap exhausted: used {:#x} of {:#x} budget bytes, wanted {:#x} more\n",
+                self.used, self.len, size
+            ));
             return core::ptr::null_mut();
         }
         self.used = end;
-        core::ptr::addr_of_mut!(ARENA).cast::<u8>().add(used)
+        (self.base as *mut u8).add(used)
     }
 }
 
-#[allow(static_mut_refs)]
-static mut ARENA: [u8; HEAP_BYTES] = [0u8; HEAP_BYTES];
 static mut HEAP: Bump = Bump::new();
 
 struct BumpAlloc;
@@ -163,11 +183,42 @@ fn die(reason: core::fmt::Arguments) -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn rust_entry(_bib_ptr: *const u8) -> ! {
+#[allow(static_mut_refs)]
+pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     klog!(
         "[wasm] rust_entry (wasm.wasm.0) — wasmi {} interpreter, no JIT\n",
         "0.31"
     );
+
+    // ── the heap is the budget MEM cap, not a .bss array ─────────────────
+    // The kernel stamped this region's size at create, and the manifest is
+    // where a size belongs: a sidecar that asks for 8 MiB gets 8 MiB, and one
+    // that gets 32 KiB learns it in one named line.
+    let bib = match unsafe { BootInfo::from_raw(bib_ptr) } {
+        Ok(b) => b,
+        Err(e) => die(core::format_args!("BIB parse error: {e:?}")),
+    };
+    let Some(budget) = bib.find_cap(CAP_MEM, "budget") else {
+        die(core::format_args!("no budget MEM cap in the BIB"));
+    };
+    if budget.base == 0 {
+        die(core::format_args!("budget MEM cap has no base address"));
+    }
+    let len = match usize::try_from(budget.len) {
+        Ok(n) => n,
+        Err(_) => die(core::format_args!("budget MEM cap length {:#x} does not fit this target", budget.len)),
+    };
+    if len < HEAP_FLOOR {
+        die(core::format_args!(
+            "budget too small: {len} bytes at {:#x}, the runtime needs at least {HEAP_FLOOR}",
+            budget.base
+        ));
+    }
+    klog!(
+        "[wasm] budget: base={:#x} len={:#x} ({} KiB)\n",
+        budget.base, budget.len, len / 1024
+    );
+    unsafe { HEAP.init(budget.base as usize, len) };
 
     // The guest's own arithmetic is the proof this ran: 2 + 3 = 5 came out of
     // the interpreter, not out of the log line.

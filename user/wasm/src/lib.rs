@@ -27,8 +27,11 @@
 //!   payload, so a broken encoding is a failing boot line, not a silent
 //!   no-op.
 //! - `entry` (feature `target`) — the flat-binary sidecar: crt0 at address 0,
-//!   a static heap, one run of the module, one `[wasm] PASS` line on the
-//!   kernel serial log, then `SYS_YIELD` forever.
+//!   a heap over the `budget` MEM cap the kernel stamped at create (the e1000
+//!   driver's pattern), one run of the module, one `[wasm] PASS` line on the
+//!   kernel serial log, then `SYS_YIELD` forever. A budget below
+//!   [`HEAP_FLOOR`] is a named `[wasm] FAIL: budget too small` line, and so is
+//!   an arena that runs out during the run.
 //!
 //! ## What it does not do yet
 //!
@@ -49,5 +52,16 @@ pub mod engine;
 
 #[cfg(feature = "target")]
 mod entry;
+
+/// The smallest budget region this image runs on: one compile, instantiate and
+/// call of the built-in module, with headroom. It is a floor, not the size —
+/// the heap is whatever the manifest's `budget` MEM cap grants, and this only
+/// says where a region is too small to try at all.
+///
+/// The number is checked from both sides: `tests/heap.rs` measures the peak the
+/// host allocator sees during the same `run_add` and fails if it comes within a
+/// quarter of this floor, so a wasmi change that needs more memory reddens a
+/// test instead of quietly eating a margin nobody watches.
+pub const HEAP_FLOOR: usize = 64 * 1024;
 
 pub use engine::{run_add, RunError};

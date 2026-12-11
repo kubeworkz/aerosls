@@ -147,6 +147,7 @@ dependencies = [
 name = "aerosls-wasm"
 version = "0.1.0"
 dependencies = [
+ "aerosls-proto",
  "wasmi",
 ]
 

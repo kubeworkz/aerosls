@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/sidecar_stamp_check.sh — the committed `sidecars.cpio` must have been
 # packed from the committed `user/` sources, its two stamps and its pack-run
-# record must all be one run's, and its six binaries must be this tree's own
+# record must all be one run's, and its seven binaries must be this tree's own
 # build outputs wherever those outputs exist.
 #
 # ─── Why this guard exists ────────────────────────────────────────────────
@@ -90,7 +90,7 @@
 #      both instruments, and this clause recomputes that record, requires the
 #      committed one to match, and requires each stamp to equal its field --
 #      so neither stamp can move without the other's knowledge. The record is
-#      also the manifest of the six packed binaries (`binary boot/*.bin
+#      also the manifest of the seven packed binaries (`binary boot/*.bin
 #      <sha256>` lines); clause L holds those.
 #   L. THE RECORD'S SIX BINARIES ARE THE ARCHIVE'S. The record names the six
 #      `boot/*.bin` images and their digests, so "these are the packed
@@ -131,7 +131,7 @@
 #      simply absent and the clause holds without pretending -- an ABORT here
 #      would report every such tree as rot. Where they DO exist, K's one-run
 #      rule applies one archive over: the committed E3 record must equal a
-#      live recomputation of sidecars_e3.cpio (v2 nine-line shape), and each
+#      live recomputation of sidecars_e3.cpio (v3 ten-line shape), and each
 #      E3 stamp must be a field of that record. M leans on the E3 record
 #      whenever it excuses a flattened binary mismatch, and K and L never look
 #      at the E3 files, so this is the clause that keeps the file M trusts
@@ -193,7 +193,7 @@ BUILD_CHECK_TOOL="tools/sidecar_build_output_check.sh"
 # The six sidecars the record names, in pack order (boot/rootfs.bin is built by
 # the packer itself and the manifests/layout are derived from the same images;
 # the archive's own sha256 covers those, these six are the built ones).
-BIN_ENTRIES="boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin"
+BIN_ENTRIES="boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin boot/wasm.bin"
 E3_CPIO="sidecars_e3.cpio"
 E3_STAMP="sidecars_e3.cpio.digest"
 E3_ARCHIVE_STAMP="sidecars_e3.cpio.sha256"
@@ -552,7 +552,7 @@ fi
 # source and hand-run the source-digest tool over the old archive, and B is
 # green again while the archive still carries the previous binaries. The record
 # ($CPIO.stamps) is written by ONE tool invocation that computes every half
-# (sources, archive bytes, the six binaries), and the two stamps are projected
+# (sources, archive bytes, the seven binaries), and the two stamps are projected
 # out of it; this clause recomputes the record, requires the committed one to
 # match, requires the record to have the v2 shape, and requires each stamp to
 # equal its field.
@@ -571,10 +571,10 @@ for k_name in $BIN_ENTRIES; do
 done
 if [ -z "$k_want" ]; then
     k_err="cannot be evaluated: $RECORD_TOOL printed nothing for $CPIO — there is no record to bind the stamps with"
-elif [ "$k_count" -ne 9 ] || [ "$k_l1" != "sidecar-stamp-record-v2" ] || [ "$k_bins_ok" -ne 1 ] \
+elif [ "$k_count" -ne 10 ] || [ "$k_l1" != "sidecar-stamp-record-v3" ] || [ "$k_bins_ok" -ne 1 ] \
      || ! printf '%s' "$k_l2" | grep -Eq '^sources [0-9a-f]{64}$' \
      || ! printf '%s' "$k_l3" | grep -Eq '^bytes [0-9a-f]{64}$'; then
-    k_err="cannot be evaluated: $RECORD_TOOL no longer answers with the nine-line record (tag v2, 'sources <sha256>', 'bytes <sha256>', and the six 'binary boot/*.bin <sha256>' lines)"
+    k_err="cannot be evaluated: $RECORD_TOOL no longer answers with the ten-line record (tag v3, 'sources <sha256>', 'bytes <sha256>', and the seven 'binary boot/*.bin <sha256>' lines)"
 elif [ "$k_want" != "$k_want2" ]; then
     k_err="cannot be evaluated: $RECORD_TOOL answered differently on two runs of the same tree — a record that is not stable cannot bind anything"
 elif [ ! -f "$RECORD" ]; then
@@ -635,7 +635,7 @@ else
                 k_rline=$(printf '%s\n' "$k_flat" | sed -n "${k_rec}p")
                 k_vfy_missing=""
                 case "$k_rline" in *'--verify'*) ;; *) k_vfy_missing=" --verify" ;; esac
-                for k_binvar in SIDECAR_INIT_BIN SIDECAR_DM_BIN SIDECAR_POSIX_BIN SIDECAR_RAMDISK_BIN SIDECAR_NET_BIN SIDECAR_E1000_BIN; do
+                for k_binvar in SIDECAR_INIT_BIN SIDECAR_DM_BIN SIDECAR_POSIX_BIN SIDECAR_RAMDISK_BIN SIDECAR_NET_BIN SIDECAR_E1000_BIN SIDECAR_WASM_BIN; do
                     case "$k_rline" in *"$k_binvar"*) ;; *) k_vfy_missing="$k_vfy_missing \$$k_binvar" ;; esac
                 done
                 if [ -n "$k_vfy_missing" ]; then
@@ -669,10 +669,10 @@ fi
 if [ -n "$k_err" ]; then
     bad "K. $k_err"
 else
-    ok "K. $CPIO, $STAMP and $ARCHIVE_STAMP all come from one pack run — the committed record matches a live recomputation of every half ($k_sources / $k_bytes / the six binaries), it has the v2 shape, and each stamp is a field of it"
+    ok "K. $CPIO, $STAMP and $ARCHIVE_STAMP all come from one pack run — the committed record matches a live recomputation of every half ($k_sources / $k_bytes / the seven binaries), it has the v3 shape, and each stamp is a field of it"
 fi
 
-# ── L. the record's six binaries are the archive's ────────────────────────
+# ── L. the record's seven binaries are the archive's ──────────────────────
 # K verifies the record against the instruments; this clause verifies it
 # against the ARCHIVE with the guard's own coreutils extraction, so a record
 # that names different bytes than the archive holds is red even if the
@@ -700,7 +700,7 @@ done
 if [ -n "$l_err" ]; then
     bad "L. $l_err"
 else
-    ok "L. the six binaries the record names are the archive's — every boot/*.bin entry matches both $ENTRY_TOOL and an independent coreutils extraction, so the record cannot misstate what is packed"
+    ok "L. the seven binaries the record names are the archive's — every boot/*.bin entry matches both $ENTRY_TOOL and an independent coreutils extraction, so the record cannot misstate what is packed"
 fi
 
 # ── M. the archive's binaries are the flattened build outputs, when present ─
@@ -790,7 +790,7 @@ else
         elif [ "${m_line:-0}" -ge "$m_copy" ]; then
             bad "M. x86-iso checks the archive against the build outputs (command $m_line) at or after it copies it (command $m_copy) — the check must gate the copy, not report on it afterwards"
         else
-            ok "M. the archive's six binaries are this tree's flattened outputs wherever those exist — $m_cmp compared, $m_var skipped as a packed variant (files the anchored E3 record names), and x86-iso runs the check (command $m_line) before it copies the archive (command $m_copy)"
+            ok "M. the archive's seven binaries are this tree's flattened outputs wherever those exist — $m_cmp compared, $m_var skipped as a packed variant (files the anchored E3 record names), and x86-iso runs the check (command $m_line) before it copies the archive (command $m_copy)"
         fi
     fi
 fi
@@ -826,10 +826,10 @@ else
     done
     if [ -z "$n_want" ]; then
         n_err="cannot be evaluated: $RECORD_TOOL printed nothing for $E3_CPIO — there is no recomputation to hold the committed E3 record to"
-    elif [ "$n_count" -ne 9 ] || [ "$n_l1" != "sidecar-stamp-record-v2" ] || [ "$n_bins_ok" -ne 1 ] \
+    elif [ "$n_count" -ne 10 ] || [ "$n_l1" != "sidecar-stamp-record-v3" ] || [ "$n_bins_ok" -ne 1 ] \
          || ! printf '%s' "$n_l2" | grep -Eq '^sources [0-9a-f]{64}$' \
          || ! printf '%s' "$n_l3" | grep -Eq '^bytes [0-9a-f]{64}$'; then
-        n_err="cannot be evaluated: $RECORD_TOOL no longer answers with the nine-line record for $E3_CPIO (tag v2, 'sources <sha256>', 'bytes <sha256>', and the six 'binary boot/*.bin <sha256>' lines)"
+        n_err="cannot be evaluated: $RECORD_TOOL no longer answers with the ten-line record for $E3_CPIO (tag v3, 'sources <sha256>', 'bytes <sha256>', and the seven 'binary boot/*.bin <sha256>' lines)"
     elif [ "$n_want" != "$n_want2" ]; then
         n_err="cannot be evaluated: $RECORD_TOOL answered differently on two runs over $E3_CPIO — a record that is not stable cannot bind anything"
     elif [ "$(cat "$E3_RECORD")" != "$n_want" ]; then
@@ -839,7 +839,7 @@ else
     elif [ "$(cat "$E3_ARCHIVE_STAMP" 2>/dev/null || true)" != "$n_bytes" ]; then
         n_err="$E3_ARCHIVE_STAMP is absent or is not the bytes field of $E3_RECORD — the E3 bytes stamp was written or removed without the record, so the four E3 files are not one pack run's"
     else
-        ok "N. the E3 tuple is one pack run's too — $E3_RECORD matches a live recomputation of $E3_CPIO (the v2 nine-line record, all six binaries), and $E3_STAMP and $E3_ARCHIVE_STAMP are its sources and bytes fields"
+        ok "N. the E3 tuple is one pack run's too — $E3_RECORD matches a live recomputation of $E3_CPIO (the v3 ten-line record, all seven binaries), and $E3_STAMP and $E3_ARCHIVE_STAMP are its sources and bytes fields"
     fi
     if [ -n "$n_err" ]; then
         bad "N. $n_err"
@@ -920,7 +920,7 @@ fi
 
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "sidecar_stamp_check: the committed sidecar archive is the one the committed user/ sources produce, its bytes are the ones that were packed, all three files are one packer run's, the six binaries those files name are the archive's, the archive matches this tree's flattened build outputs wherever those exist, only a run that BUILT the sidecars can stamp them (and a bare repack cannot stamp the shipped archive without one), the ignored E3 pack is held to that same one-run rule wherever it is present, and make x86-iso enforces all of it."
+    echo "sidecar_stamp_check: the committed sidecar archive is the one the committed user/ sources produce, its bytes are the ones that were packed, all three files are one packer run's, the seven binaries those files name are the archive's, the archive matches this tree's flattened build outputs wherever those exist, only a run that BUILT the sidecars can stamp them (and a bare repack cannot stamp the shipped archive without one), the ignored E3 pack is held to that same one-run rule wherever it is present, and make x86-iso enforces all of it."
     exit 0
 fi
 echo "sidecar_stamp_check: the committed archive, its bytes, its stamps, its named binaries, this tree's flattened outputs and the committed sources do not all agree (or the rule that enforces them is gone)."

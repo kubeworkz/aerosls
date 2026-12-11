@@ -12,13 +12,16 @@ license = "MIT"
 # engine compiles to the plain interpreter, which is the whole reason this
 # sidecar can exist (a JIT would need W|X, which the kernel refuses).
 wasmi = { version = "0.31", default-features = false }
+# The Boot Info Block: where the budget MEM cap this sidecar's heap lives in is
+# described. Same dependency and same use as the e1000 driver's entry.
+aerosls-proto = { path = "../proto" }
 
 [features]
 default = []
-# `target` adds the flat-binary entry (`_start` -> rust_entry), the static
-# heap and the kernel syscalls. The default (host) build links the same core
-# against a test harness, exactly like the e1000 driver crate.
-target = []
+# `target` adds the flat-binary entry (`_start` -> rust_entry), the heap over
+# the budget MEM cap and the kernel syscalls. The default (host) build links
+# the same core against a test harness, exactly like the e1000 driver crate.
+target = ["aerosls-proto/target"]
 
 # The sidecar image: a flat binary with `_start` at address 0, linked by
 # wasm.ld. It is NOT in the shipped archive yet — `make selfhost-bootimage`

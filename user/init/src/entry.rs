@@ -20,6 +20,7 @@ use crate::heap::Bump;
 use crate::posix_manifest;
 use crate::ramdisk_manifest;
 use crate::net_manifest;
+use crate::wasm_manifest;
 use crate::serial::serial_log;
 use aerosls_proto::bootinfo::BootInfo;
 use aerosls_proto::kabi::{Kernel, RealKernel, SendCap, CAP_CHAN, CAP_CHAN_W, CAP_MEM, CAP_NONE};
@@ -551,7 +552,59 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         posix_image_cap.len as u32,
     );
 
-    }   // end of the hardware path (steps 9-10b) — see the E1 note above step 9
+    // ── 10d. The WebAssembly sidecar ─────────────────────────────────────
+    // An interpreter-only `wasmi` runtime (`wasm.wasm.0`). It takes its image
+    // and heap from the boot image exactly as the POSIX sidecar does, and it
+    // writes its boot line to the kernel serial log, so it is created with a
+    // budget cap and nothing else — no channel, no peer, no console.
+    //
+    // Spawned LAST in the hardware path, on purpose: it takes frames from the
+    // partition, and a process created before the POSIX and E3 spawns would
+    // move their placements (the A2 warm create is already ordered ahead of
+    // both for that reason). A demo runtime must not perturb them.
+    //
+    // OPTIONAL: an image built without a wasm binary carries no `wasm.image`
+    // cap, and that must not be fatal — the E7 gate images and every older
+    // archive keep booting unchanged.
+    match bib.find_cap(CAP_MEM, "wasm.image") {
+        None => log(
+            &console,
+            "[INIT] no wasm.image cap — wasm sidecar skipped (older image)",
+        ),
+        Some(cap) => {
+            // wasm.heap is NOT in init's manifest (avoids MEM overlap with the
+            // sidecar's own budget cap). Compute its base from the image cap:
+            // the heap sits immediately after the image, page-aligned — the
+            // same rule posix.heap and net.heap follow, and the address the
+            // builder reserved in layout.rs.
+            let wasm_heap_base = (cap.base + cap.len + 4095) & !4095u64;
+            log_fmt!(
+                &console,
+                "[INIT] wasm sidecar: image @0x{:x} ({} bytes) heap @0x{:x} + 0x{:x}",
+                cap.base,
+                cap.len,
+                wasm_heap_base,
+                wasm_manifest::WASM_HEAP_BYTES
+            );
+            let manifest = wasm_manifest::build_wasm_manifest(
+                cap.base,
+                cap.len as u32,
+                wasm_heap_base,
+                wasm_manifest::WASM_HEAP_BYTES,
+            );
+            match RealKernel.create_sidecar(&manifest) {
+                Ok((r, w)) => log_fmt!(&console, "[INIT]   wasm messenger: CHAN_R={r} CHAN_W={w}"),
+                // Not load-bearing for the boot: log the kernel's refusal and
+                // keep the rest of the boot chain going.
+                Err(e) => log_fmt!(
+                    &console,
+                    "[INIT] wasm create_sidecar failed ({e}) — continuing without it"
+                ),
+            }
+        }
+    }
+
+    }   // end of the hardware path (steps 9-10d) — see the E1 note above step 9
 
     if unified {
         log(&console, "[INIT] unified boot: the network driver and the system POSIX sidecar stay unspawned (kernel-owned hardware)");

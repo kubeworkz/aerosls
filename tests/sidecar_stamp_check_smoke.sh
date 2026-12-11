@@ -154,7 +154,8 @@ for spec in specs:
         sys.exit("newc_stub: unknown spec '%s'" % spec)
 
 names = ["boot/init.bin", "boot/dm.bin", "boot/posix.bin",
-         "boot/ramdisk.bin", "boot/net.bin", "boot/e1000.bin"]
+         "boot/ramdisk.bin", "boot/net.bin", "boot/e1000.bin",
+         "boot/wasm.bin"]
 
 def entry(name, data):
     namez = name.encode() + b"\0"
@@ -220,6 +221,7 @@ seed() {   # seed <dir> — a tree the guard must PASS on
     printf 'stub boot/ramdisk.bin\n' > "$m_flat/ramdisk.bin" || return 1
     printf 'stub boot/net.bin\n'     > "$m_flat/network.bin" || return 1
     printf 'stub boot/e1000.bin\n'   > "$m_flat/e1000_driver.bin" || return 1
+    printf 'stub boot/wasm.bin\n'    > "$m_flat/wasm.bin" || return 1
     # The pack-run record must describe the stub too: K recomputes it from the
     # copied tools (sources over the copied user/, bytes and the six entries
     # over the stub), so a seeded tree is one the guard passes on, and the K
