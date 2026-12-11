@@ -140,15 +140,22 @@ MAKE_ARGS=(
     "SIDECAR_E1000_BIN=$REL/e1000_driver.bin"
 )
 
-build_iso() {   # build_iso <phase-name> <bundle>  -> echoes the ISO path
-    local name="$1" bundle="$2" cpio iso blog
+# build_iso <phase-name> <bundle> <pack-target> -> echoes the ISO path
+#
+# Phase 1 gets `selfhost-bootimage` (the six sidecars must be built once).
+# Phase 2 gets `repack-bootimage`: only the app bundle changed, so the six
+# binaries are the ones phase 1 just built and flattened; rebuilding them
+# would produce the same bytes for minutes of cargo. The repack still writes
+# the stamp record and both stamps, so x86-iso verifies it like any pack.
+build_iso() {
+    local name="$1" bundle="$2" pack="$3" cpio iso blog
     cpio="build/$name.cpio"
     iso="build/$name.iso"
     blog="$W/$name.build.log"
     rm -f "$cpio" "$cpio".* "$iso"
-    if ! make selfhost-bootimage APP_BUNDLE="$bundle" SIDECAR_CPIO="$cpio" \
+    if ! make "$pack" APP_BUNDLE="$bundle" SIDECAR_CPIO="$cpio" \
             "${MAKE_ARGS[@]}" >"$blog" 2>&1; then
-        echo "FAIL: make selfhost-bootimage ($name) failed:" >&2
+        echo "FAIL: make $pack ($name) failed:" >&2
         tail -25 "$blog" | sed 's/^/      /' >&2
         return 1
     fi
@@ -258,10 +265,12 @@ if [ "$JUDGE_ONLY" -eq 0 ]; then
     [ -s "$EXTENT" ] || make "$EXTENT" >/dev/null 2>&1 || fail "could not build $EXTENT"
 
     # ── Phase 1: boot once to read the placement the create landed on ──────
-    echo "phase 1: boot at the fixture placement, to read the create's"
+    phase_t=$(date +%s)
+    echo "phase 1: build the six sidecars, boot at the fixture placement"
     write_bundle build/warm_cal.bundle || exit 1
-    cal_iso="$(build_iso warm_cal build/warm_cal.bundle)" || exit 1
+    cal_iso="$(build_iso warm_cal build/warm_cal.bundle selfhost-bootimage)" || exit 1
     boot_iso "$cal_iso" "$W/cal.log" || exit 1
+    echo "      phase 1 took $(( $(date +%s) - phase_t ))s (build + ISO + boot)"
     CAL="$W/cal.log"
     RUN="$W/run.log"
 else
@@ -294,17 +303,19 @@ fi
 
 # ── Phase 2: the same create, a bundle captured at ITS placement ───────────
 if [ "$JUDGE_ONLY" -eq 0 ]; then
-    echo "phase 2: boot with a bundle at that placement — the install must succeed"
+    phase_t=$(date +%s)
+    echo "phase 2: repack with a bundle at that placement — the install must succeed"
     write_bundle build/warm_run.bundle $placement || exit 1
-    run_iso="$(build_iso warm_run build/warm_run.bundle)" || exit 1
+    run_iso="$(build_iso warm_run build/warm_run.bundle repack-bootimage)" || exit 1
     boot_iso "$run_iso" "$RUN" || exit 1
+    echo "      phase 2 took $(( $(date +%s) - phase_t ))s (repack + ISO + boot)"
 fi
 
 placement2="$(placement_of "$RUN")" || fail "phase 2 logged no create placement"
 if [ "$placement2" != "$placement" ]; then
     echo "FAIL: the create landed at a DIFFERENT placement on the second boot (phase 1: $placement, phase 2: $placement2)." >&2
     echo "      The bundle was written for phase 1's placement, so this run cannot admit it." >&2
-    echo "      The no-launch premise above held, so something else now allocates frames before the create." >&2
+    echo "      Both phases boot the same image, so something now allocates frames before the create." >&2
     exit 1
 fi
 echo "ok:   phase 2's create landed at the same placement ($placement2)"

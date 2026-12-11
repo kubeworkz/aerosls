@@ -40,8 +40,11 @@
 #      of that above the `cp ... isodir/boot/sidecars.cpio` line — a check that
 #      runs after the copy could still fail the build, but "verified the thing
 #      it ships" is the property, so the order is asserted, not assumed.
-#   D. THE PACKER WRITES IT. `selfhost-bootimage` is the only target that packs
-#      an archive, so it is the only place the stamp can honestly be written.
+#   D. THE PACKER WRITES IT. The step that packs an archive is also the step
+#      that writes the stamp. `selfhost-bootimage` builds the six sidecars and
+#      then reaches that step — inline, or through the `repack-bootimage`
+#      target it calls by sub-make — so the stamp can honestly be written only
+#      there.
 #   E. THE STAMP IS PER-ARCHIVE. `SIDECAR_STAMP` derives from `SIDECAR_CPIO`,
 #      so the E3 image (sidecars_e3.cpio) gets its own and cannot be verified
 #      against the default image's stamp.
@@ -68,8 +71,8 @@
 #      `sidecars.cpio.sha256` records the archive's own sha256 and this clause
 #      recomputes it -- with coreutils alone, so it holds wherever the archive is
 #      shipped. This is the "THE clause" for the bytes half of the stamp.
-#   I. THE PACKER WRITES THE BYTES STAMP. `selfhost-bootimage` is the only
-#      target that packs, so it is the only place the bytes stamp can be honest:
+#   I. THE PACKER WRITES THE BYTES STAMP. The step that packs is the only
+#      place the bytes stamp can be honest:
 #      written as `$(SIDECAR_ARCHIVE_STAMP)`, derived per-archive from
 #      `$(SIDECAR_CPIO)`, and written AFTER the pack -- a stamp written first
 #      describes the PREVIOUS archive.
@@ -133,6 +136,18 @@
 #      whenever it excuses a flattened binary mismatch, and K and L never look
 #      at the E3 files, so this is the clause that keeps the file M trusts
 #      from being a hand-written one.
+#   O. A BARE REPACK CANNOT STAMP THE SHIPPED ARCHIVE. `repack-bootimage`
+#      exists so a test can repack one archive INPUT from binaries it just
+#      built, and it proves those binaries are the archive's -- not that this
+#      tree built them. Left as is, `make repack-bootimage` after a `user/`
+#      edit would stamp the old binaries with the new sources and every clause
+#      above would agree with it. So the target REFUSES when
+#      `$(SIDECAR_CPIO)` is the shipped archive and no successful
+#      `selfhost-bootimage` build in this tree recorded its source digest in
+#      `$(SIDECAR_BUILD_MARKER)` (or recorded a digest that `user/` no longer
+#      matches). This clause requires the refusal, its place before the pack,
+#      and the marker write in `selfhost-bootimage`, so neither half can be
+#      deleted without turning the guard red.
 #
 # ─── Hermetic seam ────────────────────────────────────────────────────────
 # The optional ROOT argument is the same one tests/env_checkpoint_restore_check.sh
@@ -337,7 +352,23 @@ else
 fi
 
 # ── D. the one target that packs writes the stamp ─────────────────────────
+# The pack + stamp step may sit in a target of its own that `selfhost-bootimage`
+# reaches by sub-make (`repack-bootimage`), so a caller that changes only an
+# archive input does not rebuild the six sidecars. D, G, I and K therefore read
+# the CHAIN: selfhost-bootimage's own recipe plus, when it calls the repack by
+# sub-make, that target's recipe. The property they assert is unchanged — the
+# stamps are written by the step this run reaches after its own fatal builds —
+# and the ordering checks below hold across the join, so a sub-make call placed
+# before the builds is red exactly as an inline stamp would be.
 sbody="$(recipe 'selfhost-bootimage:')"
+shbody="$sbody"
+if [ -n "$sbody" ] && printf '%s\n' "$sbody" | grep -q '$(MAKE).*repack-bootimage'; then
+    pbody="$(recipe 'repack-bootimage:')"
+    if [ -z "$pbody" ]; then
+        bad "D. selfhost-bootimage calls repack-bootimage by sub-make, but the Makefile has no repack-bootimage recipe — the pack step it calls does not exist, so no run packs or stamps anything"
+    fi
+    sbody="$(printf '%s\n%s' "$sbody" "$pbody")"
+fi
 if [ -z "$sbody" ]; then
     bad "D. the Makefile has no selfhost-bootimage recipe — nothing packs a sidecar archive, so nothing can write a stamp for one"
 else
@@ -387,8 +418,9 @@ fi
 
 # ── G. the stamp only covers binaries the packer BUILT ────────────────────
 # Clauses C and D keep the stamp honest about WHERE it is written; this one
-# keeps it honest about what it took to get there. `selfhost-bootimage` is the
-# only writer and the only packer, so the claim "packed from this tree's
+# keeps it honest about what it took to get there. The pack step (inline or the
+# `repack-bootimage` sub-make D follows) is reached only from
+# `selfhost-bootimage`, so the claim "packed from this tree's
 # sources" can only be false if it packed binaries it did NOT build -- no cross
 # target, a compile error -- and stamped them anyway. Every build must therefore
 # be fatal (a `||` fallback must exit non-zero, and make must not be told to
@@ -811,9 +843,55 @@ else
     fi
 fi
 
+# ── O. a bare repack cannot stamp the shipped archive ────────────────────
+# D and G say the stamp is written only by the step this run reaches after its
+# fatal builds. This clause adds the other side of that: a repack that did NOT
+# come from such a run must refuse the SHIPPED archive, or a hand `make
+# repack-bootimage` after a `user/` edit stamps the previous binaries with the
+# new sources and B, H and K all agree with it.
+rbody="$(recipe 'repack-bootimage:')"
+o_flat="$(printf '%s\n' "$rbody" | flatten)"
+o_err=""
+if [ -z "$rbody" ]; then
+    o_err="the Makefile has no repack-bootimage recipe -- the pack step D follows is gone, so there is no refusal to check"
+else
+    case "$rbody" in *'SIDECAR_SHIPPED_CPIO'*) ;; *) o_err="the repack target never mentions \$(SIDECAR_SHIPPED_CPIO) -- nothing distinguishes the shipped archive from a test's copy, so a bare repack stamps the archive x86-iso ships" ;; esac
+    if [ -z "$o_err" ]; then
+        case "$rbody" in *'SIDECAR_BUILD_MARKER'*) ;; *) o_err="the repack target never mentions \$(SIDECAR_BUILD_MARKER) -- it cannot tell a run that built the binaries from one that did not" ;; esac
+    fi
+    if [ -z "$o_err" ]; then
+        case "$rbody" in *'-f "$(SIDECAR_BUILD_MARKER)"'*) ;; *) o_err="the repack target does not test for \$(SIDECAR_BUILD_MARKER) -- a missing marker (no selfhost-bootimage build in this tree) must refuse, not proceed" ;; esac
+    fi
+    if [ -z "$o_err" ]; then
+        o_ref=$(printf '%s\n' "$o_flat" | grep -nF 'exit 1' | head -1 | cut -d: -f1)
+        o_pack=$(printf '%s\n' "$o_flat" | grep -nF -e '-o "$(SIDECAR_CPIO)"' | head -1 | cut -d: -f1)
+        if [ -z "${o_ref:-}" ]; then
+            o_err="the repack target never exits non-zero -- a refusal that does not fail the build still packs and stamps"
+        elif [ -z "${o_pack:-}" ]; then
+            o_err="the repack target no longer packs with -o \"\$(SIDECAR_CPIO)\" -- the guard's anchor has moved, so it cannot say whether the refusal gates the pack"
+        elif [ "$o_ref" -ge "$o_pack" ]; then
+            o_err="the repack target refuses (command $o_ref) at or after it packs (command $o_pack) -- a refusal after the pack has already overwritten the archive"
+        fi
+    fi
+    if [ -z "$o_err" ]; then
+        o_mark=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '> "$(SIDECAR_BUILD_MARKER)"' | head -1 | cut -d: -f1)
+        o_build=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '$(CARGO) build' | tail -1 | cut -d: -f1)
+        if [ -z "${o_mark:-}" ]; then
+            o_err="selfhost-bootimage never writes \$(SIDECAR_BUILD_MARKER) -- with no marker to find, the refusal in repack-bootimage would block every shipped repack, or a removed write would turn the refusal into a formality"
+        elif [ -n "${o_build:-}" ] && [ "$o_build" -ge "$o_mark" ]; then
+            o_err="selfhost-bootimage writes \$(SIDECAR_BUILD_MARKER) (command $o_mark) at or before its last sidecar build (command $o_build) -- the marker must only exist after every build succeeded"
+        fi
+    fi
+fi
+if [ -n "$o_err" ]; then
+    bad "O. $o_err"
+else
+    ok "O. repack-bootimage refuses \$(SIDECAR_SHIPPED_CPIO) without \$(SIDECAR_BUILD_MARKER) (or with a stale one), before it packs, and selfhost-bootimage writes that marker only after its fatal builds"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "sidecar_stamp_check: the committed sidecar archive is the one the committed user/ sources produce, its bytes are the ones that were packed, all three files are one packer run's, the six binaries those files name are the archive's, the archive matches this tree's flattened build outputs wherever those exist, only a run that BUILT the sidecars can stamp them, the ignored E3 pack is held to that same one-run rule wherever it is present, and make x86-iso enforces all of it."
+    echo "sidecar_stamp_check: the committed sidecar archive is the one the committed user/ sources produce, its bytes are the ones that were packed, all three files are one packer run's, the six binaries those files name are the archive's, the archive matches this tree's flattened build outputs wherever those exist, only a run that BUILT the sidecars can stamp them (and a bare repack cannot stamp the shipped archive without one), the ignored E3 pack is held to that same one-run rule wherever it is present, and make x86-iso enforces all of it."
     exit 0
 fi
 echo "sidecar_stamp_check: the committed archive, its bytes, its stamps, its named binaries, this tree's flattened outputs and the committed sources do not all agree (or the rule that enforces them is gone)."

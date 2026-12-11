@@ -1196,6 +1196,14 @@ SIDECAR_ARCHIVE_STAMP ?= $(SIDECAR_CPIO).sha256
 # stamps (the E3 image gets its own), TRACKED for the same reason they are: the
 # committed archive ships from trees that never run the packer.
 SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
+# The SHIPPED archive: the one `x86-iso` embeds and the one the stamps bind. A
+# repack of it is only honest after a `selfhost-bootimage` run in this tree built
+# the six binaries, and that run records its source digest in
+# $(SIDECAR_BUILD_MARKER); `repack-bootimage` refuses a shipped repack without a
+# matching marker, so a hand run cannot stamp binaries it did not build.
+# tests/sidecar_stamp_check.sh clause O holds both halves of that rule.
+SIDECAR_SHIPPED_CPIO  ?= sidecars.cpio
+SIDECAR_BUILD_MARKER  ?= build/selfhost-bootimage.built
 # ── A1b: the cold app bundle the initrd carries ────────────────────────────
 # `boot/app.bundle` is a cold bundle: a packed 310 manifest + the app image,
 # signed by tools/app_bundle.py (A0) and verified by the kernel's reader
@@ -1291,6 +1299,44 @@ selfhost-bootimage:
 		$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
 			flatten --input "$(SIDECAR_E1000_ELF)" --output "$(SIDECAR_E1000_BIN)" \
 			--load-vaddr 0x400000000000; \
+	fi
+	@mkdir -p $(dir $(SIDECAR_BUILD_MARKER))
+	@tools/sidecar_source_digest.sh > "$(SIDECAR_BUILD_MARKER)"
+	@echo "[SELFHOST] built: $(SIDECAR_BUILD_MARKER) (the source digest this run's six binaries were built from; repack-bootimage requires it to repack $(SIDECAR_SHIPPED_CPIO))"
+	@$(MAKE) --no-print-directory repack-bootimage
+
+# ── A repack of the SAME binaries: no cargo, no flatten ───────────────────
+# `selfhost-bootimage` builds and flattens the six sidecars, then packs and
+# stamps the archive. A caller that only changes an archive input (the app
+# bundle) must not rebuild them: the boot check builds two ISOs from the
+# same binaries, and the second differs only in the bundle. So the pack +
+# stamp half is its own target, and the full target ends by calling it —
+# one copy of the recipe, and a repack that still verifies the flattened
+# binaries and writes the stamp record and its two projections.
+#
+# A direct `make repack-bootimage` stamps whatever flattened binaries this tree
+# already holds; it proves they are the archive's, not that this run built
+# them. That is right for a test that repacks one archive input from binaries
+# it just built, and wrong for refreshing the SHIPPED archive after a source
+# change — that is still `make selfhost-bootimage`, whose builds are fatal.
+# So a repack of $(SIDECAR_SHIPPED_CPIO) is REFUSED unless a successful
+# `selfhost-bootimage` run in this tree wrote $(SIDECAR_BUILD_MARKER) and the
+# digest in it is still the digest of user/ now: the marker is written only
+# after those builds succeed, so it cannot exist for binaries this tree did not
+# just build from these sources.
+.PHONY: repack-bootimage
+repack-bootimage: $(APP_BUNDLE)
+	@if [ "$(SIDECAR_CPIO)" = "$(SIDECAR_SHIPPED_CPIO)" ]; then \
+		if [ ! -f "$(SIDECAR_BUILD_MARKER)" ]; then \
+			echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): it is the SHIPPED archive and this tree records no successful selfhost-bootimage build ($(SIDECAR_BUILD_MARKER) is missing)." >&2; \
+			echo "           Run make selfhost-bootimage: it builds the six sidecars, then packs and stamps." >&2; \
+			exit 1; \
+		fi; \
+		if [ "$$(cat "$(SIDECAR_BUILD_MARKER)")" != "$$(tools/sidecar_source_digest.sh)" ]; then \
+			echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its binaries were built from other sources than user/ now holds ($(SIDECAR_BUILD_MARKER) is stale)." >&2; \
+			echo "           Run make selfhost-bootimage: it builds the six sidecars, then packs and stamps." >&2; \
+			exit 1; \
+		fi; \
 	fi
 	@test -s "$(SIDECAR_INIT_BIN)" \
 		|| { echo "[SELFHOST] missing init binary: $(SIDECAR_INIT_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
