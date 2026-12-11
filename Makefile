@@ -1310,6 +1310,24 @@ selfhost-bootimage:
 	@echo "[SELFHOST] built: $(SIDECAR_BUILD_MARKER) (the sources, init features and archive this run's six binaries were built for; repack-bootimage requires all three to repack a shipped archive)"
 	@$(MAKE) --no-print-directory repack-bootimage
 
+# ── The WebAssembly sidecar image (not in the archive yet) ───────────────
+# user/wasm runs wasmi as a pure interpreter — no JIT, because the kernel
+# refuses a page that is writable and executable at the same time. It is NOT
+# one of the six binaries sidecars.cpio packs: a seventh entry is a manifest
+# and archive change, not a build knob. So no shipped target builds it, and an
+# image nothing builds rots — wasmi moves, wasm.ld moves, and the first person
+# to need the runtime finds a broken crate instead of a working image.
+#
+# tools/wasm_sidecar_check.sh is the build AND the shape check: it
+# cross-compiles the image for x86_64-unknown-none, then refuses it unless the
+# ELF entry is 0, `_start` is DEFINED at 0, and the image has no PT_INTERP —
+# the three things kernel/loader.c and the create path assume of every
+# sidecar. CI runs this target on every push (kernel-guards job), so the
+# crate cannot drift back to "builds only by hand".
+.PHONY: wasm-sidecar
+wasm-sidecar:
+	@bash tools/wasm_sidecar_check.sh
+
 # ── A repack of the SAME binaries: no cargo, no flatten ───────────────────
 # `selfhost-bootimage` builds and flattens the six sidecars, then packs and
 # stamps the archive. A caller that only changes an archive input (the app
