@@ -136,18 +136,21 @@
 #      whenever it excuses a flattened binary mismatch, and K and L never look
 #      at the E3 files, so this is the clause that keeps the file M trusts
 #      from being a hand-written one.
-#   O. A BARE REPACK CANNOT STAMP THE SHIPPED ARCHIVE. `repack-bootimage`
+#   O. A BARE REPACK CANNOT STAMP A SHIPPED ARCHIVE. `repack-bootimage`
 #      exists so a test can repack one archive INPUT from binaries it just
 #      built, and it proves those binaries are the archive's -- not that this
 #      tree built them. Left as is, `make repack-bootimage` after a `user/`
 #      edit would stamp the old binaries with the new sources and every clause
 #      above would agree with it. So the target REFUSES when
-#      `$(SIDECAR_CPIO)` is the shipped archive and no successful
-#      `selfhost-bootimage` build in this tree recorded its source digest in
-#      `$(SIDECAR_BUILD_MARKER)` (or recorded a digest that `user/` no longer
-#      matches). This clause requires the refusal, its place before the pack,
-#      and the marker write in `selfhost-bootimage`, so neither half can be
-#      deleted without turning the guard red.
+#      `$(SIDECAR_CPIO)` is a shipped archive -- the default one OR the E3
+#      image's, which a bare repack would otherwise fill with the default
+#      init and stamp as the E3 build's -- and no successful
+#      `selfhost-bootimage` build in this tree recorded its source digest AND
+#      its `$(INIT_FEATURES)` in `$(SIDECAR_BUILD_MARKER)` (or recorded values
+#      that `user/` and this run no longer match). This clause requires the
+#      refusal, its place before the pack, the E3 archive in its coverage, the
+#      features half, and the marker write in `selfhost-bootimage`, so no part
+#      can be deleted without turning the guard red.
 #
 # ─── Hermetic seam ────────────────────────────────────────────────────────
 # The optional ROOT argument is the same one tests/env_checkpoint_restore_check.sh
@@ -857,10 +860,28 @@ if [ -z "$rbody" ]; then
 else
     case "$rbody" in *'SIDECAR_SHIPPED_CPIO'*) ;; *) o_err="the repack target never mentions \$(SIDECAR_SHIPPED_CPIO) -- nothing distinguishes the shipped archive from a test's copy, so a bare repack stamps the archive x86-iso ships" ;; esac
     if [ -z "$o_err" ]; then
+        case "$rbody" in
+            *'$(SIDECAR_SHIPPED_CPIO)"|"$(SIDECAR_SHIPPED_E3_CPIO)'*) ;;
+            *) o_err="the refusal's pattern does not list \$(SIDECAR_SHIPPED_CPIO) and \$(SIDECAR_SHIPPED_E3_CPIO) as alternatives -- a bare `make repack-bootimage SIDECAR_CPIO=sidecars_e3.cpio` would pack the DEFAULT init into the E3 archive and stamp it as the E3 build's, and make x86-iso-e3 would ship it" ;;
+        esac
+    fi
+    if [ -z "$o_err" ]; then
         case "$rbody" in *'SIDECAR_BUILD_MARKER'*) ;; *) o_err="the repack target never mentions \$(SIDECAR_BUILD_MARKER) -- it cannot tell a run that built the binaries from one that did not" ;; esac
     fi
     if [ -z "$o_err" ]; then
+        case "$rbody" in *'INIT_FEATURES'*) ;; *) o_err="the repack target never mentions \$(INIT_FEATURES) -- the marker's init features are what stop a default build's marker from admitting an E3 repack" ;; esac
+    fi
+    if [ -z "$o_err" ]; then
+        case "$rbody" in *'E3_INIT_FEATURES'*) ;; *) o_err="the repack target never mentions \$(E3_INIT_FEATURES) -- a repack of the E3 archive must require init built with e3_envs, not whatever the caller passes (a bare repack passes nothing)" ;; esac
+    fi
+    if [ -z "$o_err" ]; then
         case "$rbody" in *'-f "$(SIDECAR_BUILD_MARKER)"'*) ;; *) o_err="the repack target does not test for \$(SIDECAR_BUILD_MARKER) -- a missing marker (no selfhost-bootimage build in this tree) must refuse, not proceed" ;; esac
+    fi
+    if [ -z "$o_err" ]; then
+        case "$o_flat" in
+            *'sed -n 3p "$(SIDECAR_BUILD_MARKER)")'*'!= "$(SIDECAR_CPIO)"'*) ;;
+            *) o_err="the refusal does not key \$(SIDECAR_BUILD_MARKER) by the archive it was written for -- the marker is one file, so after an E3 build a default bare `make repack-bootimage` (and the other way round) would be admitted and stamp the other image's binaries as this one's" ;;
+        esac
     fi
     if [ -z "$o_err" ]; then
         o_ref=$(printf '%s\n' "$o_flat" | grep -nF 'exit 1' | head -1 | cut -d: -f1)
@@ -876,8 +897,16 @@ else
     if [ -z "$o_err" ]; then
         o_mark=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '> "$(SIDECAR_BUILD_MARKER)"' | head -1 | cut -d: -f1)
         o_build=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '$(CARGO) build' | tail -1 | cut -d: -f1)
+        o_feat=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '$(INIT_FEATURES)" >> "$(SIDECAR_BUILD_MARKER)"' | head -1 | cut -d: -f1)
+        o_arch=$(printf '%s\n' "$(printf '%s\n' "$shbody" | flatten)" | grep -nF '"$(SIDECAR_CPIO)" >> "$(SIDECAR_BUILD_MARKER)"' | head -1 | cut -d: -f1)
         if [ -z "${o_mark:-}" ]; then
             o_err="selfhost-bootimage never writes \$(SIDECAR_BUILD_MARKER) -- with no marker to find, the refusal in repack-bootimage would block every shipped repack, or a removed write would turn the refusal into a formality"
+        elif [ -z "${o_feat:-}" ]; then
+            o_err="selfhost-bootimage writes only the source digest into \$(SIDECAR_BUILD_MARKER) -- the refusal reads the init features on its second line, so an E3 repack could be admitted by a default build's marker"
+        elif [ -z "${o_arch:-}" ]; then
+            o_err="selfhost-bootimage does not write \$(SIDECAR_CPIO) into \$(SIDECAR_BUILD_MARKER) -- the refusal reads the archive it was built for on the third line, so a marker with no archive would refuse every shipped repack, and one that names the wrong archive is exactly the shared-marker bug"
+        elif [ "$o_arch" -le "$o_mark" ]; then
+            o_err="selfhost-bootimage writes the archive (command $o_arch) before the source digest (command $o_mark) in \$(SIDECAR_BUILD_MARKER) -- the refusal reads the digest first, so the record must be written as one run's, digest then features then archive"
         elif [ -n "${o_build:-}" ] && [ "$o_build" -ge "$o_mark" ]; then
             o_err="selfhost-bootimage writes \$(SIDECAR_BUILD_MARKER) (command $o_mark) at or before its last sidecar build (command $o_build) -- the marker must only exist after every build succeeded"
         fi
@@ -886,7 +915,7 @@ fi
 if [ -n "$o_err" ]; then
     bad "O. $o_err"
 else
-    ok "O. repack-bootimage refuses \$(SIDECAR_SHIPPED_CPIO) without \$(SIDECAR_BUILD_MARKER) (or with a stale one), before it packs, and selfhost-bootimage writes that marker only after its fatal builds"
+    ok "O. repack-bootimage refuses both shipped archives (the default and E3) without a \$(SIDECAR_BUILD_MARKER) that names that archive (sources, init features and archive), before it packs, and selfhost-bootimage writes that marker, keyed by the archive it built for, only after its fatal builds"
 fi
 
 echo

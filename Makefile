@@ -1196,14 +1196,17 @@ SIDECAR_ARCHIVE_STAMP ?= $(SIDECAR_CPIO).sha256
 # stamps (the E3 image gets its own), TRACKED for the same reason they are: the
 # committed archive ships from trees that never run the packer.
 SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
-# The SHIPPED archive: the one `x86-iso` embeds and the one the stamps bind. A
-# repack of it is only honest after a `selfhost-bootimage` run in this tree built
-# the six binaries, and that run records its source digest in
-# $(SIDECAR_BUILD_MARKER); `repack-bootimage` refuses a shipped repack without a
-# matching marker, so a hand run cannot stamp binaries it did not build.
-# tests/sidecar_stamp_check.sh clause O holds both halves of that rule.
-SIDECAR_SHIPPED_CPIO  ?= sidecars.cpio
-SIDECAR_BUILD_MARKER  ?= build/selfhost-bootimage.built
+# The SHIPPED archives: the one `x86-iso` embeds, and the E3 image's. A repack
+# of either is only honest after a `selfhost-bootimage` run in this tree built
+# the six binaries FOR THAT IMAGE, and that run records its source digest, its
+# $(INIT_FEATURES) and the ARCHIVE it built for in $(SIDECAR_BUILD_MARKER);
+# `repack-bootimage` refuses a shipped repack without a marker that names that
+# same archive, so a hand run cannot stamp binaries it did not build -- or the
+# default build's marker from admitting an E3 repack, and the other way round.
+# tests/sidecar_stamp_check.sh clause O holds every half of that rule.
+SIDECAR_SHIPPED_CPIO    ?= sidecars.cpio
+SIDECAR_SHIPPED_E3_CPIO ?= sidecars_e3.cpio
+SIDECAR_BUILD_MARKER    ?= build/selfhost-bootimage.built
 # ── A1b: the cold app bundle the initrd carries ────────────────────────────
 # `boot/app.bundle` is a cold bundle: a packed 310 manifest + the app image,
 # signed by tools/app_bundle.py (A0) and verified by the kernel's reader
@@ -1302,7 +1305,9 @@ selfhost-bootimage:
 	fi
 	@mkdir -p $(dir $(SIDECAR_BUILD_MARKER))
 	@tools/sidecar_source_digest.sh > "$(SIDECAR_BUILD_MARKER)"
-	@echo "[SELFHOST] built: $(SIDECAR_BUILD_MARKER) (the source digest this run's six binaries were built from; repack-bootimage requires it to repack $(SIDECAR_SHIPPED_CPIO))"
+	@echo "$(INIT_FEATURES)" >> "$(SIDECAR_BUILD_MARKER)"
+	@echo "$(SIDECAR_CPIO)" >> "$(SIDECAR_BUILD_MARKER)"
+	@echo "[SELFHOST] built: $(SIDECAR_BUILD_MARKER) (the sources, init features and archive this run's six binaries were built for; repack-bootimage requires all three to repack a shipped archive)"
 	@$(MAKE) --no-print-directory repack-bootimage
 
 # ── A repack of the SAME binaries: no cargo, no flatten ───────────────────
@@ -1319,25 +1324,44 @@ selfhost-bootimage:
 # them. That is right for a test that repacks one archive input from binaries
 # it just built, and wrong for refreshing the SHIPPED archive after a source
 # change — that is still `make selfhost-bootimage`, whose builds are fatal.
-# So a repack of $(SIDECAR_SHIPPED_CPIO) is REFUSED unless a successful
-# `selfhost-bootimage` run in this tree wrote $(SIDECAR_BUILD_MARKER) and the
-# digest in it is still the digest of user/ now: the marker is written only
-# after those builds succeed, so it cannot exist for binaries this tree did not
-# just build from these sources.
+# So a repack of $(SIDECAR_SHIPPED_CPIO) or $(SIDECAR_SHIPPED_E3_CPIO) is
+# REFUSED unless a successful `selfhost-bootimage` run in this tree wrote
+# $(SIDECAR_BUILD_MARKER), the digest in it is still the digest of user/ now,
+# and the archive it names is the archive being repacked: the marker is written
+# only after those builds succeed, so it cannot exist for binaries this tree did
+# not just build from these sources, and it is keyed by the archive because the
+# same six flattened paths serve both images -- one build must not admit the
+# other image's repack.
 .PHONY: repack-bootimage
 repack-bootimage: $(APP_BUNDLE)
-	@if [ "$(SIDECAR_CPIO)" = "$(SIDECAR_SHIPPED_CPIO)" ]; then \
-		if [ ! -f "$(SIDECAR_BUILD_MARKER)" ]; then \
-			echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): it is the SHIPPED archive and this tree records no successful selfhost-bootimage build ($(SIDECAR_BUILD_MARKER) is missing)." >&2; \
-			echo "           Run make selfhost-bootimage: it builds the six sidecars, then packs and stamps." >&2; \
-			exit 1; \
-		fi; \
-		if [ "$$(cat "$(SIDECAR_BUILD_MARKER)")" != "$$(tools/sidecar_source_digest.sh)" ]; then \
-			echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its binaries were built from other sources than user/ now holds ($(SIDECAR_BUILD_MARKER) is stale)." >&2; \
-			echo "           Run make selfhost-bootimage: it builds the six sidecars, then packs and stamps." >&2; \
-			exit 1; \
-		fi; \
-	fi
+	@case "$(SIDECAR_CPIO)" in \
+		"$(SIDECAR_SHIPPED_CPIO)"|"$(SIDECAR_SHIPPED_E3_CPIO)") \
+			case "$(SIDECAR_CPIO)" in \
+				"$(SIDECAR_SHIPPED_E3_CPIO)") o_req="$(E3_INIT_FEATURES)" ;; \
+				*) o_req="$(INIT_FEATURES)" ;; \
+			esac; \
+			if [ ! -f "$(SIDECAR_BUILD_MARKER)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): it is a SHIPPED archive and this tree records no successful selfhost-bootimage build ($(SIDECAR_BUILD_MARKER) is missing)." >&2; \
+				echo "           Run make selfhost-bootimage, or make selfhost-bootimage-e3 for the E3 image: it builds the six sidecars, then packs and stamps." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 1p "$(SIDECAR_BUILD_MARKER)")" != "$$(tools/sidecar_source_digest.sh)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its binaries were built from other sources than user/ now holds ($(SIDECAR_BUILD_MARKER) is stale)." >&2; \
+				echo "           Run make selfhost-bootimage, or make selfhost-bootimage-e3 for the E3 image." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 3p "$(SIDECAR_BUILD_MARKER)")" != "$(SIDECAR_CPIO)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): $(SIDECAR_BUILD_MARKER) was written by a build for '$$(sed -n 3p "$(SIDECAR_BUILD_MARKER)")', not '$(SIDECAR_CPIO)' -- its six binaries were built for that archive." >&2; \
+				echo "           Run make selfhost-bootimage to repack the default archive, or make selfhost-bootimage-e3 to repack the E3 archive." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 2p "$(SIDECAR_BUILD_MARKER)")" != "$$o_req" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its init was built with features '$$(sed -n 2p "$(SIDECAR_BUILD_MARKER)")', not '$$o_req' -- the marker is from another build." >&2; \
+				echo "           Run make selfhost-bootimage-e3 (E3 needs init built with $(E3_INIT_FEATURES))." >&2; \
+				exit 1; \
+			fi; \
+			;; \
+	esac
 	@test -s "$(SIDECAR_INIT_BIN)" \
 		|| { echo "[SELFHOST] missing init binary: $(SIDECAR_INIT_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
 	@test -s "$(SIDECAR_DM_BIN)" \
