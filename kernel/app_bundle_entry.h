@@ -54,6 +54,13 @@ struct SLSAppWarmInstallRequest {
     uint64_t out_sequence;    /* the sequence the stored record carries */
 };
 
+/* The Rust twin (user/proto/src/kabi.rs's AppWarmInstallReq) is this layout's
+ * image: 112 bytes, with the two OUT fields last. The size is pinned here so a
+ * field added on this side moves a field the other side would still read, and
+ * tests/app_bundle_warm_pin_check.sh compares both derived field tables. */
+_Static_assert(sizeof(struct SLSAppWarmInstallRequest) == 112,
+               "SLSAppWarmInstallRequest must stay 112 bytes (the Rust twin is its image)");
+
 /* 0 on success, or -(int64_t)code, where code is one of AB_INSTALL_* from
  * kernel/app_bundle_install.h (AB_INSTALL_BUNDLE for "no bundle bound", "the
  * A1a reader refused it" and "the bundle carries no record"; AB_INSTALL_ARGS

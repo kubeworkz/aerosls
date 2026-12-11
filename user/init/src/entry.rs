@@ -620,6 +620,23 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         MAX_ENVIRONMENTS,
     );
 
+    // ── App-Bundles A2: install the boot's WARM bundle from a real create ──
+    // Feature-gated (`ab_warm`), so the shipped boot is unchanged. The create
+    // is the manager's own (`create_environment_warm`), and the install runs
+    // 331 on the facts it returned — not on constants. A refusal is logged
+    // with the kernel's own name and is NOT fatal, like the cold bundle's
+    // import: the rest of boot must not depend on a bundle being present. A
+    // warm bundle needs the placement it was captured in (§4.1), so a boot
+    // whose frames land elsewhere refuses it by name instead of pouring it.
+    #[cfg(feature = "ab_warm")]
+    {
+        const WARM_ENV_INDEX: u32 = 3;
+        match env_mgr.install_warm(&RealKernel, 0, WARM_ENV_INDEX, WARM_ENV_INDEX) {
+            Ok(id) => log_fmt!(&console, "[INIT] warm bundle: installed into env {id}"),
+            Err(e) => log_fmt!(&console, "[INIT] warm bundle: install refused ({e})"),
+        }
+    }
+
     // POSIX-Environments E5: every ENV request is also a tick for the
     // environment table. A `partition destroy` ends an environment's sidecars
     // without an ENV_DESTROY ever being asked for, and the manager can only

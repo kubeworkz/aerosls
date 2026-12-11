@@ -124,6 +124,29 @@ pub struct CapInfo {
     pub len: u64,
 }
 
+/// `k_app_warm_install`: syscall 331 — install a warm bundle into an
+/// environment the caller created (App-Bundles A2). The layout is
+/// kernel/app_bundle_entry.h's SLSAppWarmInstallRequest, field for field:
+/// the create's facts in, the claimed slot and the stored sequence out.
+/// tests/app_bundle_warm_pin_check.sh holds the two layouts together.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AppWarmInstallReq {
+    pub partition_id: u32,
+    pub index: u32,
+    pub env_id: u32,
+    pub console_id: u32,
+    pub n_regions: u32,
+    pub region_base: [u64; 3],
+    pub region_frames: [u32; 3],
+    pub n_chans: u32,
+    pub chans: [u32; 4],
+    pub store_region_base: u64,
+    pub store_region_bytes: u64,
+    pub out_slot: u64,
+    pub out_sequence: u64,
+}
+
 /// The kernel operations a sidecar can perform. All blocking calls honor
 /// either a timeout or a close event; a wedged peer can never wedge the
 /// caller (transport spec §4 guarantee 7).
@@ -271,6 +294,25 @@ pub trait Kernel {
         -> Result<(u32, u32, u32), i32> {
         let _ = (manifest_dst, manifest_cap, image_dst, image_cap,
                  extent_dst, extent_cap, extent_index);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Install a WARM bundle into an environment the caller already CREATED
+    /// (`SYS_SLS_APP_WARM_INSTALL`, 331 — App-Bundles A2,
+    /// `kernel/app_bundle_entry.h`). `req` carries the create's own facts —
+    /// the partition and index it made, the env handle and console it bound,
+    /// where its three regions landed, the channels it minted and the store
+    /// region it allocated — and NOTHING else: the kernel reads the record
+    /// from the bundle it bound at boot and this boot's sequence from its own
+    /// checkpoint layer. On success the kernel fills `out_slot` and
+    /// `out_sequence` and the call returns them; on a refusal it returns the
+    /// named `AB_INSTALL_*` code (positive, as everywhere in this ABI) and
+    /// leaves the record table, the extent band and the slot claims as they
+    /// were. Default: unsupported (`ERR_NOTFOUND`), for fakes that never
+    /// install a bundle.
+    fn app_warm_install(&self, req: &mut AppWarmInstallReq)
+        -> Result<(u64, u64), i32> {
+        let _ = req;
         Err(ERR_NOTFOUND)
     }
 
@@ -522,6 +564,9 @@ mod abi {
     /// App-Bundles A1b: verify the cold bundle in the initrd and stage its
     /// manifest + image into memory the caller owns (kernel/cap.h).
     const SYS_APP_IMPORT: u64 = 330;
+    /// App-Bundles A2: install a WARM bundle into an environment the caller
+    /// already created (`kernel/app_bundle_entry.h`).
+    const SYS_APP_WARM_INSTALL: u64 = 331;
     const SYS_SIDECAR_PID: u64 = 322;
     const SYS_ENV_STORAGE_ATTACH: u64 = 323;
     const SYS_ENV_STORAGE_RESTORE: u64 = 324;
@@ -1305,6 +1350,14 @@ mod abi {
         _pad3: u32,
     }
 
+    /// `k_app_warm_install`: syscall 331 — reply 0 on success, or the two's
+    /// complement of the named AB_INSTALL_* code. `AppWarmInstallReq` is the
+    /// top-level twin of kernel/app_bundle_entry.h's struct.
+    #[no_mangle]
+    pub extern "C" fn k_app_warm_install(req: *mut AppWarmInstallReq) -> u64 {
+        unsafe { sls_syscall(SYS_APP_WARM_INSTALL, req as u64) }
+    }
+
     #[no_mangle]
     pub extern "C" fn k_app_import(manifest_dst: *mut u8, manifest_cap: u32,
                                    image_dst: u64, image_cap: u32,
@@ -1697,6 +1750,20 @@ mod abi {
                 return Err((-signed) as i32);
             }
             Ok(((rc >> 32) as u32, (rc & 0xFFFF_FFFF) as u32, extent_len))
+        }
+
+        /// A2: the reply is 0 or the two's complement of a named
+        /// AB_INSTALL_* code. The OUT fields are read back only after the
+        /// sign test, so a refusal is never mistaken for a slot or a
+        /// sequence.
+        fn app_warm_install(&self, req: &mut AppWarmInstallReq)
+            -> Result<(u64, u64), i32> {
+            let rc = k_app_warm_install(req as *mut AppWarmInstallReq);
+            let signed = rc as i64;
+            if signed < 0 {
+                return Err((-signed) as i32);
+            }
+            Ok((req.out_slot, req.out_sequence))
         }
 
         fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)
