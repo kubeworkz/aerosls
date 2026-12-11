@@ -198,6 +198,8 @@ WARM_REGIONS = (
     (0x200000, 64, 2),
     (0x300000, 256, 3),
 )
+WARM_CHANS = (0x11, 0x12, 0x13, 0x14)
+WARM_STATE_LBA = 1130496
 WARM_TASKS = (
     # name, kind, cap_count, entry, stack_bottom, stack_top
     ("aerosls.posix.0", 0, 5, 0x401000, 0x700000, 0x701000),
@@ -752,7 +754,8 @@ def _synthesize_record():
 
 
 def _synthesize_warm_record(sequence=WARM_SEQUENCE, partition_id=WARM_PARTITION_ID,
-                            index=WARM_INDEX):
+                            index=WARM_INDEX, bases=None, chans=None,
+                            state_lba=WARM_STATE_LBA):
     """A full warm EnvCkptRecord for A2's import gate to read.
 
     Everything env_ckpt_valid() requires is here (three distinct region kinds
@@ -769,18 +772,22 @@ def _synthesize_warm_record(sequence=WARM_SEQUENCE, partition_id=WARM_PARTITION_
     struct.pack_into("<I", rec, 28, index)
     struct.pack_into("<I", rec, 32, 100)                     # env_id
     struct.pack_into("<I", rec, 36, index)                   # console_id
+    chans = WARM_CHANS if chans is None else chans
     struct.pack_into("<I", rec, REC_OFF_FLAGS,
                      REC_FLAG_QUIESCED | REC_FLAG_FROM_BUNDLE)
     struct.pack_into("<I", rec, REC_OFF_N_TASKS, len(WARM_TASKS))
     struct.pack_into("<I", rec, REC_OFF_N_REGIONS, len(WARM_REGIONS))
     struct.pack_into("<I", rec, REC_OFF_N_CHANS, RECORD_MAX_CHANS)
     for i in range(RECORD_MAX_CHANS):
-        struct.pack_into("<I", rec, 56 + 4 * i, 0x11 + i)     # chans
-    struct.pack_into("<Q", rec, 72, 1130496)                 # state_lba
+        struct.pack_into("<I", rec, 56 + 4 * i, chans[i])     # chans
+    struct.pack_into("<Q", rec, 72, state_lba)               # state_lba
     struct.pack_into("<Q", rec, REC_OFF_STATE_SECTORS, 2048)
     struct.pack_into("<I", rec, REC_OFF_STATE_BYTES, 1048576)
 
-    for i, (base, frames, kind) in enumerate(WARM_REGIONS):
+    regions = WARM_REGIONS if bases is None else tuple(
+        (bases[i], WARM_REGIONS[i][1], WARM_REGIONS[i][2])
+        for i in range(len(WARM_REGIONS)))
+    for i, (base, frames, kind) in enumerate(regions):
         off = REC_OFF_REGIONS + i * REGION_SIZE
         struct.pack_into("<Q", rec, off, base)
         struct.pack_into("<I", rec, off + 8, frames)
@@ -806,7 +813,9 @@ def _synthesize_warm_record(sequence=WARM_SEQUENCE, partition_id=WARM_PARTITION_
 def _cmd_write(args):
     manifest = _read_file(args.manifest) if args.manifest else b""
     if args.warm_record:
-        record = _synthesize_warm_record(args.warm_sequence)
+        record = _synthesize_warm_record(args.warm_sequence, bases=args.warm_base,
+                                         chans=args.warm_chan,
+                                         state_lba=args.warm_state_lba)
     elif args.record_fixture:
         record = _synthesize_record()
     else:
@@ -887,6 +896,17 @@ def main(argv):
                        default=WARM_SEQUENCE,
                        help="sequence the synthesized warm record carries"
                             " (default %d)" % WARM_SEQUENCE)
+    write.add_argument("--warm-base", type=lambda s: int(s, 0), action="append",
+                       help="override a synthesized warm region's base; repeat"
+                            " %d times, in record order (POSIX heap, ramdisk"
+                            " heap, ramdisk storage)" % len(WARM_REGIONS))
+    write.add_argument("--warm-chan", type=lambda s: int(s, 0), action="append",
+                       help="override a synthesized warm record's captured"
+                            " channels; repeat %d times, in record order"
+                            % len(WARM_CHANS))
+    write.add_argument("--warm-state-lba", type=int, default=WARM_STATE_LBA,
+                       help="captured extent LBA the synthesized warm record"
+                            " carries (default %d)" % WARM_STATE_LBA)
     write.add_argument("--payload")
     write.add_argument("--extent",
                        help="optional; omitted means a zero-length extent")
@@ -923,6 +943,17 @@ def main(argv):
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help(sys.stderr)
+        return 2
+    if getattr(args, "warm_chan", None) and len(args.warm_chan) != len(WARM_CHANS):
+        sys.stderr.write(
+            "AB_ABORT: --warm-chan takes exactly %d values (one per recorded"
+            " channel)\n" % len(WARM_CHANS))
+        return 2
+    if getattr(args, "warm_base", None) and len(args.warm_base) != len(WARM_REGIONS):
+        sys.stderr.write(
+            "AB_ABORT: --warm-base takes exactly %d values (one per region, in"
+            " record order: POSIX heap, ramdisk heap, ramdisk storage)\n"
+            % len(WARM_REGIONS))
         return 2
     try:
         args.func(args)

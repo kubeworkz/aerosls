@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# tests/app_warm_boot_check.sh — App-Bundles A2 on the real target: a WARM
+# bundle installs, through SYS_SLS_APP_WARM_INSTALL (331), into an environment
+# that init CREATED — not into one this check arranged.
+#
+#   bash tests/app_warm_boot_check.sh
+#
+# ─── Why this exists ───────────────────────────────────────────────────────
+# A2's warm-install path was committed after passing host tests, a pin check
+# and compile-only builds. None of those ran it on hardware: no ISO had been
+# built with `ab_warm`, so no boot had ever asked the kernel to occupy an
+# environment from a bundle. This check is that boot.
+#
+# ─── Why it takes TWO boots, and why that is now deterministic ─────────────
+# A warm bundle is admitted only at the placement its record was CAPTURED in
+# (§4.1): app_bundle_admit() compares every region base to the base the
+# caller's create landed on, and refuses anything else with
+# EP_REFUSE_PLACEMENT. The create's bases come from the frame pool, so a
+# bundle written before the boot cannot name them. The check therefore does
+# what a capture would: boot, read the placement the create actually logged
+# (`[ENV] regions partition=0 index=3 …`), write the bundle's record at THAT
+# placement, and boot again.
+#
+# The placement USED to drift between boots of the same image (the three bases
+# shifted together by 0xb000, two outcomes). The cause was measured, not
+# guessed: the drift is A1's app launch. The boot's cold bundle carries a 310
+# manifest, so init launches the app and the POSIX sidecar spawns it — a
+# process whose page tables and stack are taken from the frame pool WHILE
+# init's warm create is running. Whether that spawn lands before the create
+# decides where the create's first free run starts. This check's bundle
+# therefore carries NO cold manifest: the cold import refuses it before it can
+# launch anything, the bundle is still bound at boot (app_bundle_boot_capture
+# binds the archive entry, not the import), and the warm record is what 331
+# reads. With the launch gone, three boots of the same image landed on the
+# same three bases, and the two ISOs this check builds differ only in the
+# record's placement bytes (same size, so the initrd reservation is the same).
+# The check asserts the no-launch premise (`[APP] import refused`, no
+# `[APP] launch sent`) so a future change that starts launching again shows up
+# as a named failure instead of a flaky placement.
+#
+# A pass requires the kernel's own success line,
+#
+#     [BUNDLE] installed partition=0 index=3 env=N slot=S seq=Q …
+#
+# which is written only after the admit, the slot claim, the extent attach,
+# the re-key and the record store have all succeeded, AND init's
+# `[INIT] warm bundle: installed into env N`. Both are required, so a check
+# that only saw the caller claim success would fail. The two boots must also
+# log the SAME placement: if they do not, the premise above is broken and the
+# check says so by name.
+#
+# ─── What it builds, and where ─────────────────────────────────────────────
+# Both phases build the sidecars with INIT_FEATURES=ab_warm and a bundle under
+# build/, into their own Cargo target dir (build/warm-boot-target) and their
+# own cpio/stamps (build/warm_cal.*, build/warm_run.*). The tracked
+# sidecars.cpio, its stamps and the flattened user/target binaries are NOT
+# touched — a variant init left there would make the next ordinary
+# `make x86-iso` refuse its own archive.
+#
+# Prerequisites: make, cargo, python3, grub-mkrescue, qemu-system-x86_64, and
+# the x86_64-unknown-none Rust target. Build host only.
+#
+# GUARD-KIND: runtime (needs the toolchain, grub and QEMU; no live cluster).
+#
+# Knobs: AW_WINDOW_S (default 180), AW_KEEP (1 keeps the built ISOs and logs).
+#
+# Exit: 0 the warm bundle installed from a real create; 1 it did not; 2 a
+# prerequisite is missing.
+set -u
+
+cd "$(dirname "$0")/.." || exit 2
+ROOT="$(pwd)"
+
+WINDOW_S="${AW_WINDOW_S:-180}"
+KEEP="${AW_KEEP:-0}"
+EXTENT="build/app.extent"
+
+for tool in make cargo python3 grub-mkrescue qemu-system-x86_64; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        echo "ABORT: $tool is not installed — this check needs a build host with grub and QEMU." >&2
+        exit 2
+    }
+done
+
+W="$(mktemp -d)" || { echo "ABORT: cannot create a temp dir" >&2; exit 2; }
+cleanup() {
+    if [ "$KEEP" != "1" ]; then
+        rm -rf "$W"
+        rm -f build/warm_cal.bundle build/warm_run.bundle
+        rm -f build/warm_cal.cpio* build/warm_run.cpio*
+        rm -f build/warm_cal.iso build/warm_run.iso
+    else
+        echo "kept: $W and build/warm_*" >&2
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 1' TERM INT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# The two phases share one Cargo target dir, so each build reuses the other's
+# dependencies and the six sidecars, and neither touches user/target.
+TGT="build/warm-boot-target"
+REL="$TGT/x86_64-unknown-none/release"
+MAKE_ARGS=(
+    "CARGO_TARGET_DIR=$TGT"
+    "INIT_FEATURES=ab_warm"
+    "SIDECAR_INIT_ELF=$REL/init"
+    "SIDECAR_DM_ELF=$REL/dm"
+    "SIDECAR_POSIX_ELF=$REL/posix"
+    "SIDECAR_RAMDISK_ELF=$REL/ramdisk"
+    "SIDECAR_NET_ELF=$REL/network"
+    "SIDECAR_E1000_ELF=$REL/e1000_driver"
+    "SIDECAR_INIT_BIN=$REL/init.bin"
+    "SIDECAR_DM_BIN=$REL/dm.bin"
+    "SIDECAR_POSIX_BIN=$REL/posix.bin"
+    "SIDECAR_RAMDISK_BIN=$REL/ramdisk.bin"
+    "SIDECAR_NET_BIN=$REL/network.bin"
+    "SIDECAR_E1000_BIN=$REL/e1000_driver.bin"
+)
+
+build_iso() {   # build_iso <phase-name> <bundle>  -> echoes the ISO path
+    local name="$1" bundle="$2" cpio iso blog
+    cpio="build/$name.cpio"
+    iso="build/$name.iso"
+    blog="$W/$name.build.log"
+    rm -f "$cpio" "$cpio".* "$iso"
+    if ! make selfhost-bootimage APP_BUNDLE="$bundle" SIDECAR_CPIO="$cpio" \
+            "${MAKE_ARGS[@]}" >"$blog" 2>&1; then
+        echo "FAIL: make selfhost-bootimage ($name) failed:" >&2
+        tail -25 "$blog" | sed 's/^/      /' >&2
+        return 1
+    fi
+    if ! make x86-iso SIDECAR_CPIO="$cpio" X86_ISO="$iso" "${MAKE_ARGS[@]}" >>"$blog" 2>&1; then
+        echo "FAIL: make x86-iso ($name) failed:" >&2
+        tail -25 "$blog" | sed 's/^/      /' >&2
+        return 1
+    fi
+    printf '%s' "$iso"
+}
+
+# boot_iso <iso> <log> — one QEMU boot, bounded, ending when init reports its
+# warm-install outcome (success or refusal: both are `[INIT] warm bundle:`).
+boot_iso() {
+    local iso="$1" log="$2" accel="" pid ready=0 i
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+        accel="-accel kvm"
+    else
+        accel="-accel tcg,thread=multi"
+    fi
+    rm -f "$log" "$log.qemuerr" "$log.disk"
+    # A scratch NVMe disk, fresh per boot: the warm install attaches the
+    # environment's store as a durable extent, and a boot with no disk makes
+    # env_storage_extent_of() answer "nothing to name" (the cold import
+    # tolerates that; the install correctly refuses it). 2 GiB is the size
+    # app_bundle_import_check.sh uses for the same store path.
+    truncate -s 2G "$log.disk" || {
+        echo "FAIL: cannot create the scratch NVMe image $log.disk" >&2
+        return 1
+    }
+    qemu-system-x86_64 -cdrom "$iso" \
+        -drive id=disk,file="$log.disk",if=none,format=raw \
+        -device nvme,drive=disk,serial=slsdev0 \
+        -netdev user,id=net0 -device e1000,netdev=net0,mac=52:54:00:12:35:07 \
+        -display none -m 4G -smp 4 -boot d -no-reboot $accel \
+        -serial file:"$log" 2>"$log.qemuerr" &
+    pid=$!
+    for i in $(seq 1 $((WINDOW_S * 2))); do
+        if grep -aqF "[INIT] warm bundle:" "$log" 2>/dev/null; then
+            ready=1
+            break
+        fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [ "$ready" -ne 1 ]; then
+        echo "FAIL: no INIT warm-bundle line within ${WINDOW_S}s — the boot did not reach A2's install." >&2
+        if [ -s "$log.qemuerr" ]; then
+            echo "      qemu stderr: $(tr '\n' ' ' < "$log.qemuerr" | cut -c1-300)" >&2
+        fi
+        echo "      last 25 serial lines:" >&2
+        tail -25 "$log" 2>/dev/null | sed 's/^/      /' >&2
+        return 1
+    fi
+    return 0
+}
+
+# The region bases the create logged, in record order: POSIX heap, ramdisk
+# heap, ramdisk storage.
+placement_of() {   # placement_of <log> -> "px rdheap rdstorage" (hex, no 0x)
+    local line
+    line="$(grep -a "\[ENV\] regions partition=0 index=3 " "$1" 2>/dev/null | head -1)"
+    [ -n "$line" ] || return 1
+    printf '%s\n' "$line" | sed -n \
+        's/.* px_heap=0x\([0-9a-fA-F]*\) rd_heap=0x\([0-9a-fA-F]*\) rd_storage=0x\([0-9a-fA-F]*\).*/\1 \2 \3/p'
+}
+
+# The re-key refuses a fresh channel EQUAL to a captured one and a fresh
+# extent that OVERLAPS the captured range (app_bundle_rekey.c). Both are
+# per-boot values the bundle cannot know, so the capture names values no boot
+# can produce: the cap table never reaches 0xfffffff0, and 2^32 sectors is past
+# every test disk. The record's own chans and LBA are what the check is free to
+# choose; the create's are not.
+PROOF_LBA=4294967296
+PROOF_CHANS=(0xfffffff0 0xfffffff1 0xfffffff2 0xfffffff3)
+
+# write_bundle <out> [base base base] — a warm bundle with NO cold manifest.
+# The missing manifest is load-bearing: it is what keeps A1 from launching an
+# app and racing this create (see the header).
+write_bundle() {
+    local out="$1" b; shift
+    local args=()
+    for b in "$@"; do args+=(--warm-base "0x$b"); done
+    for b in "${PROOF_CHANS[@]}"; do args+=(--warm-chan "$b"); done
+    if ! python3 tools/app_bundle.py write --warm-record --warm-sequence 41 \
+            --payload "$W/payload.bin" --extent "$EXTENT" \
+            "${args[@]}" --warm-state-lba "$PROOF_LBA" \
+            --out "$out" --name hello --app-version 0.1 --arch x86_64 \
+            >"$W/write.log" 2>&1; then
+        echo "FAIL: tools/app_bundle.py could not write $out:" >&2
+        sed 's/^/      /' "$W/write.log" >&2
+        return 1
+    fi
+}
+
+echo "app_warm_boot_check — a warm bundle installs into an environment init created"
+echo "=============================================================================="
+echo
+
+# A fixed 4 KiB payload, the same in both phases, so the two ISOs are the same
+# size and the initrd reservation (and therefore the create's placement) is the
+# same. The payload is never read: 331 reads the record, and the cold import
+# refuses the bundle before it stages anything.
+head -c 4096 /dev/zero > "$W/payload.bin" || fail "cannot write the payload"
+[ -s "$EXTENT" ] || make "$EXTENT" >/dev/null 2>&1 || fail "could not build $EXTENT"
+
+# ── Phase 1: boot once to read the placement the create landed on ──────────
+echo "phase 1: boot at the fixture placement, to read the create's"
+write_bundle build/warm_cal.bundle || exit 1
+cal_iso="$(build_iso warm_cal build/warm_cal.bundle)" || exit 1
+boot_iso "$cal_iso" "$W/cal.log" || exit 1
+
+if grep -aqF "[APP] launch sent:" "$W/cal.log"; then
+    fail "the boot launched the cold app — A1's launch races this create, so the placement is not stable (the bundle must carry no cold manifest)"
+fi
+grep -aqF "[APP] import refused:" "$W/cal.log" \
+    || fail "the cold import did not refuse the manifest-less bundle, so the no-launch premise is not what this boot did"
+echo "ok:   the cold import refused the bundle and launched no app (the placement is not raced)"
+
+placement="$(placement_of "$W/cal.log")" || {
+    echo "FAIL: the warm create never logged its placement ([ENV] regions partition=0 index=3):" >&2
+    grep -a "\[ENV\]\|\[SIDECAR\]" "$W/cal.log" | tail -20 | sed 's/^/      /' >&2
+    exit 1
+}
+set -- $placement
+echo "ok:   phase 1's create landed at px_heap=0x$1 rd_heap=0x$2 rd_storage=0x$3"
+if grep -aq "\[BUNDLE\] warm install refused:" "$W/cal.log"; then
+    echo "ok:   phase 1's install was refused by the kernel, as a mismatched placement must be"
+elif grep -aq "\[BUNDLE\] installed partition=0 index=3 " "$W/cal.log"; then
+    echo "note: the fixture placement happened to match this boot; phase 2 still proves the claim"
+else
+    echo "FAIL: phase 1 booted but no kernel verdict on the warm install appeared:" >&2
+    grep -a "\[BUNDLE\]\|\[INIT\] warm" "$W/cal.log" | tail -20 | sed 's/^/      /' >&2
+    exit 1
+fi
+
+# ── Phase 2: the same create, a bundle captured at ITS placement ───────────
+echo "phase 2: boot with a bundle at that placement — the install must succeed"
+write_bundle build/warm_run.bundle $placement || exit 1
+run_iso="$(build_iso warm_run build/warm_run.bundle)" || exit 1
+boot_iso "$run_iso" "$W/run.log" || exit 1
+
+placement2="$(placement_of "$W/run.log")" || fail "phase 2 logged no create placement"
+if [ "$placement2" != "$placement" ]; then
+    echo "FAIL: the create landed at a DIFFERENT placement on the second boot (phase 1: $placement, phase 2: $placement2)." >&2
+    echo "      The bundle was written for phase 1's placement, so this run cannot admit it." >&2
+    echo "      The no-launch premise above held, so something else now allocates frames before the create." >&2
+    exit 1
+fi
+echo "ok:   phase 2's create landed at the same placement ($placement2)"
+
+grep -aqF "[INIT] warm bundle: installed into env " "$W/run.log" \
+    || { echo "FAIL: init did not report the warm bundle installed:" >&2; \
+         grep -a "\[INIT\] warm\|\[BUNDLE\]" "$W/run.log" | tail -15 | sed 's/^/      /' >&2; exit 1; }
+echo "ok:   init's caller reports the install: $(grep -aF '[INIT] warm bundle: installed' "$W/run.log" | head -1 | sed 's/^.*\[INIT\]/[INIT]/')"
+
+grep -aqF "[BUNDLE] installed partition=0 index=3 env=" "$W/run.log" \
+    || { echo "FAIL: the kernel never logged a successful install of partition 0 index 3:" >&2; \
+         grep -a "\[BUNDLE\]" "$W/run.log" | tail -15 | sed 's/^/      /' >&2; exit 1; }
+echo "ok:   the kernel stored it: $(grep -aF '[BUNDLE] installed partition=0 index=3 env=' "$W/run.log" | head -1 | sed 's/^.*\[BUNDLE\]/[BUNDLE]/')"
+
+if grep -aq "\[BUNDLE\] warm install refused:\|\[BUNDLE\] install refused:" "$W/run.log"; then
+    echo "FAIL: the successful run also carries a refusal:" >&2
+    grep -a "refused" "$W/run.log" | sed 's/^/      /' >&2
+    exit 1
+fi
+
+echo
+echo "OK: a warm bundle installed through 331 into an environment init created on this boot,"
+echo "    at the placement that create landed on (slot and sequence are the kernel's own)."
+exit 0

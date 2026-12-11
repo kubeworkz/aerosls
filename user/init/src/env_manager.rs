@@ -390,6 +390,25 @@ fn create_environment_mode<K: Kernel>(
         e
     })?;
 
+    // App-Bundles A2: the warm install is refused at any placement other than
+    // the capture's, so the placement this create landed on is a fact a boot
+    // gate has to read from the CREATE (never from a constant). One line,
+    // before the environment is handed back.
+    let mut w = NameBuf::new();
+    let _ = write!(
+        w,
+        "[ENV] regions partition={} index={} px_heap=0x{:x} rd_heap=0x{:x} rd_storage=0x{:x} frames={}/{}/{}\n",
+        partition,
+        index,
+        px_heap,
+        rd_heap,
+        rd_storage,
+        POSIX_HEAP_FRAMES,
+        RD_HEAP_FRAMES,
+        RD_STORAGE_FRAMES
+    );
+    serial_log(w.as_str());
+
     Ok(Environment {
         partition,
         index,
