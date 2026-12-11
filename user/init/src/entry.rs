@@ -429,6 +429,64 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         None => log(&console, "[INIT] no e1000 in registry — POSIX manifest omits the DEV cap"),
     }
 
+    // ── POSIX-Environments E4: the environment manager ────────────────────
+    // init's env-control channel (manifest cap "env", peer
+    // "kernel.env.control"): the kernel minted its CHAN_R (ENV requests arrive)
+    // and CHAN_W (replies go out) into init's table, and recorded the far ends
+    // with env_service. The HTTP control plane round-trips ENV_CREATE here; the
+    // supervisor loop dispatches each request to the environment manager and
+    // sends the reply back with the request's tag.
+    //
+    // It is built HERE, before the network and POSIX sidecars are spawned,
+    // because A2's warm install (below) creates a frame-pool environment and
+    // its bundle is admitted only at the placement that create lands on. A
+    // create that ran while the POSIX sidecar's applets were spawning Linux
+    // processes was measured to land up to 192 frames away between boots of
+    // one image: those spawns take page tables and stacks from the frame pool
+    // BETWEEN the create's own alloc_region_in calls. Running the create
+    // before those processes exist leaves the allocator's watermark as boot
+    // left it, so the placement is a function of the image, not of timing.
+    const MAX_ENVIRONMENTS: usize = 8;
+    let env_r = bib
+        .find_cap(CAP_CHAN, "env")
+        .expect("[INIT] missing env-control CHAN_R cap");
+    let env_w = bib
+        .find_cap(CAP_CHAN_W, "env")
+        .expect("[INIT] missing env-control CHAN_W cap");
+    let env_channel = InitChannel::new(RealKernel, env_r.slot, env_w.slot);
+    log_fmt!(
+        &console,
+        "[INIT] env manager on control channel (CHAN_R={} CHAN_W={})",
+        env_r.slot,
+        env_w.slot,
+    );
+    let mut env_mgr = crate::env_manager::EnvManager::new(
+        crate::env_manager::EnvImages {
+            ramdisk_kaddr: ramdisk_image_cap.base,
+            ramdisk_size: ramdisk_image_cap.len as u32,
+            posix_kaddr: posix_image_cap.base,
+            posix_size: posix_image_cap.len as u32,
+        },
+        MAX_ENVIRONMENTS,
+    );
+
+    // ── App-Bundles A2: install the boot's WARM bundle from a real create ──
+    // Feature-gated (`ab_warm`), so the shipped boot is unchanged. The create
+    // is the manager's own (`create_environment_warm`), and the install runs
+    // 331 on the facts it returned — not on constants. A refusal is logged
+    // with the kernel's own name and is NOT fatal, like the cold bundle's
+    // import: the rest of boot must not depend on a bundle being present. A
+    // warm bundle needs the placement it was captured in (§4.1), so a boot
+    // whose frames land elsewhere refuses it by name instead of pouring it.
+    #[cfg(feature = "ab_warm")]
+    {
+        const WARM_ENV_INDEX: u32 = 3;
+        match env_mgr.install_warm(&RealKernel, 0, WARM_ENV_INDEX, WARM_ENV_INDEX) {
+            Ok(id) => log_fmt!(&console, "[INIT] warm bundle: installed into env {id}"),
+            Err(e) => log_fmt!(&console, "[INIT] warm bundle: install refused ({e})"),
+        }
+    }
+
     let mut posix_channel: Option<InitChannel<RealKernel>> = None;
 
     if !unified {
@@ -589,53 +647,9 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         );
         Ok(p)
     };
-    // ── POSIX-Environments E4: the environment manager ────────────────────
-    // init's env-control channel (manifest cap "env", peer
-    // "kernel.env.control"): the kernel minted its CHAN_R (ENV requests arrive)
-    // and CHAN_W (replies go out) into init's table, and recorded the far ends
-    // with env_service. The HTTP control plane round-trips ENV_CREATE here; the
-    // supervisor loop dispatches each request to the environment manager and
-    // sends the reply back with the request's tag.
-    const MAX_ENVIRONMENTS: usize = 8;
-    let env_r = bib
-        .find_cap(CAP_CHAN, "env")
-        .expect("[INIT] missing env-control CHAN_R cap");
-    let env_w = bib
-        .find_cap(CAP_CHAN_W, "env")
-        .expect("[INIT] missing env-control CHAN_W cap");
-    let env_channel = InitChannel::new(RealKernel, env_r.slot, env_w.slot);
-    log_fmt!(
-        &console,
-        "[INIT] env manager on control channel (CHAN_R={} CHAN_W={})",
-        env_r.slot,
-        env_w.slot,
-    );
-    let mut env_mgr = crate::env_manager::EnvManager::new(
-        crate::env_manager::EnvImages {
-            ramdisk_kaddr: ramdisk_image_cap.base,
-            ramdisk_size: ramdisk_image_cap.len as u32,
-            posix_kaddr: posix_image_cap.base,
-            posix_size: posix_image_cap.len as u32,
-        },
-        MAX_ENVIRONMENTS,
-    );
-
-    // ── App-Bundles A2: install the boot's WARM bundle from a real create ──
-    // Feature-gated (`ab_warm`), so the shipped boot is unchanged. The create
-    // is the manager's own (`create_environment_warm`), and the install runs
-    // 331 on the facts it returned — not on constants. A refusal is logged
-    // with the kernel's own name and is NOT fatal, like the cold bundle's
-    // import: the rest of boot must not depend on a bundle being present. A
-    // warm bundle needs the placement it was captured in (§4.1), so a boot
-    // whose frames land elsewhere refuses it by name instead of pouring it.
-    #[cfg(feature = "ab_warm")]
-    {
-        const WARM_ENV_INDEX: u32 = 3;
-        match env_mgr.install_warm(&RealKernel, 0, WARM_ENV_INDEX, WARM_ENV_INDEX) {
-            Ok(id) => log_fmt!(&console, "[INIT] warm bundle: installed into env {id}"),
-            Err(e) => log_fmt!(&console, "[INIT] warm bundle: install refused ({e})"),
-        }
-    }
+    // The environment manager (and, on `ab_warm`, A2's warm install) was built
+    // ABOVE, before the network and POSIX sidecars exist — see the note beside
+    // its construction for why the create must not race their spawns.
 
     // POSIX-Environments E5: every ENV request is also a tick for the
     // environment table. A `partition destroy` ends an environment's sidecars
