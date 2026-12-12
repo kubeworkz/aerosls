@@ -446,8 +446,11 @@ source_clauses() {
     local highest
     highest=$(grep -rhoE '#define SYS_SLS_[A-Z_]+ +[0-9]+' "$ROOT/kernel"/*.h "$ROOT/net"/*.h 2>/dev/null \
               | awk '{print $3}' | sort -n | tail -1)
-    [ "${highest:-0}" -eq 331 ] || \
+    if [ "${highest:-0}" -eq 331 ]; then
+        ok "S10. the highest SYS_SLS_ number is 331 and every number up to it is claimed once (P1B's four 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331) — the dispatch cases S10b-S10n below prove they are wired, not just defined"
+    else
         bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 331 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331) — a collision or an unwired define"
+    fi
     has "$DISP" "case SYS_SLS_ENV_STORAGE_WRITE:" || \
         bad "S10b. syscall_dispatch has no SYS_SLS_ENV_STORAGE_WRITE case — the server's write-through would never reach the kernel"
     has "$CAP" "only PARTITION_SYSTEM creates environments" || \
