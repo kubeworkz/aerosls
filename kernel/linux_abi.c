@@ -1255,6 +1255,44 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
     return p;
 }
 
+/* readv's reply plan, decoded from the one iovec the first trap copied
+ * (see linux_abi.h). The 16 bytes are read little-endian and never aliased
+ * as a struct, the deliver's idiom for every payload it parses. */
+struct LinuxFdReplyPlan linux_readv_reply_plan(const uint8_t iov[16])
+{
+    struct LinuxFdReplyPlan p;
+    uint64_t base = 0, len = 0;
+    int i;
+
+    p.dst  = 0;
+    p.len  = 0;
+    p.aux  = 0;
+    p.dst2 = 0;
+    p.len2 = 0;
+    p.dst3 = 0;
+    p.kind = LINUX_STAGE_NONE;
+    p.refuse = 0;
+    if (!iov) {
+        p.refuse = -LINUX_EINVAL;   /* no iovec bytes at all */
+        return p;
+    }
+    for (i = 0; i < 8; i++) {
+        base |= (uint64_t)iov[i] << (8 * i);
+        len  |= (uint64_t)iov[8 + i] << (8 * i);
+    }
+    if (len == 0) return p;         /* a zero-length gather owes nothing */
+    p.dst  = base;
+    p.len  = len < (uint64_t)LINUX_FD_WRITE_CHUNK
+                 ? (uint32_t)len : LINUX_FD_WRITE_CHUNK;
+    p.aux  = p.len;
+    p.kind = LINUX_STAGE_RAW;
+    if (base == 0 || !linux_fs_addr_is_user_canonical(base) ||
+        base + p.len < base || (base + p.len - 1u) > LINUX_USER_ADDR_MAX) {
+        p.refuse = -LINUX_EFAULT;
+    }
+    return p;
+}
+
 /* The path plan (step 4): open/stat/lstat/unlink/mkdir carry ONE
  * pathname out of the child, rename TWO. The plan stays a pure
  * CLASSIFIER over (num, args) — which register names a path, how many

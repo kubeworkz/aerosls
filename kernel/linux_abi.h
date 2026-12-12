@@ -831,6 +831,16 @@ int linux_path_measure(uint64_t root, uint64_t va, uint32_t cap,
 struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num,
                                             const uint64_t args[6]);
 
+/* readv's destination is INSIDE its iovec, so it cannot be planned from
+ * (num, args) alone: the first trap copies the 16 bytes of ONE iovec
+ * (iov_base u64, iov_len u64, little-endian) and this function turns them
+ * into the same plan the other RAW replies use — destination iov_base,
+ * clamp min(iov_len, LINUX_FD_WRITE_CHUNK), refuse -LINUX_EFAULT for a NULL
+ * or non-canonical span. A zero iov_len plans nothing (Linux reads nothing
+ * and returns 0, so the buffer is never touched). Pure over the 16 bytes:
+ * the host test pins the decode, the clamp and the refusal. */
+struct LinuxFdReplyPlan linux_readv_reply_plan(const uint8_t iov[16]);
+
 /* Copy n bytes into a task's user VA from src, walking root's page
  * tables. Two phases: EVERY page of the span is first validated (present,
  * USER, writable, no huge page, level by level), then the bytes are

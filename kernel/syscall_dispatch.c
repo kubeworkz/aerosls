@@ -1154,8 +1154,6 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                  * not have, and a half-gathered read is worse than a refusal. */
                 if (num == LINUX_READV) {
                     uint8_t iov[16];
-                    uint64_t base = 0, len = 0;
-                    uint32_t bi;
                     if (largs[2] != 1) {
                         kernel_serial_printf(
                             "[E7] linux readv refused before post: %lu "
@@ -1172,31 +1170,18 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             (unsigned long)largs[1]);
                         return (uint64_t)(int64_t)(-LINUX_EFAULT);
                     }
-                    for (bi = 0; bi < 8; bi++) {
-                        base |= (uint64_t)iov[bi] << (8 * bi);
-                        len  |= (uint64_t)iov[8 + bi] << (8 * bi);
+                    rplan = linux_readv_reply_plan(iov);
+                    if (rplan.refuse) {
+                        kernel_serial_printf(
+                            "[E7] linux readv destination refused before "
+                            "post: NULL, non-canonical or over-max user "
+                            "span\n");
+                        return (uint64_t)(int64_t)rplan.refuse;
                     }
-                    largs[3] = 0;
-                    if (len) {
-                        uint32_t take = len < (uint64_t)LINUX_FD_WRITE_CHUNK
-                                            ? (uint32_t)len
-                                            : LINUX_FD_WRITE_CHUNK;
-                        if (base == 0 ||
-                            !linux_fs_addr_is_user_canonical(base) ||
-                            base + take < base ||
-                            (base + take - 1u) > LINUX_USER_ADDR_MAX) {
-                            kernel_serial_printf(
-                                "[E7] linux readv destination 0x%lx "
-                                "refused before post: bad user span\n",
-                                (unsigned long)base);
-                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
-                        }
-                        rplan.dst  = base;
-                        rplan.len  = take;
-                        rplan.aux  = take;
-                        rplan.kind = LINUX_STAGE_RAW;
-                        largs[3] = take;
-                    }
+                    /* The effective count rides args[3] to the sidecar
+                     * (unused by readv's own three arguments), so both ends
+                     * derive the clamp from one word. */
+                    largs[3] = rplan.len;
                 }
                 /* E7 increment 33: rt_sigprocmask INSIDE a trap-delivered
                  * handler. The #PF delivery moved this kernel's mask to the
