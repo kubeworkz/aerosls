@@ -128,8 +128,25 @@ extract_build_cmd() {
     ' "$1"
 }
 
+# ─── Host tests that need a fixture this runner cannot make ──────────────
+# Four A2 tests (app_bundle_admit/entry/install/rekey_host_test) read a warm
+# bundle, or the record extracted from one, that tools/app_bundle.py writes,
+# and take its path as argv[1]. This loop runs every binary with NO arguments,
+# so listing them here would report a missing fixture as a test failure -- the
+# opposite of the rule that absence must be loud only where nothing else runs
+# the check. Each of the four has its own guard (tests/<name>_check.sh) that
+# builds the bundle, passes it, and is run by tests/run_checks.sh, so they are
+# skipped BY NAME and the skip says where they run.
+NEEDS_FIXTURE=" app_bundle_admit_host_test app_bundle_entry_host_test app_bundle_install_host_test app_bundle_rekey_host_test "
+
 for src in tests/*_host_test.c; do
     name="$(basename "${src%.c}")"
+    case "$NEEDS_FIXTURE" in
+        *" $name "*)
+            echo "SKIP  $name (needs the warm bundle tools/app_bundle.py writes; tests/${name%_host_test}_check.sh builds it and passes the path, and run_checks.sh runs that)"
+            skip=$((skip + 1))
+            continue ;;
+    esac
     cmd="$(extract_build_cmd "$src")"
     if [ -z "$cmd" ]; then
         echo "SKIP  $name (no 'gcc' build command found in its header comment)"

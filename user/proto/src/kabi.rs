@@ -124,6 +124,29 @@ pub struct CapInfo {
     pub len: u64,
 }
 
+/// `k_app_warm_install`: syscall 331 — install a warm bundle into an
+/// environment the caller created (App-Bundles A2). The layout is
+/// kernel/app_bundle_entry.h's SLSAppWarmInstallRequest, field for field:
+/// the create's facts in, the claimed slot and the stored sequence out.
+/// tests/app_bundle_warm_pin_check.sh holds the two layouts together.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AppWarmInstallReq {
+    pub partition_id: u32,
+    pub index: u32,
+    pub env_id: u32,
+    pub console_id: u32,
+    pub n_regions: u32,
+    pub region_base: [u64; 3],
+    pub region_frames: [u32; 3],
+    pub n_chans: u32,
+    pub chans: [u32; 4],
+    pub store_region_base: u64,
+    pub store_region_bytes: u64,
+    pub out_slot: u64,
+    pub out_sequence: u64,
+}
+
 /// The kernel operations a sidecar can perform. All blocking calls honor
 /// either a timeout or a close event; a wedged peer can never wedge the
 /// caller (transport spec §4 guarantee 7).
@@ -236,6 +259,89 @@ pub trait Kernel {
     /// Default: unsupported (`ERR_NOTFOUND`), for fakes that never spawn.
     fn linux_spawn(&self, manifest: &[u8], target_partition: u32) -> Result<(u32, u32), i32> {
         let _ = (manifest, target_partition);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Verify the initrd's cold app bundle, stage its three parts and attach
+    /// the store (`SYS_SLS_APP_IMPORT`, 330 — App-Bundles A1b/A1c). The packed
+    /// 310 manifest is copied into `manifest`; the app image into the region
+    /// at `image_dst`; the app's files (the bundle's extent) into the head of
+    /// the storage region at `extent_dst`, which is attached under
+    /// (`extent_partition`, `extent_index`) BEFORE the first copy — so a store
+    /// the partition cannot pay for refuses the import with AB_REFUSE_QUOTA
+    /// and no buffer is touched. Returns `(manifest_len, image_len,
+    /// extent_len)`, or the named AB_REFUSE_* code (positive, as everywhere in
+    /// this ABI) — the kernel logs the name. Gated to the sidecar creator
+    /// tree.
+    /// Default: unsupported (`ERR_NOTFOUND`), for fakes with no initrd.
+    fn app_import(&self, manifest: &mut [u8], image_dst: u64, image_cap: u32,
+                  extent_dst: u64, extent_cap: u32, extent_index: u32)
+        -> Result<(u32, u32, u32), i32> {
+        self.app_import_at(manifest.as_mut_ptr() as u64, manifest.len() as u32,
+                           image_dst, image_cap, extent_dst, extent_cap,
+                           extent_index)
+    }
+
+    /// The same import asked by ADDRESS, for a caller that wants a destination
+    /// no slice can name — init's boot teeth ask for 0x1000, which no cap
+    /// covers, and for a range that starts inside its image cap and ends past
+    /// it; the kernel must refuse both (AB_REFUSE_CAP). A real import passes a
+    /// buffer and a region its own MEM caps cover.
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
+                     image_dst: u64, image_cap: u32, extent_dst: u64,
+                     extent_cap: u32, extent_index: u32)
+        -> Result<(u32, u32, u32), i32> {
+        let _ = (manifest_dst, manifest_cap, image_dst, image_cap,
+                 extent_dst, extent_cap, extent_index);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Install a WARM bundle into an environment the caller already CREATED
+    /// (`SYS_SLS_APP_WARM_INSTALL`, 331 — App-Bundles A2,
+    /// `kernel/app_bundle_entry.h`). `req` carries the create's own facts —
+    /// the partition and index it made, the env handle and console it bound,
+    /// where its three regions landed, the channels it minted and the store
+    /// region it allocated — and NOTHING else: the kernel reads the record
+    /// from the bundle it bound at boot and this boot's sequence from its own
+    /// checkpoint layer. On success the kernel fills `out_slot` and
+    /// `out_sequence` and the call returns them; on a refusal it returns the
+    /// named `AB_INSTALL_*` code (positive, as everywhere in this ABI) and
+    /// leaves the record table, the extent band and the slot claims as they
+    /// were. Default: unsupported (`ERR_NOTFOUND`), for fakes that never
+    /// install a bundle.
+    fn app_warm_install(&self, req: &mut AppWarmInstallReq)
+        -> Result<(u64, u64), i32> {
+        let _ = req;
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Mint a MEM cap over a physical region the caller already owns
+    /// (`SYS_SLS_CAP_CREATE_MEM`, 289 — kernel/cap.h). Returns the caller's
+    /// new slot index, or a negative CAP_E* code. The import verb (330)
+    /// refuses a destination that none of the caller's own MEM caps covers,
+    /// so init mints a cap over a region it allocated before handing that
+    /// address to the verb. Default: unsupported (`ERR_NOTFOUND`).
+    fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)
+        -> Result<u16, i32> {
+        let _ = (phys_base, npages, perm);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Map one of the caller's own MEM caps into its address space
+    /// (`SYS_SLS_CAP_MAP`, 295 — kernel/cap.c). The cap must carry
+    /// `CAP_PERM_MAP` (0x08) and `flags` must be a subset of its rights; the
+    /// whole cap view (its LEN pages) is mapped at `vaddr`, page-aligned.
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn cap_map(&self, cap_idx: u16, vaddr: u64, flags: u32) -> Result<(), i32> {
+        let _ = (cap_idx, vaddr, flags);
+        Err(ERR_NOTFOUND)
+    }
+
+    /// Tear down a mapping `cap_map` made (`SYS_SLS_CAP_UNMAP`, 296).
+    /// Default: unsupported (`ERR_NOTFOUND`).
+    fn cap_unmap(&self, cap_idx: u16, vaddr: u64) -> Result<(), i32> {
+        let _ = (cap_idx, vaddr);
         Err(ERR_NOTFOUND)
     }
 
@@ -445,6 +551,9 @@ mod abi {
     const SYS_IRQ_MASK: u64 = 318;
     const SYS_BOOT_GEN: u64 = 319;
     const SYS_CAP_REVOKE: u64 = 294;
+    const SYS_CAP_CREATE_MEM: u64 = 289;
+    const SYS_CAP_MAP: u64 = 295;
+    const SYS_CAP_UNMAP: u64 = 296;
     const SYS_ALLOC_REGION: u64 = 320;
     const SYS_FREE_REGION: u64 = 321;
     // POSIX-Environments P3 increment 1: the placement gate (kernel/cap.h).
@@ -452,6 +561,12 @@ mod abi {
     // E7 (Linux ABI Shim Design §3.3): the LINUX-personality create.
     const SYS_LINUX_SPAWN: u64 = 328;
     const SYS_NOW_NS: u64 = 329;
+    /// App-Bundles A1b: verify the cold bundle in the initrd and stage its
+    /// manifest + image into memory the caller owns (kernel/cap.h).
+    const SYS_APP_IMPORT: u64 = 330;
+    /// App-Bundles A2: install a WARM bundle into an environment the caller
+    /// already created (`kernel/app_bundle_entry.h`).
+    const SYS_APP_WARM_INSTALL: u64 = 331;
     const SYS_SIDECAR_PID: u64 = 322;
     const SYS_ENV_STORAGE_ATTACH: u64 = 323;
     const SYS_ENV_STORAGE_RESTORE: u64 = 324;
@@ -519,6 +634,38 @@ mod abi {
         align_frames: u64,
         target_partition: u32,
         _pad: u32,
+    }
+
+    /// SLSCapCreateMemRequest (kernel/cap.h) — the region's physical base,
+    /// its length in frames, and the rights to mint.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapCreateMemReq {
+        phys_base: u64,
+        npages: u32,
+        perm: u32,
+    }
+
+    /// SLSCapMapRequest (kernel/cap.h) — the cap to map, the user address,
+    /// and the rights to apply to the mapping (a subset of the cap's own).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapMapReq {
+        cap_idx: u16,
+        _pad: [u8; 6],
+        vaddr: u64,
+        flags: u32,
+        _pad2: [u8; 4],
+    }
+
+    /// SLSCapUnmapRequest (kernel/cap.h) — the cap and the address it was
+    /// mapped at.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapUnmapReq {
+        cap_idx: u16,
+        _pad: [u8; 6],
+        vaddr: u64,
     }
 
     /// SLSFreeRegionRequest (kernel/cap.h) — the same shape as
@@ -1124,6 +1271,33 @@ mod abi {
         unsafe { sls_syscall(SYS_ALLOC_REGION, &req as *const AllocRegionReq as u64) }
     }
 
+    /// `k_cap_create_mem`: syscall 289 — mint a MEM cap over a region the
+    /// caller owns. Returns the new slot index, or a negative CAP_E* code.
+    #[no_mangle]
+    pub extern "C" fn k_cap_create_mem(phys_base: u64, npages: u32, perm: u32) -> u64 {
+        let req = CapCreateMemReq {
+            phys_base,
+            npages,
+            perm,
+        };
+        unsafe { sls_syscall(SYS_CAP_CREATE_MEM, &req as *const CapCreateMemReq as u64) }
+    }
+
+    /// `k_cap_map`: syscall 295 — map the caller's own MEM cap at `vaddr`.
+    /// Returns 0, or a negative CAP_E* code.
+    #[no_mangle]
+    pub extern "C" fn k_cap_map(cap_idx: u16, vaddr: u64, flags: u32) -> u64 {
+        let req = CapMapReq { cap_idx, _pad: [0; 6], vaddr, flags, _pad2: [0; 4] };
+        unsafe { sls_syscall(SYS_CAP_MAP, &req as *const CapMapReq as u64) }
+    }
+
+    /// `k_cap_unmap`: syscall 296 — tear down the mapping at `vaddr`.
+    #[no_mangle]
+    pub extern "C" fn k_cap_unmap(cap_idx: u16, vaddr: u64) -> u64 {
+        let req = CapUnmapReq { cap_idx, _pad: [0; 6], vaddr };
+        unsafe { sls_syscall(SYS_CAP_UNMAP, &req as *const CapUnmapReq as u64) }
+    }
+
     /// `k_free_region_in`: syscall 321 — release a region the allocator handed
     /// out (POSIX-Environments E5). Returns 0 when the kernel released it and 1
     /// on any refusal, which never touches the frame bitmap.
@@ -1150,6 +1324,68 @@ mod abi {
         frames: u64,
         target_partition: u32,
         _pad: u32,
+    }
+
+    /// `k_app_import`: syscall 330 — verify `boot/app.bundle` from the initrd
+    /// with the kernel's A1a reader and copy the packed 310 manifest into
+    /// `manifest` and the app image into the region at `image_dst`. Reply:
+    /// `(manifest_len << 32) | image_len` on success, or the two's complement
+    /// of the named AB_REFUSE_* code — so a caller tests the sign, and the
+    /// kernel logs the name. The request layout is kernel/cap.h's
+    /// SLSAppImportRequest, field for field.
+    #[repr(C)]
+    struct AppImportReq {
+        manifest_dst: u64,
+        manifest_cap: u32,
+        _pad0: u32,
+        image_dst: u64,
+        image_cap: u32,
+        _pad1: u32,
+        extent_dst: u64,
+        extent_cap: u32,
+        extent_index: u32,
+        extent_partition: u32,
+        out_extent_len: u32,
+        _pad2: u32,
+        _pad3: u32,
+    }
+
+    /// `k_app_warm_install`: syscall 331 — reply 0 on success, or the two's
+    /// complement of the named AB_INSTALL_* code. `AppWarmInstallReq` is the
+    /// top-level twin of kernel/app_bundle_entry.h's struct.
+    #[no_mangle]
+    pub extern "C" fn k_app_warm_install(req: *mut AppWarmInstallReq) -> u64 {
+        unsafe { sls_syscall(SYS_APP_WARM_INSTALL, req as u64) }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn k_app_import(manifest_dst: *mut u8, manifest_cap: u32,
+                                   image_dst: u64, image_cap: u32,
+                                   extent_dst: u64, extent_cap: u32,
+                                   extent_index: u32,
+                                   out_extent_len: *mut u32) -> u64 {
+        let mut req = AppImportReq {
+            manifest_dst: manifest_dst as u64,
+            manifest_cap,
+            _pad0: 0,
+            image_dst,
+            image_cap,
+            _pad1: 0,
+            extent_dst,
+            extent_cap,
+            extent_index,
+            extent_partition: 0,   /* the caller's own partition */
+            out_extent_len: 0,
+            _pad2: 0,
+            _pad3: 0,
+        };
+        let ret = unsafe {
+            sls_syscall(SYS_APP_IMPORT, &mut req as *mut AppImportReq as u64)
+        };
+        if (ret as i64) >= 0 && !out_extent_len.is_null() {
+            unsafe { *out_extent_len = req.out_extent_len };
+        }
+        ret
     }
 
     #[no_mangle]
@@ -1496,6 +1732,62 @@ mod abi {
 
         fn placement_can_hold(&self, target_partition: u32, frames: u64) -> bool {
             k_placement_can_hold(target_partition, frames) != 0
+        }
+
+        /// A1b: the reply is `(manifest_len << 32) | image_len`, or the two's
+        /// complement of a named AB_REFUSE_* code. Splitting it here keeps
+        /// the sign test in one place instead of at every caller.
+        fn app_import_at(&self, manifest_dst: u64, manifest_cap: u32,
+                         image_dst: u64, image_cap: u32, extent_dst: u64,
+                         extent_cap: u32, extent_index: u32)
+            -> Result<(u32, u32, u32), i32> {
+            let mut extent_len: u32 = 0;
+            let rc = k_app_import(manifest_dst as *mut u8, manifest_cap,
+                                  image_dst, image_cap, extent_dst, extent_cap,
+                                  extent_index, &mut extent_len);
+            let signed = rc as i64;
+            if signed < 0 {
+                return Err((-signed) as i32);
+            }
+            Ok(((rc >> 32) as u32, (rc & 0xFFFF_FFFF) as u32, extent_len))
+        }
+
+        /// A2: the reply is 0 or the two's complement of a named
+        /// AB_INSTALL_* code. The OUT fields are read back only after the
+        /// sign test, so a refusal is never mistaken for a slot or a
+        /// sequence.
+        fn app_warm_install(&self, req: &mut AppWarmInstallReq)
+            -> Result<(u64, u64), i32> {
+            let rc = k_app_warm_install(req as *mut AppWarmInstallReq);
+            let signed = rc as i64;
+            if signed < 0 {
+                return Err((-signed) as i32);
+            }
+            Ok((req.out_slot, req.out_sequence))
+        }
+
+        fn create_mem(&self, phys_base: u64, npages: u32, perm: u32)
+            -> Result<u16, i32> {
+            let rc = k_cap_create_mem(phys_base, npages, perm);
+            let signed = rc as i64;
+            if signed < 0 {
+                Err((-signed) as i32)
+            } else {
+                Ok(rc as u16)
+            }
+        }
+
+        fn cap_map(&self, cap_idx: u16, vaddr: u64, flags: u32)
+            -> Result<(), i32> {
+            let rc = k_cap_map(cap_idx, vaddr, flags);
+            let signed = rc as i64;
+            if signed < 0 { Err((-signed) as i32) } else { Ok(()) }
+        }
+
+        fn cap_unmap(&self, cap_idx: u16, vaddr: u64) -> Result<(), i32> {
+            let rc = k_cap_unmap(cap_idx, vaddr);
+            let signed = rc as i64;
+            if signed < 0 { Err((-signed) as i32) } else { Ok(()) }
         }
 
         fn env_storage_attach(&self, partition_id: u32, index: u32,

@@ -1,6 +1,9 @@
 # AeroSLS Tenant Apps — Install and Launch v0.1
 
-**Status:** Draft for review. Design note; no code changes accompany it.
+**Status:** Draft for review. §5's G1 is now landed on both sides —
+`CAT_APP_INSTALL` (catalog verb 6) in the kernel, plus the proto encoding, the
+`CatalogClient` method and the `catalog install` applet that send it. An
+install still stores no bytes (G2), so every other gap below is still design.
 **Scope:** How a tenant installs a program into an environment and starts it,
 using the mechanisms the tree already has: a static non-PIE musl image, a
 capability manifest, an SLS-stored image charged to the tenant's
@@ -58,8 +61,8 @@ desktop stack — no Wayland, no DRM, no portal, no `$XDG_RUNTIME_DIR` bus.
 `OBJ_TYPE_PROGRAM` is already described in the tree as "the OS-native
 replacement for filesystem executables" (`kernel/loader.c:548–552`), and
 `program_load()` → `program_spawn()` already maps it through the same ELF
-mapper. **The install half is therefore mostly assembled; what is missing is
-the tenant-facing half and the durability of the bytes** (§5).
+mapper. **The install half is therefore mostly assembled; the tenant-facing verb is
+now wired, and what is missing is the durability of the bytes** (§5, G1/G2).
 
 ---
 
@@ -123,11 +126,11 @@ HTTP/shell-spawned program is explicitly `sidecar_authority = 0`
 
 | # | Gap | Evidence | Closing it |
 |---|---|---|---|
-| G1 | **No tenant-facing install verb.** The catalog interop channel is read-only: `CAT_INFO/LIST/STAT/READ/QUERY` | `kernel/env_catalog.c:39–45` | One brokered write verb (or a dedicated app service) that stamps `partition_id` from the process descriptor, never from the request |
+| G1 | **The tenant had no install verb.** The catalog interop channel was read-only: five verbs — `CAT_INFO/LIST/STAT/READ/QUERY` | `kernel/env_catalog.c` (`cat_verbs[]`) | **LANDED.** `CAT_APP_INSTALL` (6) declares a `PROGRAM` row in the channel's own partition: the request carries `{name_len, type, size_pages, name}` and NO partition or uid — both are read from the process descriptor `cap_create_sidecar()` registered the channel with. The type is a checked claim (any type but `PROGRAM` is `CAT_ERR_TYPE`), a name taken in any partition is `CAT_ERR_EXIST` (the loader resolves a program name globally, so a second entry would shadow), and a full catalog is `CAT_ERR_FULL`. No image, no frames, no capability: `tests/env_catalog_host_test.c` §12b/12c/16 prove the stamp, the refusals and the unchanged descriptor. The tenant-side half sends it: `encode_cat_app_install_body()`/`parse_cat_app_body()` (`user/proto/src/lib.rs`), `CatalogClient::app_install(name, size_pages)` (`user/sidecar/src/catalog_client.rs`), and the applet `catalog install NAME PAGES` (`user/sidecar/src/applets.rs`). The client refuses a shape error locally (empty name, 64 bytes or more, a space or control byte, 0 pages) because the kernel gives the same `CAT_ERR_SHAPE`. The install arm also snapshots the catalog (`persist_catalog()`, before the reply), so the row is not only in memory. **Observed live (2026-12-09):** a 3-node cluster, `catalog install NAME PAGES` through `env attach`, the reply stamped partition 1 / owner uid 0, the row served by `list` and `stat`, a duplicate refused EXIST, a zero-page install refused at the caller as a usage error, and — after `POST /api/node/reboot` took no checkpoint — `[PERSIST] Catalog restored`, the name still in `GET /api/objects`, the same `stat` metadata in a fresh environment, and a second install still refused EXIST (`tests/env_catalog_live_check.sh` sections 8 and 9, the reboot arm placed between the install and the SQL seed so the install is the last catalog writer before the reset; the control — `persist_catalog()` deleted, kernel rebuilt — failed in that same arm). **Still open:** the verb declares the row only — it carries no image, so a launched app has nothing to map (G2); and whether the rootfs image carries this applet was read, not booted |
 | G2 | **Program bytes are not durable.** The entry keeps `base_vaddr` into DRAM frames; `persist_catalog()` writes the table only | `kernel/object_catalog.h:80–104`; `kernel/persist.c:799–809`; `storage_tier = STORAGE_TIER_L2_DRAM` for `OBJ_TYPE_PROGRAM` (`kernel/object_catalog.c:318`) | Reuse the P1b extent model: a per-app extent + small directory, charged on first touch |
 | G3 | **No content digest.** `object_id` is FNV-1a **of the name** | `kernel/object_catalog.c:139–140`, `:284` | A real digest over the image at install, stored on the entry; dedup and verification both need it |
 | G4 | **No attestation.** The manifest literal carries `signature: None` and nothing verifies it | `user/init/src/posix_manifest.rs:353` | Sign the app object (image + manifest) at install; verify before the first frame is mapped |
-| G5 | **Launch authority is init-only.** 328 is `sidecar_authority`-gated; spawned programs never get it | `kernel/cap.c:5171–5189`; `kernel/process.c:705` | An app-launcher service that is itself the authorised process, scoped to one partition and to that partition's quota |
+| G5 | **Launch authority is init-only.** 328 is `sidecar_authority`-gated; spawned programs never get it | `kernel/cap.c:5171–5189`; `kernel/process.c:705` | **DESIGNED, not built:** `docs/AeroSLS-App-Launcher-Service-v0.1.md` — a launcher process per partition, holding `app_launcher_partition` (a kernel-set descriptor field), so 328 is allowed only into that one partition and only against its frame quota |
 | G6 | **No uninstall / no reclaim.** First-touch pages stay charged until the environment is destroyed; "no reclaim path" is explicit | `kernel/env_storage.h` ("there is no reclaim path") | A release path for an app extent, or a generation discipline that replaces in place |
 | G7 | **Catalog capacity.** 128 objects total | `kernel/object_catalog.h:77` | App rows belong in rowstore (already quota'd and page-backed), with the catalog entry naming them |
 | G8 | **Migration carries frames, not installs.** The checkpoint payload is the two sidecars' frames (~5 MiB per environment) | `kernel/env_payload.h`; `kernel/env_storage.h` | P3's descriptor already names the storage extent (`state_lba`); it must name app extents too, or a migrated app comes back without its program |

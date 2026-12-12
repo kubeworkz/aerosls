@@ -4,7 +4,7 @@
 **Scope:** the three items `AeroSLS-POSIX-Environments-Roadmap-v0.1.md` §12 deferred to v0.2, in the order that section fixed: **(1) environment checkpoint/restore and durable storage**, **(2) networking inside environments**, **(3) cluster placement, migration and failover**. v0.1 §12 is explicit that they are one plan rather than three because each depends on the one before it.
 **Resolves:** the prerequisites v0.1 §10 and §13 named — environment checkpoint/restore is E7's gate, durable storage is what makes an environment worth migrating, and the cluster items are what have to wait for both.
 **Does not do:** design the E7 shim (that is `AeroSLS-Linux-ABI-Shim-Design-v0.1.md`); threads, signals and dynamic linking are scoped by the Linux-shape decision record and its M2–M4 milestones. This is the plan and its findings; implementation records land as addenda in place, the way v0.1's did.
-**Related:** `AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md` — how a tenant installs and launches a program on this shape, built from §9.1's mediated catalog surface and P1b's durable store, with the gaps that still stand named in its §5.
+**Related:** `AeroSLS-Tenant-Apps-Install-and-Launch-v0.1.md` — how a tenant installs and launches a program on this shape, built from §9.1's mediated catalog surface and P1b's durable store, with the gaps that still stand named in its §5; and the delivery plan that follows it, `AeroSLS-App-Bundle-Plan-v0.1.md` — a captured environment as the artifact, import as install, restore as launch, in cold and warm classes.
 
 ---
 
@@ -3181,11 +3181,27 @@ a client a head promising rows its bytes do not carry.
   the subcommand and the trait method removed, the send length rewound, a
   sixth verb added, a second execution site added, the unknown refusal
   removed. 51 teeth, 0 lost, on both controls.
-- **Live:** `tests/env_catalog_live_check.sh` gained section 8: seed a table
-  the documented three-step way under the bearer uid (valloc → schema set →
-  table create → `INSERT`), then through `env attach` — the page carrying the
-  run-unique cell value and its own `page 0: 1 row(s), 1 total` head; a
-  `DROP TABLE` refused by name with *"only SELECT is served on this
+- **Live:** `tests/env_catalog_live_check.sh` gained section 8 for the one
+  write verb: `catalog install NAME PAGES` driven into a created environment,
+  its reply carrying the kernel's own partition and owner uid, the row
+  visible to list and stat, a duplicate name refused by name, and a zero-page
+  install stopped at the caller as a usage error. Section 9 then reboots that
+  node in place (`POST /api/node/reboot`, which takes no checkpoint) and
+  requires what a reboot alone can settle: the boot's `[PERSIST] Catalog
+  restored` line, the name still in `GET /api/objects`, a fresh environment in
+  the restored partition, the same `stat` metadata, and a second install
+  still refused EXIST — the installed row is on NVMe, not in the array the
+  reset wiped. The reboot arm sits **between the install and the SQL seed on
+  purpose**: the install is then the last catalog writer before the reset, so
+  no later valloc can take a snapshot that carries the row for it, and the
+  arm fails by name if `persist_catalog()` is removed (measured: with the
+  call deleted and the kernel rebuilt, the arm failed on the restored
+  `stat`/EXIST rows; with it back, every clause passed). Section 10 is the
+  SQL arm, seeded and read on the environment the reboot left behind: a table
+  seeded the documented three-step way under the bearer uid (valloc → schema
+  set → table create → `INSERT`), then through `env attach` — the page
+  carrying the run-unique cell value and its own `page 0: 1 row(s), 1 total`
+  head; a `DROP TABLE` refused by name with *"only SELECT is served on this
   surface"* **and the row still there afterwards** (a refusal that executed
   first would look identical in a transcript that shows only the refusal);
   and a foreign table answered `NOENT` — not `PERM`, not rows. This is also

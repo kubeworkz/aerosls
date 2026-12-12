@@ -262,6 +262,13 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/checkpoint_mgr.c \
               kernel/checkpoint_delta.c \
               kernel/env_ckpt.c \
+              kernel/app_bundle.c \
+              kernel/app_import.c \
+              kernel/app_bundle_admit.c \
+              kernel/app_bundle_rekey.c \
+              kernel/app_bundle_install.c \
+              kernel/app_bundle_entry.c \
+              kernel/env_payload_slots.c \
               kernel/env_storage.c \
               kernel/env_payload.c \
               kernel/env_migrate.c \
@@ -729,10 +736,10 @@ x86-iso: $(X86_BIN)
 	# hand-run source digest over the old archive turned the first one green
 	# while the old binaries still shipped. All three files come from one
 	# `make selfhost-bootimage` run, and the record is what proves it.
-	# And the archive's six binaries are checked against this tree's own BUILD
+	# And the archive's seven binaries are checked against this tree's own BUILD
 	# OUTPUT where the flattened `.bin` files exist: a record and its two stamps
 	# can all be rewritten from a stale archive, but the build output is the one
-	# half a hand cannot rewrite. (The e3_envs pack rebuilds all six sidecars and
+	# half a hand cannot rewrite. (The e3_envs pack rebuilds all seven sidecars and
 	# overwrites the shared flattened paths, so any file named by a packed-variant
 	# record is skipped -- not just init.)
 	@if [ -s "$(SIDECAR_CPIO)" ]; then \
@@ -798,7 +805,7 @@ x86-iso: $(X86_BIN)
 			--build boot/net.bin="$(SIDECAR_NET_BIN)" \
 			--build boot/e1000.bin="$(SIDECAR_E1000_BIN)" \
 			"$(SIDECAR_CPIO)" || exit 1; \
-		echo "[ISO] $(SIDECAR_CPIO) is from the user/ sources in this tree ($$want), its bytes are the stamped ones ($$want_sha), both stamps are one packer run's record, and its six binaries are this tree's flattened outputs where those exist"; \
+		echo "[ISO] $(SIDECAR_CPIO) is from the user/ sources in this tree ($$want), its bytes are the stamped ones ($$want_sha), both stamps are one packer run's record, and its seven binaries are this tree's flattened outputs where those exist"; \
 	fi
 	mkdir -p isodir/boot/grub
 	cp $(X86_BIN) isodir/boot/
@@ -1150,12 +1157,14 @@ SIDECAR_POSIX_ELF ?= user/target/x86_64-unknown-none/release/posix
 SIDECAR_RAMDISK_ELF ?= user/target/x86_64-unknown-none/release/ramdisk
 SIDECAR_NET_ELF    ?= user/target/x86_64-unknown-none/release/network
 SIDECAR_E1000_ELF  ?= user/target/x86_64-unknown-none/release/e1000_driver
+SIDECAR_WASM_ELF   ?= user/target/x86_64-unknown-none/release/wasm
 SIDECAR_INIT_BIN   ?= user/target/x86_64-unknown-none/release/init.bin
 SIDECAR_DM_BIN     ?= user/target/x86_64-unknown-none/release/dm.bin
 SIDECAR_POSIX_BIN ?= user/target/x86_64-unknown-none/release/posix.bin
 SIDECAR_RAMDISK_BIN ?= user/target/x86_64-unknown-none/release/ramdisk.bin
 SIDECAR_NET_BIN    ?= user/target/x86_64-unknown-none/release/network.bin
 SIDECAR_E1000_BIN  ?= user/target/x86_64-unknown-none/release/e1000_driver.bin
+SIDECAR_WASM_BIN   ?= user/target/x86_64-unknown-none/release/wasm.bin
 SIDECAR_CPIO       ?= sidecars.cpio
 # The digest of the `user/` sources $(SIDECAR_CPIO) was packed from, written by
 # selfhost-bootimage and verified by x86-iso. Derived from SIDECAR_CPIO (so the
@@ -1184,13 +1193,61 @@ SIDECAR_ARCHIVE_STAMP ?= $(SIDECAR_CPIO).sha256
 # hand-run the source digest over the old archive, and the source stamp is
 # green again while the old binaries ship. tests/sidecar_stamp_check.sh clause
 # K recomputes this record, requires the committed one to match, and requires
-# each stamp to equal its field; clause L re-extracts the six binaries it names
+# each stamp to equal its field; clause L re-extracts the seven binaries it names
 # and requires them to be the archive's. Derived from SIDECAR_CPIO like the
 # stamps (the E3 image gets its own), TRACKED for the same reason they are: the
 # committed archive ships from trees that never run the packer.
 SIDECAR_STAMP_RECORD ?= $(SIDECAR_CPIO).stamps
+# The SHIPPED archives: the one `x86-iso` embeds, and the E3 image's. A repack
+# of either is only honest after a `selfhost-bootimage` run in this tree built
+# the seven binaries FOR THAT IMAGE, and that run records its source digest, its
+# $(INIT_FEATURES) and the ARCHIVE it built for in $(SIDECAR_BUILD_MARKER);
+# `repack-bootimage` refuses a shipped repack without a marker that names that
+# same archive, so a hand run cannot stamp binaries it did not build -- or the
+# default build's marker from admitting an E3 repack, and the other way round.
+# tests/sidecar_stamp_check.sh clause O holds every half of that rule.
+SIDECAR_SHIPPED_CPIO    ?= sidecars.cpio
+SIDECAR_SHIPPED_E3_CPIO ?= sidecars_e3.cpio
+SIDECAR_BUILD_MARKER    ?= build/selfhost-bootimage.built
+# ── A1b: the cold app bundle the initrd carries ────────────────────────────
+# `boot/app.bundle` is a cold bundle: a packed 310 manifest + the app image,
+# signed by tools/app_bundle.py (A0) and verified by the kernel's reader
+# (A1a) at import (SYS_SLS_APP_IMPORT, 330). The app is a LINUX ELF
+# (app_hello.elf, built by user/sidecar/fixtures/build_app_hello.sh): a
+# LINUX-personality child forwards every syscall to its parent's sidecar, so
+# only the POSIX sidecar's 328 path can run it. Its manifest pins BUDGET +
+# CONSOLE with both addresses ZERO, because the sidecar builds the launch
+# manifest and init sends the image bytes. Nothing in this chain touches the
+# bundle format in C or in this Makefile: the tool writes it, the kernel
+# reads it.
+APP_IMAGE_BIN ?= user/sidecar/fixtures/app_hello.elf
+APP_MANIFEST  ?= build/app.manifest
+APP_EXTENT    ?= build/app.extent
+APP_BUNDLE    ?= build/app.bundle
+
+$(APP_MANIFEST): $(APP_IMAGE_BIN)
+	@mkdir -p $(dir $@)
+	$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
+		app-manifest --image "$(APP_IMAGE_BIN)" --out "$@"
+
+# A1c: the app's files, as one page. Deterministic (byte i = (i*29 + 17) & 0xFF)
+# so the boot gate can require the bytes that come back off the device, and
+# small enough that the fixture stays a fixture.
+$(APP_EXTENT):
+	@mkdir -p $(dir $@)
+	python3 -c 'import sys; sys.stdout.buffer.write(bytes(((i * 29 + 17) & 0xFF) for i in range(4096)))' > $@
+
+$(APP_BUNDLE): $(APP_MANIFEST) $(APP_IMAGE_BIN) $(APP_EXTENT)
+	@mkdir -p $(dir $@)
+	python3 tools/app_bundle.py write --record-fixture \
+		--payload "$(APP_IMAGE_BIN)" --manifest "$(APP_MANIFEST)" \
+		--extent "$(APP_EXTENT)" --out "$@" \
+		--name hello --app-version 0.1 --arch x86_64
+	@echo "[SELFHOST] cold app bundle: $@ ($$(wc -c < $@) bytes)"
 
 .PHONY: selfhost-bootimage
+# The cold bundle must exist BEFORE the pack runs: it is an archive entry.
+selfhost-bootimage: $(APP_BUNDLE)
 selfhost-bootimage:
 	@echo "[SELFHOST] building the init + DM + POSIX + ramdisk + network + e1000_driver sidecars for x86_64-unknown-none..."
 	@# A FAILED build here is FATAL -- do not relax it into a warning. The next
@@ -1203,9 +1260,9 @@ selfhost-bootimage:
 	@# older. So: no build, no stamp. (To pack deliberately prebuilt images, run
 	@# aerosls-bootimage directly; a stamp is only for an archive this target
 	@# built.) tests/sidecar_stamp_check.sh clause G holds this line.
-	@$(CARGO) build --quiet --manifest-path user/Cargo.toml -p aerosls-dm -p aerosls-sidecar -p aerosls-ramdisk -p aerosls-network -p aerosls-e1000-driver \
+	@$(CARGO) build --quiet --manifest-path user/Cargo.toml -p aerosls-dm -p aerosls-sidecar -p aerosls-ramdisk -p aerosls-network -p aerosls-e1000-driver -p aerosls-wasm \
 		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) --target x86_64-unknown-none --release \
-		--bin dm --bin posix --bin ramdisk --bin network --bin e1000_driver \
+		--bin dm --bin posix --bin ramdisk --bin network --bin e1000_driver --bin wasm \
 		|| { echo "[SELFHOST] REFUSING to pack and stamp: the sidecars did not build for x86_64-unknown-none." >&2; \
 		     echo "           The stamp attests the packed binaries, and reusing existing ones would make it a lie." >&2; \
 		     echo "           Install the target (rustup target add x86_64-unknown-none) and retry — see user/README.md." >&2; \
@@ -1248,6 +1305,88 @@ selfhost-bootimage:
 			flatten --input "$(SIDECAR_E1000_ELF)" --output "$(SIDECAR_E1000_BIN)" \
 			--load-vaddr 0x400000000000; \
 	fi
+	@if [ -s "$(SIDECAR_WASM_ELF)" ]; then \
+		$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
+			flatten --input "$(SIDECAR_WASM_ELF)" --output "$(SIDECAR_WASM_BIN)" \
+			--load-vaddr 0x400000000000; \
+	fi
+	@mkdir -p $(dir $(SIDECAR_BUILD_MARKER))
+	@tools/sidecar_source_digest.sh > "$(SIDECAR_BUILD_MARKER)"
+	@echo "$(INIT_FEATURES)" >> "$(SIDECAR_BUILD_MARKER)"
+	@echo "$(SIDECAR_CPIO)" >> "$(SIDECAR_BUILD_MARKER)"
+	@echo "[SELFHOST] built: $(SIDECAR_BUILD_MARKER) (the sources, init features and archive this run's seven binaries were built for; repack-bootimage requires all three to repack a shipped archive)"
+	@$(MAKE) --no-print-directory repack-bootimage
+
+# ── The WebAssembly sidecar image (not in the archive yet) ───────────────
+# user/wasm runs wasmi as a pure interpreter — no JIT, because the kernel
+# refuses a page that is writable and executable at the same time. It is NOT
+# one of the seven binaries sidecars.cpio packs: any other entry is a manifest
+# and archive change, not a build knob. So no shipped target builds it, and an
+# image nothing builds rots — wasmi moves, wasm.ld moves, and the first person
+# to need the runtime finds a broken crate instead of a working image.
+#
+# tools/wasm_sidecar_check.sh is the build AND the shape check: it
+# cross-compiles the image for x86_64-unknown-none, then refuses it unless the
+# ELF entry is 0, `_start` is DEFINED at 0, and the image has no PT_INTERP —
+# the three things kernel/loader.c and the create path assume of every
+# sidecar. CI runs this target on every push (kernel-guards job), so the
+# crate cannot drift back to "builds only by hand".
+.PHONY: wasm-sidecar
+wasm-sidecar:
+	@bash tools/wasm_sidecar_check.sh
+
+# ── A repack of the SAME binaries: no cargo, no flatten ───────────────────
+# `selfhost-bootimage` builds and flattens the six sidecars, then packs and
+# stamps the archive. A caller that only changes an archive input (the app
+# bundle) must not rebuild them: the boot check builds two ISOs from the
+# same binaries, and the second differs only in the bundle. So the pack +
+# stamp half is its own target, and the full target ends by calling it —
+# one copy of the recipe, and a repack that still verifies the flattened
+# binaries and writes the stamp record and its two projections.
+#
+# A direct `make repack-bootimage` stamps whatever flattened binaries this tree
+# already holds; it proves they are the archive's, not that this run built
+# them. That is right for a test that repacks one archive input from binaries
+# it just built, and wrong for refreshing the SHIPPED archive after a source
+# change — that is still `make selfhost-bootimage`, whose builds are fatal.
+# So a repack of $(SIDECAR_SHIPPED_CPIO) or $(SIDECAR_SHIPPED_E3_CPIO) is
+# REFUSED unless a successful `selfhost-bootimage` run in this tree wrote
+# $(SIDECAR_BUILD_MARKER), the digest in it is still the digest of user/ now,
+# and the archive it names is the archive being repacked: the marker is written
+# only after those builds succeed, so it cannot exist for binaries this tree did
+# not just build from these sources, and it is keyed by the archive because the
+# same six flattened paths serve both images -- one build must not admit the
+# other image's repack.
+.PHONY: repack-bootimage
+repack-bootimage: $(APP_BUNDLE)
+	@case "$(SIDECAR_CPIO)" in \
+		"$(SIDECAR_SHIPPED_CPIO)"|"$(SIDECAR_SHIPPED_E3_CPIO)") \
+			case "$(SIDECAR_CPIO)" in \
+				"$(SIDECAR_SHIPPED_E3_CPIO)") o_req="$(E3_INIT_FEATURES)" ;; \
+				*) o_req="$(INIT_FEATURES)" ;; \
+			esac; \
+			if [ ! -f "$(SIDECAR_BUILD_MARKER)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): it is a SHIPPED archive and this tree records no successful selfhost-bootimage build ($(SIDECAR_BUILD_MARKER) is missing)." >&2; \
+				echo "           Run make selfhost-bootimage, or make selfhost-bootimage-e3 for the E3 image: it builds the six sidecars, then packs and stamps." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 1p "$(SIDECAR_BUILD_MARKER)")" != "$$(tools/sidecar_source_digest.sh)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its binaries were built from other sources than user/ now holds ($(SIDECAR_BUILD_MARKER) is stale)." >&2; \
+				echo "           Run make selfhost-bootimage, or make selfhost-bootimage-e3 for the E3 image." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 3p "$(SIDECAR_BUILD_MARKER)")" != "$(SIDECAR_CPIO)" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): $(SIDECAR_BUILD_MARKER) was written by a build for '$$(sed -n 3p "$(SIDECAR_BUILD_MARKER)")', not '$(SIDECAR_CPIO)' -- its seven binaries were built for that archive." >&2; \
+				echo "           Run make selfhost-bootimage to repack the default archive, or make selfhost-bootimage-e3 to repack the E3 archive." >&2; \
+				exit 1; \
+			fi; \
+			if [ "$$(sed -n 2p "$(SIDECAR_BUILD_MARKER)")" != "$$o_req" ]; then \
+				echo "[SELFHOST] REFUSING to repack $(SIDECAR_CPIO): its init was built with features '$$(sed -n 2p "$(SIDECAR_BUILD_MARKER)")', not '$$o_req' -- the marker is from another build." >&2; \
+				echo "           Run make selfhost-bootimage-e3 (E3 needs init built with $(E3_INIT_FEATURES))." >&2; \
+				exit 1; \
+			fi; \
+			;; \
+	esac
 	@test -s "$(SIDECAR_INIT_BIN)" \
 		|| { echo "[SELFHOST] missing init binary: $(SIDECAR_INIT_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
 	@test -s "$(SIDECAR_DM_BIN)" \
@@ -1258,10 +1397,13 @@ selfhost-bootimage:
 		|| { echo "[SELFHOST] missing network binary: $(SIDECAR_NET_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
 	@test -s "$(SIDECAR_E1000_BIN)" \
 		|| { echo "[SELFHOST] missing e1000 driver binary: $(SIDECAR_E1000_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
+	@test -s "$(SIDECAR_WASM_BIN)" \
+		|| { echo "[SELFHOST] missing wasm sidecar binary: $(SIDECAR_WASM_BIN)"; echo "           the flatten step produced nothing; is the cross target installed? (see user/README.md)"; exit 1; }
 	$(CARGO) run --quiet --manifest-path user/Cargo.toml -p aerosls-bootimage -- \
 		--init "$(SIDECAR_INIT_BIN)" --dm "$(SIDECAR_DM_BIN)" \
 		--posix "$(SIDECAR_POSIX_BIN)" --ramdisk "$(SIDECAR_RAMDISK_BIN)" \
-		--net "$(SIDECAR_NET_BIN)" --e1000 "$(SIDECAR_E1000_BIN)" -o "$(SIDECAR_CPIO)" \
+		--net "$(SIDECAR_NET_BIN)" --e1000 "$(SIDECAR_E1000_BIN)" --wasm "$(SIDECAR_WASM_BIN)" -o "$(SIDECAR_CPIO)" \
+		--app-bundle "$(APP_BUNDLE)" \
 		$(BOOTIMAGE_QUIET)
 	@echo "[SELFHOST] boot image: $(SIDECAR_CPIO) (load as an initrd at the bootloader's module path)"
 	@# The stamps, written HERE because this is the only target that packs an
@@ -1269,12 +1411,12 @@ selfhost-bootimage:
 	@# not match the tree, so a `user/` change that is not re-packed stops at the
 	@# ISO instead of at a boot. They attest the packed BINARIES as well as the
 	@# sources, and the builds above are what make that true: they are FATAL, so
-	@# these lines are only ever reached by a run that rebuilt all six sidecars
+	@# these lines are only ever reached by a run that rebuilt all seven sidecars
 	@# from these sources. A host that reused existing binaries never gets here,
 	@# and so never stamps them.
 	@#
 	@# ONE WRITE, FOUR FILES: sidecar_stamp_record.sh computes the source digest,
-	@# the archive's sha256 and the digest of each of the six packed binaries in
+	@# the archive's sha256 and the digest of each of the seven packed binaries in
 	@# a single invocation into $(SIDECAR_STAMP_RECORD); the two stamp files are
 	@# then PROJECTED out of that record -- views of one computation, not
 	@# independent writes. That is the property that stops one stamp from being
@@ -1282,7 +1424,7 @@ selfhost-bootimage:
 	@# the archive still holds the previous binaries; without the record both
 	@# checks stayed green in exactly that state.
 	@#
-	@# The six binaries are passed for verification (--verify ENTRY=PATH): the
+	@# The seven binaries are passed for verification (--verify ENTRY=PATH): the
 	@# record refuses to be written unless each archive entry is the flattened
 	@# `$(SIDECAR_*_BIN)` file this run just produced, so the packer cannot bless
 	@# images it did not build. tests/sidecar_stamp_check.sh clause L then
@@ -1300,12 +1442,12 @@ selfhost-bootimage:
 	@#                             sources are untouched and only the archive
 	@#                             changed. Also plain sha256sum, so also verifiable
 	@#                             on a host with no cargo.
-	@#   the `binary ` lines        name the six packed images themselves, each
+	@#   the `binary ` lines        name the seven packed images themselves, each
 	@#                             with the digest of its entry's data.
-	@tools/sidecar_stamp_record.sh --verify boot/init.bin="$(SIDECAR_INIT_BIN)" --verify boot/dm.bin="$(SIDECAR_DM_BIN)" --verify boot/posix.bin="$(SIDECAR_POSIX_BIN)" --verify boot/ramdisk.bin="$(SIDECAR_RAMDISK_BIN)" --verify boot/net.bin="$(SIDECAR_NET_BIN)" --verify boot/e1000.bin="$(SIDECAR_E1000_BIN)" "$(SIDECAR_CPIO)" > "$(SIDECAR_STAMP_RECORD)"
+	@tools/sidecar_stamp_record.sh --verify boot/init.bin="$(SIDECAR_INIT_BIN)" --verify boot/dm.bin="$(SIDECAR_DM_BIN)" --verify boot/posix.bin="$(SIDECAR_POSIX_BIN)" --verify boot/ramdisk.bin="$(SIDECAR_RAMDISK_BIN)" --verify boot/net.bin="$(SIDECAR_NET_BIN)" --verify boot/e1000.bin="$(SIDECAR_E1000_BIN)" --verify boot/wasm.bin="$(SIDECAR_WASM_BIN)" "$(SIDECAR_CPIO)" > "$(SIDECAR_STAMP_RECORD)"
 	@sed -n 's/^sources //p' "$(SIDECAR_STAMP_RECORD)" > "$(SIDECAR_STAMP)"
 	@sed -n 's/^bytes //p' "$(SIDECAR_STAMP_RECORD)" > "$(SIDECAR_ARCHIVE_STAMP)"
-	@echo "[SELFHOST] stamp record: $(SIDECAR_STAMP_RECORD) (sources + archive bytes + the six packed binaries, verified against the flattened outputs -- the stamps below are views of this file)"
+	@echo "[SELFHOST] stamp record: $(SIDECAR_STAMP_RECORD) (sources + archive bytes + the seven packed binaries, verified against the flattened outputs -- the stamps below are views of this file)"
 	@echo "[SELFHOST] stamp: $(SIDECAR_STAMP) (the digest of the user/ sources the packed binaries were built from; x86-iso verifies it)"
 	@echo "[SELFHOST] stamp: $(SIDECAR_ARCHIVE_STAMP) (sha256 of the archive's own bytes -- a repack or swap out of band changes them; x86-iso verifies it too)"
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/sidecar_stamp_record.sh — the pack-run record for a sidecar archive:
 # the source digest, the archive's own sha256, and the digest of each of the
-# six packed sidecar binaries — every half computed in ONE invocation.
+# seven packed sidecar binaries — every half computed in ONE invocation.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # tools/sidecar_source_digest.sh attests the SOURCES an archive was packed
@@ -28,12 +28,14 @@
 # field of the record -- so refreshing one stamp on its own is red, and so is a
 # record no run could have written.
 #
-# ─── v2: the six packed binaries are NAMED ─────────────────────────────────
+# ─── v2/v3: the packed binaries are NAMED ──────────────────────────────────
 # The source digest cannot see WHICH binaries are inside; the archive-bytes
-# hash covers them but does not name them. The record now does: six
-# `binary boot/*.bin <sha256>` lines, read out of the archive by
-# tools/sidecar_archive_entry_digest.sh. `selfhost-bootimage` also hands this
-# tool the six flattened `.bin` files it just packed (`--verify ENTRY=PATH`),
+# hash covers them but does not name them. The record does: one
+# `binary boot/*.bin <sha256>` line each, read out of the archive by
+# tools/sidecar_archive_entry_digest.sh. v3 adds boot/wasm.bin, the
+# WebAssembly sidecar (seven binaries); the tag moved with it so a v2 record
+# is a re-pack, not a false pass. `selfhost-bootimage` also hands this
+# tool the flattened `.bin` files it just packed (`--verify ENTRY=PATH`),
 # so the record it writes is checked against the pack's INPUTS and refuses to
 # be written at all if the archive holds something else — the packer must not
 # bless binaries other than the ones this run built. The guard's clause L then
@@ -63,7 +65,7 @@
 #           --verify  compare the archive's ENTRY with the file at PATH before
 #                     writing anything (selfhost-bootimage passes the six
 #                     flattened binaries it just packed)
-# Output: nine lines -- a version tag, sources, bytes, and the six binaries.
+# Output: ten lines -- a version tag, sources, bytes, and the seven binaries.
 # Exit:   0 printed, 1 no hash tool or an entry/verify mismatch,
 #         2 usage error or archive missing/empty or outside the repo.
 set -u
@@ -113,12 +115,12 @@ done
 
 here="$(cd "$(dirname "$0")" && pwd)"
 
-# The six sidecars, in pack order: the `boot/*.bin` entries the packer writes
-# from the flattened build outputs. `boot/rootfs.bin` is built by the packer
-# itself (rootfs.rs) from no input this tree builds, and the manifests/layout
-# are derived from the same images — the archive's own sha256 covers all of
-# them; these six are the ones the sources produce.
-BINARIES=(boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin)
+# The seven sidecars, in pack order: the `boot/*.bin` entries the packer
+# writes from the flattened build outputs. `boot/rootfs.bin` is built by the
+# packer itself (rootfs.rs) from no input this tree builds, and the
+# manifests/layout are derived from the same images — the archive's own
+# sha256 covers all of them; these seven are the ones the sources produce.
+BINARIES=(boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin boot/wasm.bin)
 
 if [ "${#verify[@]}" -gt 0 ]; then
     for pair in "${verify[@]}"; do
@@ -157,7 +159,7 @@ done
 # false pass. The `sources `/`bytes ` labels are what the Makefile's two
 # projections key on (`sed -n 's/^sources //p'`); the `binary ` lines name the
 # packed images and are what the guard's clause L re-extracts.
-printf 'sidecar-stamp-record-v2\n'
+printf 'sidecar-stamp-record-v3\n'
 printf 'sources %s\n' "$sources"
 printf 'bytes %s\n' "$bytes"
 i=0

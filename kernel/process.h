@@ -785,10 +785,12 @@ int  linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                               uint32_t count);
 void linux_futex_deadline_tick(void);
 
-/* ─── E7 TG-1 I4: the group forward lease ─────────────────────────────────
- * A sibling that finds the group's one forward in flight parks here with its
- * syscall number; it never posts, so nothing is owed. Returns -EAGAIN only
- * when no park was possible (no runnable descriptor). The owner calls
+/* E7 TG-1 I4 / P1-A: the group-wide forward lease, declared here, is retired.
+ * It existed because the environment had ONE channel pair, so two forwards in
+ * flight raced for one reply; a fence, a waiter mask and a syscall restart
+ * were how that serialization was made fair. Each thread now owns a pair
+ * (linux_ch_w/linux_ch_r, minted in linux_clone_thread()), so there is no
+ * lease to acquire, wait on or hand over, and no waiter to restart. */
 
 // Phase 7: find the Ring-3 process currently executing, for callers that
 // need to know "who is asking" (e.g. simi_runtime.c's authority-checked

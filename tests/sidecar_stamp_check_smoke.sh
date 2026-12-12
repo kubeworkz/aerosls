@@ -63,6 +63,15 @@
 # every E3 pack -- and the exemption is the file the record NAMES, not one
 # special path.
 #
+# The O teeth hold the refusal that keeps a bare `repack-bootimage` away from
+# the SHIPPED archives: delete it in the copy and a hand repack would stamp the
+# previous binaries with the sources this tree now holds, a tuple B, H and K all
+# pass. The second tooth drops the E3 archive from that refusal's coverage: it
+# is shipped too, and its init is built with e3_envs, so repacking it from a
+# default build would stamp a default init as the E3 image's. The last two teeth
+# drop the marker's archive key -- one from the refusal, one from the write --
+# because the marker is a single shared file and both images' builds write it.
+#
 # The N teeth hold the E3 pack's OWN four files to the one-run rule wherever
 # they exist: the two E3 stamps must be fields of a record that recomputes to
 # the E3 archive, so a hand-refreshed E3 stamp or a hand-written E3 record
@@ -145,7 +154,8 @@ for spec in specs:
         sys.exit("newc_stub: unknown spec '%s'" % spec)
 
 names = ["boot/init.bin", "boot/dm.bin", "boot/posix.bin",
-         "boot/ramdisk.bin", "boot/net.bin", "boot/e1000.bin"]
+         "boot/ramdisk.bin", "boot/net.bin", "boot/e1000.bin",
+         "boot/wasm.bin"]
 
 def entry(name, data):
     namez = name.encode() + b"\0"
@@ -211,6 +221,7 @@ seed() {   # seed <dir> — a tree the guard must PASS on
     printf 'stub boot/ramdisk.bin\n' > "$m_flat/ramdisk.bin" || return 1
     printf 'stub boot/net.bin\n'     > "$m_flat/network.bin" || return 1
     printf 'stub boot/e1000.bin\n'   > "$m_flat/e1000_driver.bin" || return 1
+    printf 'stub boot/wasm.bin\n'    > "$m_flat/wasm.bin" || return 1
     # The pack-run record must describe the stub too: K recomputes it from the
     # copied tools (sources over the copied user/, bytes and the six entries
     # over the stub), so a seeded tree is one the guard passes on, and the K
@@ -835,6 +846,76 @@ else
     printf '%s\n' "$out" | sed 's/^/      /'
     failed=$((failed + 1))
 fi
+
+# ── O. a bare repack cannot stamp the shipped archive ─────────────────────
+# The refusal is what stops a hand `make repack-bootimage` from stamping the
+# binaries a previous build left with the sources this tree now holds. Delete
+# it and B, H and K all agree with that archive -- the sources are the ones the
+# stamp names, the bytes are the ones that were packed, and one run wrote all
+# three files. Only O can name it, so this tooth is the one that keeps the
+# refusal from being deleted as "just a test shortcut".
+seed "$W/o1"
+python3 - "$W/o1/Makefile" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+start = next(i for i, l in enumerate(lines) if l.strip().startswith('@case "$(SIDECAR_CPIO)"'))
+end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "esac")
+assert start < end, "the shipped-archive refusal was not found to delete"
+del lines[start:end + 1]
+open(p, "w").write("\n".join(lines))
+PY
+tooth "O: the shipped-archive refusal is deleted, so a bare repack may stamp sidecars.cpio" O "$W/o1"
+
+# The E3 archive needs the SAME refusal: it is a shipped archive too, and its
+# init is built with e3_envs. A bare `make repack-bootimage
+# SIDECAR_CPIO=sidecars_e3.cpio` would pack the DEFAULT init into it and stamp
+# that with the current sources -- a tuple B, H, K and N all pass, and
+# `make x86-iso-e3` would ship an image with no tenant environments. Dropping
+# the E3 alternative from the refusal's case pattern is exactly that bug coming
+# back, so the guard must name O.
+seed "$W/o2"
+python3 - "$W/o2/Makefile" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+old = '|"$(SIDECAR_SHIPPED_E3_CPIO)"'
+assert t.count(old) == 1, "the E3 alternative was not found in the refusal"
+open(p, "w").write(t.replace(old, ""))
+PY
+tooth "O: the E3 archive drops out of the refusal, so a bare repack may stamp sidecars_e3.cpio" O "$W/o2"
+
+# The marker is ONE file, `build/selfhost-bootimage.built`, written by whichever
+# build ran last. Without the archive in it, an E3 build's marker admits a
+# default repack and a default build's marker admits an E3 repack -- the second
+# is the worse one: it puts a default init into the image `x86-iso-e3` ships.
+# So the refusal must compare the archive the marker names with the archive it
+# is about to pack. Break that comparison and the guard must name O.
+seed "$W/o3"
+python3 - "$W/o3/Makefile" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+old = '$$(sed -n 3p "$(SIDECAR_BUILD_MARKER)")' + '" != "$(SIDECAR_CPIO)'
+assert t.count(old) == 1, "the archive key of the refusal was not found"
+open(p, "w").write(t.replace(old, '"0" = "0'))
+PY
+tooth "O: the marker stops being keyed by the archive, so one build's marker admits the other image's repack" O "$W/o3"
+
+# And the write side: the archive line is what the refusal reads, so dropping it
+# from selfhost-bootimage must also be a red, not a formality that leaves the
+# third line empty.
+seed "$W/o4"
+python3 - "$W/o4/Makefile" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+idx = [i for i, l in enumerate(lines) if l.strip() == '@echo "$(SIDECAR_CPIO)" >> "$(SIDECAR_BUILD_MARKER)"']
+assert len(idx) == 1, "the marker's archive line was not found to delete"
+del lines[idx[0]]
+open(p, "w").write("\n".join(lines))
+PY
+tooth "O: selfhost-bootimage stops writing the built-for archive into the marker" O "$W/o4"
 
 # ── The vacuity control ───────────────────────────────────────────────────
 # Without this arm a guard that failed unconditionally would pass every tooth

@@ -41,8 +41,15 @@
 #       boundary lookup each deleted once, and the parse/lookup pair
 #       genuinely SWAPPED (the mutation order teeth exist for: a gate
 #       moved still compiles and still looks like a gate);
-#   Q3. read-only posture: a sixth verb, a second execution site, the
-#       unknown-verb refusal, and the send length (g.off -> off).
+#   Q3. one execution site, SIX verbs, the unknown-verb refusal, and the
+#       send length (g.off -> off);
+#   Q4. the install verb: the partition stamp deleted, and the TYPE gate
+#       neutralised — the two lines that make 'stamps from the descriptor,
+#       never the request' and 'cannot widen the type' true;
+#   Q5. the tenant install arm: the verb number rotated, the client's send
+#       redirected, its shape check moved after the round trip, the applet's
+#       call moved above its page check, and the two strings that make the
+#       subcommand discoverable removed.
 #
 # Mutations run on COPIES (seed() below): the real tree is never touched,
 # and the baseline run on an unmutated copy — plus the final run on the
@@ -145,7 +152,9 @@ echo "  C1. the cap: the tenant manifest names kernel.env.catalog (and the syste
 echo "  C2. the client: four verbs, the status word, the refusal text, and the wiring to a command"
 echo "  Q1. CAT_QUERY on both halves, with matching numbers and a reachable sql subcommand"
 echo "  Q2. the QUERY arm's gates in order (parse -> lookup -> uid -> policy -> execute)"
-echo "  Q3. read-only: five verbs, one execution site, and the reply sent at g.off"
+echo "  Q3. one execution site, six verbs, and the reply sent at g.off"
+echo "  Q4. the install verb: stamp deleted, TYPE gate neutralised"
+echo "  Q5. the tenant install arm: number, send, shape order, and the shell line"
 echo "========================================================================"
 echo
 
@@ -443,8 +452,8 @@ sed -i 's/cat_send(e, cat_reply, g.off, tag);/cat_send(e, cat_reply, off, tag);/
 tooth send-length-rewound Q3 "the reply would promise rows its bytes do not carry" "$W/t47"
 
 seed "$W/t48"
-sed -i '/    { 5, "CAT_QUERY" },/a\    { 6, "CAT_WRITE" },' "$W/t48/kernel/env_catalog.c"
-tooth sixth-verb-added Q3 "the table grew a verb §9.1 did not answer for" "$W/t48"
+sed -i '/    { 5, "CAT_QUERY" },/a\    { 7, "CAT_WRITE" },' "$W/t48/kernel/env_catalog.c"
+tooth seventh-verb-added Q3 "the table grew a verb §9.1 did not answer for" "$W/t48"
 
 seed "$W/t49"
 sed -i '/sql_execute(uid, (const char\*)cat_sql, &cat_result)/a\        sql_execute(uid, retry_sql, &cat_result); /* plausible re-run */' \
@@ -454,6 +463,61 @@ tooth second-execution-site Q3 "a statement could run through a path the gate ab
 seed "$W/t50"
 sed -i '/cat_refuse(e, ty, tag, CAT_ERR_UNKNOWN, 0);/d' "$W/t50/kernel/env_catalog.c"
 tooth unknown-refusal-gone Q3 "a verb outside the table would be answered something else" "$W/t50"
+
+# ─── Q4. the install verb's stamp and its TYPE gate ──────────────────────
+seed "$W/t51"
+sed -i '/o->partition_id  = e->partition;/d' "$W/t51/kernel/env_catalog.c"
+tooth install-stamp-gone Q4 "the partition stamp is gone" "$W/t51"
+
+seed "$W/t52"
+sed -i 's/if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {/if (0) {/' \
+    "$W/t52/kernel/env_catalog.c"
+tooth install-type-gate-off Q4 "the TYPE gate is gone" "$W/t52"
+
+# ─── Q5. the tenant half of verb 6 ───────────────────────────────────────┐
+seed "$W/t53"
+sed -i 's/pub const CAT_APP_INSTALL: u16 = 6;/pub const CAT_APP_INSTALL: u16 = 7;/' \
+    "$W/t53/user/proto/src/lib.rs"
+tooth install-number-rotated Q5 "proto's CAT_APP_INSTALL no longer carries the kernel's number 6" "$W/t53"
+
+seed "$W/t54"
+sed -i 's/self.call(CAT_APP_INSTALL,/self.call(CAT_QUERY,/' \
+    "$W/t54/user/sidecar/src/catalog_client.rs"
+tooth install-send-redirected Q5 "the client no longer sends CAT_APP_INSTALL" "$W/t54"
+
+# The order tooth: the client's local shape check MOVED after the round
+# trip. It still compiles and still refuses — with the service's line.
+seed "$W/t55"
+awk '
+    index($0, "pub fn app_install(&mut self, name: &") { inapp = 1 }
+    inapp && index($0, "let reply = self.call(CAT_APP_INSTALL,") {
+        print
+        print "        let _late = CatRefusal::new(CAT_ERR_SHAPE, \"late\");"
+        next
+    }
+    inapp && !moved && index($0, "CAT_ERR_SHAPE,") {
+        sub(/CAT_ERR_SHAPE,/, "CAT_ERR_TYPE,"); moved = 1
+    }
+    { print }
+' "$W/t55/user/sidecar/src/catalog_client.rs" > "$W/t55/user/sidecar/src/catalog_client.rs.new"
+mv "$W/t55/user/sidecar/src/catalog_client.rs.new" "$W/t55/user/sidecar/src/catalog_client.rs"
+tooth install-shape-check-after-send Q5 "the shape is refused only after the request is already on the wire" "$W/t55"
+
+seed "$W/t56"
+awk -v call='cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages)' '
+    !moved && index($0, "\"install\" => {") {
+        print; print "            let _ = " call ";"; moved = 1; skip = 1; next
+    }
+    skip && index($0, call) { skip = 0; next }
+    { print }
+' "$W/t56/user/sidecar/src/applets.rs" > "$W/t56/user/sidecar/src/applets.rs.new"
+mv "$W/t56/user/sidecar/src/applets.rs.new" "$W/t56/user/sidecar/src/applets.rs"
+tooth install-asks-before-checking Q5 "the applet asks the channel before it validates the page count" "$W/t56"
+
+seed "$W/t57"
+sed -i 's/  install NAME PAGES/  declare NAME PAGES/' \
+    "$W/t57/user/sidecar/src/applets.rs"
+tooth install-usage-undocumented Q5 "the usage line no longer names the install subcommand" "$W/t57"
 
 echo
 echo "────────────────────────────────────────────────────────────────────────"

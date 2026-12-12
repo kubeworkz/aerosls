@@ -6,7 +6,10 @@
 # environment through `env attach` — requiring every answer to come back on
 # the environment's own console — and then the fifth verb, `catalog sql`,
 # whose read-only promise (§9.1's first cut) is asserted where it can only
-# be asserted: live, with a real row-set table behind it.
+# be asserted: live, with a real row-set table behind it — and then the sixth
+# verb, `catalog install`, the ONE write, whose row must come back stamped
+# with the environment's own partition and then be readable through the
+# surface that just declared it.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # tests/env_catalog_broker_check.sh proves the §9.1 wiring from the SOURCE:
@@ -62,7 +65,33 @@
 #      key that does not exist returns CAT_READ's refusal. The needle is the
 #      VALUE, which never appears in the line this guard types, so an echoed
 #      command could not satisfy it.
-#   9. `catalog sql` — the SQL path (CAT_QUERY), read-only end to end:
+#  9. `catalog install NAME PAGES` — CAT_APP_INSTALL, the one write verb:
+#        · the reply names THIS partition and the channel's owner uid, both
+#          read from the process descriptor the cap was created with — a
+#          tenant that states neither authority field receives its own
+#          namespace back, and the row is then visible to list and stat;
+#        · a second install of the same name is refused BY NAME (EXIST), so
+#          this arm cannot shadow a program the loader resolves globally;
+#        · a zero-page install never reaches the service — it is a usage
+#          error at the caller and nothing is declared.
+#      What this surface CANNOT reach is said with the arm itself: the applet
+#      always sends type PROGRAM, so CAT_ERR_TYPE is a host-test gate, and the
+#      shape refusals are the client's own (tests/env_catalog_host_test.c §12c
+#      and catalog_client.rs's unit tests).
+#  10. The row is NOT only in memory: after this node resets itself
+#      (`POST /api/node/reboot`, no checkpoint taken), the boot's
+#      `[PERSIST] Catalog restored` line proves the snapshot was read back,
+#      `catalog stat` in a fresh environment reports the same metadata, and a
+#      second `catalog install` of the name is still refused EXIST — the
+#      kernel answers the write verb after a reboot, and the row it refuses
+#      for is the one this file declared before it. This arm sits between the
+#      install and the SQL seed, so the install is the LAST catalog writer
+#      before the reset: no later write can carry the row for it. What that
+#      does NOT show: a power cut (this is a clean in-place reset on the same
+#      NVMe image), and nothing about the app's image, which install does not
+#      carry.
+#  11. `catalog sql` — the SQL path (CAT_QUERY), read-only end to end, seeded
+#      and read on the environment the reboot left behind:
 #        · a real row-store table is seeded the documented three-step way
 #          (valloc -> schema set -> table create) under the bearer uid,
 #          which lands it IN this partition, and INSERT puts a run-unique
@@ -89,10 +118,14 @@
 # Prerequisite: a running cluster (./run-cluster.sh --nodes 3), curl, python3
 # and AEROSLS_TOKEN — the /api routes sit behind the bearer-token gate.
 #
-# GUARD-KIND: runtime (needs a live cluster, never a build).
+# GUARD-KIND: runtime (needs a live cluster, never a build). Without one,
+# NOTHING here runs — not the five read verbs and not CAT_APP_INSTALL — so a
+# successful build is never evidence for any clause in this file. The offline
+# half is tests/env_catalog_broker_check.sh (clause Q5 for the install arm).
 #
 # Exit: 0 if every assertion held, 1 if one failed, 2 on a missing
-# prerequisite (no cluster, no token, no python3, no leader).
+# prerequisite (no cluster, no token, no python3, no leader). On exit 2 the
+# message says outright that no clause was checked.
 set -u
 cd "$(dirname "$0")/.."   # repo root
 
@@ -117,28 +150,32 @@ WAIT_CLUSTER=180     # election on a 3-node TCG cluster, the same generosity
 WAIT_ENVLIST=60      # the environment's console registering (E6's window)
 WAIT_VERB=30         # one verb's answer draining back through env attach
 WAIT_TEARDOWN=30     # the environment leaving the listing, best-effort
+WAIT_REBOOT=300     # POST /api/node/reboot -> booted, formed, answering again
 
-command -v curl    >/dev/null 2>&1 || { echo "ABORT: curl not found." >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 || { echo "ABORT: python3 not found (JSON parsing)." >&2; exit 2; }
-[ -f "$PID_FILE" ] || {
-    echo "ABORT: no $PID_FILE -- is a cluster running? Start one first:" >&2
-    echo "       ./run-cluster.sh --nodes 3" >&2
+# A missing prerequisite is not a pass. Say that no clause ran, so a build
+# that is green is never read as coverage of a guard that never started.
+prereq_fail() {   # $1 = reason
+    echo "ABORT: $1" >&2
+    echo "       No clause was checked: every arm in this file, CAT_APP_INSTALL" >&2
+    echo "       included, drives a LIVE cluster through env attach. For the source" >&2
+    echo "       half, run tests/env_catalog_broker_check.sh (clause Q5)." >&2
     exit 2
 }
-[ -n "$TOKEN" ] || {
-    echo "ABORT: AEROSLS_TOKEN is unset -- /api routes sit behind the bearer" >&2
-    echo "       token gate. Export AEROSLS_TOKEN=<token> and re-run." >&2
-    exit 2
-}
+
+command -v curl    >/dev/null 2>&1 || prereq_fail "curl not found."
+command -v python3 >/dev/null 2>&1 || prereq_fail "python3 not found (JSON parsing)."
+[ -f "$PID_FILE" ] || prereq_fail "no $PID_FILE -- is a cluster running? Start one first: ./run-cluster.sh --nodes 3"
+[ -n "$TOKEN" ] || prereq_fail "AEROSLS_TOKEN is unset -- /api routes sit behind the bearer token gate. Export AEROSLS_TOKEN=<token> and re-run."
 
 NODE_IDS="$(awk '{print $1}' "$PID_FILE")"
-[ -n "$NODE_IDS" ] || { echo "ABORT: $PID_FILE is empty -- nothing to test." >&2; exit 2; }
+[ -n "$NODE_IDS" ] || prereq_fail "$PID_FILE is empty -- nothing to test."
 
 CURL_EXTRA=(-H "Authorization: Bearer $TOKEN")
 fail=0
 L_PORT=""
 NODE=""
 ENV_ID=""
+ENV_ID1=""       # the pre-reboot environment, kept so teardown sweeps both
 PART_ID=""
 OUT_OBJ_CREATED=""
 VERB_OUT=""
@@ -186,7 +223,7 @@ PY
 # ─── hard failure: name it, show what the verb returned, let the trap tear
 # the run down (env + partition + the foreign object) on the way out ────────
 report_and_exit() {
-    echo "FAIL  the §9.1 live catalog surface (env create + attach + four verbs)" >&2
+    echo "FAIL  the §9.1 live catalog surface (env create + attach + six verbs)" >&2
     echo "      partition='${PART_ID:-none}' env='${ENV_ID:-none}' node='${NODE:-none}'" >&2
     if [ -n "$VERB_OUT" ]; then
         echo "      last verb output:" >&2
@@ -219,20 +256,23 @@ teardown() {
     [ -n "$L_PORT" ] || return 0
     [ -n "$PART_ID" ] || return 0
     echo "==> teardown"
-    if [ -n "$ENV_ID" ]; then
-        sh_exec "env destroy $PART_ID $ENV_ID" 2>/dev/null || true
-        local i
+    # Two environments when the reboot arm ran: the pre-reset one (which the
+    # reset already took) and the one made after it. Both are swept.
+    local eid i
+    for eid in ${ENV_ID1:-} ${ENV_ID:-}; do
+        [ -n "$eid" ] || continue
+        sh_exec "env destroy $PART_ID $eid" 2>/dev/null || true
         for i in $(seq 1 60); do
             sh_exec "env list $PART_ID" 2>/dev/null || true
-            printf '%s' "$SHEL_OUT" | grep -Fq "env_id=$ENV_ID" || break
+            printf '%s' "$SHEL_OUT" | grep -Fq "env_id=$eid" || break
             sleep 0.5
         done
-        if printf '%s' "$SHEL_OUT" | grep -Fq "env_id=$ENV_ID"; then
-            echo "note: env $ENV_ID still listed after 30s (the live failover guard owns that assertion)"
+        if printf '%s' "$SHEL_OUT" | grep -Fq "env_id=$eid"; then
+            echo "note: env $eid still listed after 30s (the live failover guard owns that assertion)"
         else
-            echo "ok:   env $ENV_ID left the listing"
+            echo "ok:   env $eid left the listing"
         fi
-    fi
+    done
     sh_exec "partition destroy $PART_ID" 2>/dev/null || true
     case "$SHEL_OUT" in
         *"[PARTITION] destroy $PART_ID -> OK"*|*"[PARTITION] partition $PART_ID destroyed"*)
@@ -381,9 +421,7 @@ while :; do
     sleep "$POLL"
 done
 if [ -z "$leader" ]; then
-    echo "ABORT: no leader emerged within ${WAIT_CLUSTER}s. Nodes that answered:${up:- none}." >&2
-    echo "       Election needs a quorum -- is the cluster up? ./run-cluster.sh --nodes 3" >&2
-    exit 2
+    prereq_fail "no leader emerged within ${WAIT_CLUSTER}s; nodes that answered:${up:- none}. Election needs a quorum -- ./run-cluster.sh --nodes 3"
 fi
 NODE="$leader"
 L_PORT=$((HTTP_BASE + NODE))
@@ -575,7 +613,278 @@ else
     die_fail "\`catalog read $IN_OBJ nokey\` produced no refusal line in ${WAIT_VERB}s"
 fi
 
-# ─── 8. CAT_QUERY — a real row-store table read through the boundary ────────
+# ─── 8. CAT_APP_INSTALL — the one write verb, and the stamp it cannot fake ─
+# The verb this file never covered: five reads, then a write. What can be
+# asserted live is the kernel's OWN stamp, which is why no needle below is a
+# line this file typed: the partition and the owner uid come off the process
+# descriptor cap_create_sidecar() registered the channel with, so a tenant
+# that asks for no authority receives its own namespace back.
+#
+# The reach limits are stated here rather than implied: `catalog install`
+# always sends type PROGRAM (so CAT_ERR_TYPE is unreachable from this
+# surface), and the shape refusals are local to the applet and the client.
+# The host test proves those gates; this arm proves the path a tenant walks.
+APP="e91app_$RUN"
+APP_PAGES=2
+APP_TYPE=7          # CAT_OBJ_TYPE_PROGRAM — the only type an install makes
+
+if run_verb "catalog install $APP $APP_PAGES" "installed $APP:"; then
+    app_line="$(printf '%s' "$VERB_OUT" | grep -F "installed $APP:" | head -1)"
+    if printf '%s' "$app_line" | grep -Fq "PROGRAM in partition $PART_ID (stamped from this channel)"; then
+        echo "ok:   CAT_APP_INSTALL declared '$APP' in partition $PART_ID — the descriptor's stamp, never the wire's"
+    else
+        echo "FAILED: the install answered with another partition, or none: '$app_line'" >&2
+        fail=1
+    fi
+    APP_OWNER="$(printf '%s' "$app_line" | sed -n 's/.*owner uid \([0-9][0-9]*\),.*/\1/p')"
+    APP_TIER="$(printf '%s' "$app_line" | sed -n 's/.*tier \([0-9][0-9]*\)$/\1/p')"
+    if [ -n "$APP_OWNER" ] && printf '%s' "$app_line" | grep -Fq ", $APP_PAGES page(s), tier"; then
+        echo "ok:   the reply carries the channel's owner uid $APP_OWNER and the requested $APP_PAGES page(s)"
+    else
+        echo "FAILED: the install reply did not carry an owner uid and the page count: '$app_line'" >&2
+        fail=1
+    fi
+    expect "object id 0x" "the kernel stamped an object id on the declared row"
+    expect "no image, no capability" "the reply says what the row is NOT — a declaration, not a running app"
+else
+    die_fail "\`catalog install $APP $APP_PAGES\` never answered through env attach in ${WAIT_VERB}s — the one write verb is unreachable from this environment's console (last output: ${VERB_OUT:-<nothing>})"
+fi
+
+# The row is in THIS namespace: the list the tenant already reads names it,
+# with the PROGRAM type the kernel chose rather than the type the wire named.
+if run_verb "catalog list 0 8" "objects (partition $PART_ID)"; then
+    if printf '%s' "$VERB_OUT" | grep -Eq "  $APP +type=$APP_TYPE tier=$APP_TIER"; then
+        echo "ok:   \`catalog list 0 8\` carries '$APP' as type=$APP_TYPE (PROGRAM) tier=$APP_TIER — declared inside this partition"
+    else
+        echo "FAILED: the installed row is not in this partition's page as a PROGRAM:" >&2
+        printf '%s\n' "$VERB_OUT" | tail -20 | sed 's/^/        /' >&2
+        fail=1
+    fi
+else
+    die_fail "\`catalog list 0 8\` did not answer after the install in ${WAIT_VERB}s"
+fi
+
+# stat ties the stamp to the metadata a TENANT can read back: the owner uid
+# and the page count in the reply must be the ones the catalog reports.
+if run_verb "catalog stat $APP" "type="; then
+    if [ -n "$APP_OWNER" ] && printf '%s' "$VERB_OUT" | grep -Fq "type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER "; then
+        echo "ok:   \`catalog stat $APP\` reports type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER — the reply and the row agree"
+    else
+        echo "FAILED: CAT_STAT's metadata for '$APP' does not match the install reply (owner='${APP_OWNER:-?}'):" >&2
+        printf '%s\n' "$VERB_OUT" | tail -20 | sed 's/^/        /' >&2
+        fail=1
+    fi
+    reject "refused" "the row this surface declared is served, not refused"
+else
+    die_fail "\`catalog stat $APP\` never answered in ${WAIT_VERB}s — the install replied but left no row"
+fi
+
+# A second install of the same name: EXIST, refused BY NAME, because the
+# loader resolves a program name globally and a second entry would shadow.
+if run_verb "catalog install $APP $APP_PAGES" "CAT_APP_INSTALL refused by kernel.env.catalog"; then
+    expect "the name already exists somewhere in the catalog" "a duplicate name is refused BY NAME (EXIST) — no shadowing entry"
+    reject "installed $APP:" "…and nothing was declared the second time"
+else
+    die_fail "\`catalog install $APP\` a second time was not refused in ${WAIT_VERB}s — the unique-name gate is not live"
+fi
+
+# A zero-page install is the caller's own usage error (exit 2), never a
+# request the service answers: the kernel would give CAT_ERR_SHAPE.
+if run_verb "catalog install $APP 0" "pages must be at least 1"; then
+    expect "catalog: pages must be at least 1" "a zero-page install is refused at the caller as a usage error"
+    reject "installed $APP:" "…and the service was never asked, so nothing was declared"
+else
+    die_fail "\`catalog install $APP 0\` gave no usage refusal in ${WAIT_VERB}s"
+fi
+
+# The kernel's own serial line, written INSIDE the install arm before the
+# reply is sent. The console text could in principle be composed by the
+# client; this line cannot — its absence means the kernel arm never ran.
+KLOG="$CLUSTER_DIR/node$NODE.log"
+app_logged=0
+for i in $(seq 1 20); do
+    if grep -aFq "app install '$APP' -> PROGRAM in partition $PART_ID (stamped from the descriptor)" "$KLOG" 2>/dev/null; then
+        app_logged=1; break
+    fi
+    sleep 0.5
+done
+if [ "$app_logged" = 1 ]; then
+    echo "ok:   node $NODE's log carries the kernel's own install line for '$APP' (the arm ran, not just the client)"
+else
+    echo "FAILED: $KLOG has no '[ENV-CATALOG] … app install '$APP' …' line — the console answer did not come from the kernel arm:" >&2
+    grep -a "\[ENV-CATALOG\]" "$KLOG" 2>/dev/null | tail -10 | sed 's/^/        /' >&2
+    fail=1
+fi
+
+# ─── 9. after this node reboots: the row is still there ──────────────────
+# The install arm answers from object_catalog[], which is RAM. The claim
+# that matters to a tenant is the one a reboot settles: `catalog install`
+# still answers after the node restarts, and it answers EXIST for the name
+# it declared before. That answer can only come from the catalog snapshot,
+# because the reset in kernel/node_reset.c takes no checkpoint at all — so
+# if the install arm did not persist (env_catalog.c step 7), this arm fails
+# by name rather than quietly passing on a warm array.
+#
+# This arm runs DIRECTLY after the install and BEFORE the SQL seed (section
+# 10), so the install is the last catalog writer before the reset: no later
+# valloc, schema write or INSERT can snapshot the row on the install's
+# behalf, and a removed persist_catalog() has no other writer to hide
+# behind. That ordering is what the control measures: with step 7 deleted
+# and the kernel rebuilt, this arm fails here; with the call back, it passes.
+#
+# The reset is in place, on the same NVMe image, with no power cut: this
+# proves durability across a clean restart, not across lost writes.
+ENV_ID1="$ENV_ID"
+KLOG="$CLUSTER_DIR/node$NODE.log"
+RB_MARK=$(wc -c < "$KLOG" 2>/dev/null || echo 0)
+echo "==> restarting node $NODE to prove the installed row is not just memory"
+
+# The route resets BEFORE the reply crosses the wire, so its HTTP status is
+# not evidence; the kernel's own confirmed line is (api_node_reboot_post).
+post /api/node/reboot '{"confirm":"reboot"}'
+reset_seen=0
+for i in $(seq 1 $((WAIT_REBOOT * 2))); do
+    if tail -c +$((RB_MARK + 1)) "$KLOG" 2>/dev/null | grep -aq "POST /api/node/reboot confirmed"; then
+        reset_seen=1; break
+    fi
+    sleep 0.5
+done
+if [ "$reset_seen" = 1 ]; then
+    echo "ok:   node $NODE logged the confirmed reset (POST /api/node/reboot took)"
+else
+    die_fail "node $NODE never logged 'POST /api/node/reboot confirmed' in ${WAIT_REBOOT}s — nothing was rebooted, so nothing below was proved"
+fi
+
+# Back up, answering. A node that never returns must fail here, not at the
+# first verb, so the report says which of the two went wrong.
+back=0
+for i in $(seq 1 $((WAIT_REBOOT * 2))); do
+    get /api/health
+    if [ "$GET_STATUS" = 200 ] && [ "$(jget "$GET_BODY" status)" = "ok" ]; then
+        back=1; break
+    fi
+    sleep 0.5
+done
+if [ "$back" = 1 ]; then
+    echo "ok:   node $NODE came back and answered /api/health again"
+else
+    die_fail "node $NODE did not answer /api/health within ${WAIT_REBOOT}s of its own reset — the cluster lost the node that holds this partition"
+fi
+
+# A partition create and an env create need the APIs to be up; a VERB needs
+# a formed cluster. Same standard section 1 applies, re-asked here because
+# the reboot moved the election.
+quorum=""
+deadline=$(( $(date +%s) + WAIT_REBOOT ))
+while :; do
+    for id in $NODE_IDS; do
+        L_PORT=$((HTTP_BASE + id))
+        get /api/cluster || continue
+        [ "$GET_STATUS" = "200" ] || continue
+        role="$(jget "$GET_BODY" role)"
+        active="$(jget "$GET_BODY" active_nodes)"
+        if [ "$role" = "LEADER" ] && [ "${active:-0}" -ge 2 ] 2>/dev/null; then
+            quorum="$id"; break
+        fi
+    done
+    [ -n "$quorum" ] && break
+    [ "$(date +%s)" -ge "$deadline" ] && break
+    sleep "$POLL"
+done
+L_PORT=$((HTTP_BASE + NODE))
+if [ -n "$quorum" ]; then
+    echo "ok:   the cluster re-formed after the reboot (node $quorum is LEADER with quorum)"
+else
+    die_fail "no leader with quorum within ${WAIT_REBOOT}s after node $NODE's reboot — the cluster never re-formed"
+fi
+
+# The catalog's own listing, read before any environment exists again: the
+# row this file declared has to be in the restored snapshot, not just in
+# the console history.
+get /api/objects
+if printf '%s' "$GET_BODY" | grep -Fq -- "\"name\":\"$APP\""; then
+    echo "ok:   GET /api/objects still names '$APP' after the reboot (restored, not re-declared)"
+else
+    echo "FAILED: '$APP' is not in the catalog after the reboot — the install row was memory only:" >&2
+    printf '%s\n' "$GET_BODY" | head -c 600 | sed 's/^/        /' >&2
+    fail=1
+    report_and_exit
+fi
+
+# The boot's own serial line: the snapshot was READ BACK. Without it the
+# row above could only have come from something this boot did itself.
+if tail -c +$((RB_MARK + 1)) "$KLOG" 2>/dev/null | grep -aq "\[PERSIST\] Catalog restored: [1-9]"; then
+    echo "ok:   the boot logged '[PERSIST] Catalog restored: N entries' — the row came off NVMe"
+else
+    echo "FAILED: no '[PERSIST] Catalog restored' line after the reboot — the catalog snapshot was not read back:" >&2
+    tail -c +$((RB_MARK + 1)) "$KLOG" 2>/dev/null | grep -a "\[PERSIST\]" | tail -10 | sed 's/^/        /' >&2
+    fail=1
+fi
+
+# A fresh environment in the restored partition: the tenant's way back in.
+post "/api/partition/$PART_ID/env" '{"index":2}'
+ENV_ID="$(jget "$POST_BODY" env_id)"
+if [ "$POST_STATUS" = "200" ] && [ "$(jget "$POST_BODY" ok)" = "true" ] \
+   && [ -n "$ENV_ID" ] && [ "$ENV_ID" != "0" ] \
+   && [ "$(jget "$POST_BODY" partition)" = "$PART_ID" ]; then
+    echo "ok:   partition $PART_ID still exists after the reboot — POST /api/partition/$PART_ID/env created env $ENV_ID in it"
+else
+    echo "ABORT: could not create an environment in partition $PART_ID after the reboot (HTTP $POST_STATUS: $POST_BODY)" >&2
+    exit 2
+fi
+
+LIST_ROW=""; PX_PID=""
+for i in $(seq 1 $((WAIT_ENVLIST * 2))); do
+    sh_exec "env list $PART_ID" || true
+    LIST_ROW="$(printf '%s' "$SHEL_OUT" | grep -F "[ENV] env partition=$PART_ID env_id=$ENV_ID " | head -1)"
+    [ -n "$LIST_ROW" ] && break
+    sleep 0.5
+done
+PX_PID="$(printf '%s' "$LIST_ROW" | grep -o 'posix_pid=[0-9]*' | cut -d= -f2)"
+if [ -z "$PX_PID" ] || [ "$PX_PID" = "0" ]; then
+    die_fail "\`env list $PART_ID\` never reported env $ENV_ID after the reboot (last output: ${SHEL_OUT:-<none>})"
+fi
+announce=""
+for i in $(seq 1 $((WAIT_ENVLIST * 2))); do
+    attach_drain
+    announce="$(printf '%s' "$ATTACH_OUT" | grep -o '\[env-id\] index=[0-9]* pid=[0-9]*' | tail -1)"
+    [ -n "$announce" ] && break
+    sleep 0.5
+done
+case "$announce" in
+    *"pid=$PX_PID")
+        echo "ok:   the new console announced '$announce' — this partition's environment, not another one" ;;
+    *)
+        die_fail "the post-reboot console did not announce env $ENV_ID's pid=$PX_PID (got '${announce:-nothing}')" ;;
+    esac
+
+# The row, read back the way a tenant reads it: same type, tier, pages and
+# owner as the reply before the reset.
+if run_verb "catalog stat $APP" "type="; then
+    if [ -n "$APP_OWNER" ] && printf '%s' "$VERB_OUT" | grep -Fq "type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER "; then
+        echo "ok:   \`catalog stat $APP\` after the reboot reports type=$APP_TYPE tier=$APP_TIER pages=$APP_PAGES owner=$APP_OWNER — the same row"
+    else
+        echo "FAILED: the post-reboot metadata for '$APP' differs from the pre-reboot reply (owner='${APP_OWNER:-?}'):" >&2
+        printf '%s\n' "$VERB_OUT" | tail -20 | sed 's/^/        /' >&2
+        fail=1
+    fi
+    reject "refused" "the restored row is served, not refused"
+else
+    die_fail "\`catalog stat $APP\` never answered after the reboot in ${WAIT_VERB}s — the row did not survive"
+fi
+
+# And the write verb itself still answers: a second install is refused EXIST
+# for the name declared before the reset. That refusal is the reboot-proof
+# read of the row, and it is the only place the kernel re-checks uniqueness
+# against restored entries.
+if run_verb "catalog install $APP $APP_PAGES" "CAT_APP_INSTALL refused by kernel.env.catalog"; then
+    expect "the name already exists somewhere in the catalog" "\`catalog install\` still answers after a reboot — the duplicate is refused EXIST against the restored row"
+    reject "installed $APP:" "…and no second row was declared"
+else
+    die_fail "\`catalog install $APP\` after the reboot produced no answer in ${WAIT_VERB}s — the write verb does not survive a restart"
+fi
+
+# ─── 10. CAT_QUERY — a real row-store table read through the boundary ────────
 # Seeded the way every other namespace above is seeded: through the node's
 # shell under the bearer uid, so valloc's partition_get_for_uid() lands the
 # object INSIDE this partition and the teardown's partition destroy takes it
@@ -655,8 +964,8 @@ else
     die_fail "\`catalog sql SELECT * FROM $OUT_OBJ\` was not refused in ${WAIT_VERB}s — a foreign name was either served or left silent"
 fi
 
-# ─── 9. teardown (the EXIT trap runs it from here either way) ─────────────
+# ─── 11. teardown (the EXIT trap runs it from here either way) ────────────
 [ "$fail" -eq 0 ] || report_and_exit
 
-echo "OK: §9.1's catalog surface answered end to end — a partition and an environment created in it, info/list/stat/read/sql driven into that environment through \`env attach\`, and every answer (all refusals included) came back on the environment's own console"
+echo "OK: §9.1's catalog surface answered end to end — a partition and an environment created in it, info/list/stat/read/sql and the one write verb (install) driven into that environment through \`env attach\`, every answer (all refusals included) on the environment's own console, and the installed row still there — and still refusing its name — after the node rebooted"
 exit 0

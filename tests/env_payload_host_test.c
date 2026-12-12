@@ -27,6 +27,7 @@
  *   gcc -Wall -Wextra -std=c11 -I . -I kernel -I arch/x86 \
  *       -o /tmp/env_payload_host_test \
  *       tests/env_payload_host_test.c kernel/env_payload.c kernel/env_ckpt.c \
+ *           kernel/env_payload_slots.c \
  *           kernel/linux_thread.c kernel/linux_futex.c kernel/linux_abi.c
  *   /tmp/env_payload_host_test
  */

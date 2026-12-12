@@ -69,8 +69,8 @@ pub fn send_registry<K: Kernel>(
     dm.send_with_caps(tag, payload, caps)
 }
 
-/// Wait for the DM's "devices ready" reply with a FINITE deadline. The
-/// wait parks with the absolute deadline; if the DM does not reply in
+/// Wait for the DM's "devices ready" reply with a FINITE timeout. The
+/// wait parks with that RELATIVE timeout; if the DM does not reply in
 /// time, the kernel wakes the park at the deadline and the re-run returns
 /// CAP_ERR_TIMEOUT (mapped to `ChannelError::Timeout`) — the caller
 /// retries or moves on.

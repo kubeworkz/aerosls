@@ -55,7 +55,7 @@ pub const NET_SOCKET_PEER: &str = "kernel.net.socket";
 /// entry: its manifest is built at spawn time by the DM (the handed-off
 /// NIC's BAR0 is only known on the target), so the archive carries just
 /// the bytes.
-pub const ENTRY_PATHS: [&str; 13] = [
+pub const ENTRY_PATHS: [&str; 15] = [
     crate::layout::INIT_BIN_PATH,
     crate::layout::INIT_MANIFEST_PATH,
     crate::layout::DM_BIN_PATH,
@@ -67,9 +67,106 @@ pub const ENTRY_PATHS: [&str; 13] = [
     crate::layout::NET_BIN_PATH,
     crate::layout::NET_MANIFEST_PATH,
     crate::layout::E1000_BIN_PATH,
+    // The wasm sidecar's bytes only — its manifest is built by init at spawn
+    // time from the `wasm.image` cap (the e1000 driver's shape).
+    crate::layout::WASM_BIN_PATH,
     crate::layout::ROOTFS_BIN_PATH,
+    crate::layout::APP_BUNDLE_PATH,
     crate::layout::LAYOUT_PATH,
 ];
+
+/// The fixture app's registry name — the NAME record inside the cold bundle's
+/// packed 310 manifest. Distinct from every boot sidecar so the registry
+/// cannot clash with a driver the same boot also registers.
+pub const APP_MANIFEST_NAME: &str = "aerosls.app.hello.0";
+
+/// A1b: the packed 310 manifest a cold bundle carries for the fixture app.
+///
+/// budget + console, the two caps a freestanding ring-3 program needs, and
+/// nothing else. The two addresses the kernel only learns at import are
+/// deliberately ZERO here:
+///   * the budget MEM cap's base — init allocates the app's heap region and
+///     patches it, and
+///   * the `image_kaddr` footer — init stages the image into a region it
+///     allocated and patches it.
+/// Both are patched (with the body CRC) by `user/init/src/app_import.rs`, so
+/// the bundle is placement-free and the digest it was signed with survives
+/// import. `image_size` is the real size: init checks it against the staged
+/// region rather than trusting the footer alone.
+pub fn build_app_manifest(image_size: u32) -> Vec<u8> {
+    let caps = [
+        Some(ManifestCap {
+            name: "budget",
+            rights: 0x3, // R | W
+            kind: CapKind::Mem {
+                base: 0, // patched at import
+                size: crate::layout::APP_HEAP_BYTES,
+            },
+        }),
+        Some(ManifestCap {
+            name: "console",
+            rights: 0x7, // R | W | send
+            kind: CapKind::Chan {
+                peer: Some(CONSOLE_PEER),
+                flags: 0,
+            },
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    let m = Manifest {
+        version_major: 1,
+        version_minor: 0,
+        flags: 0,
+        name: Some(APP_MANIFEST_NAME),
+        personality: Some("aerosls.app.v1"),
+        image: Some(Image {
+            offset: 0,
+            size: image_size,
+            entry: 0,
+        }),
+        budget: Some(Budget {
+            mem_bytes: crate::layout::APP_HEAP_BYTES,
+            stack_bytes: 16 * 1024,
+            heap_initial: 64 * 1024,
+        }),
+        cpu: Some(Cpu {
+            share: 50,
+            preemptible: true,
+        }),
+        limits: Some(Limits {
+            max_tasks: 1,
+            max_fds: 0,
+            max_channels: 16,
+            max_open_files: 0,
+            chan_queue_depth: 16,
+        }),
+        caps,
+        n_caps: 2,
+        bootstrap: Some(Bootstrap {
+            console: Some("console"),
+            debug: None,
+            log_level: 1,
+        }),
+        flags_value: Some(0),
+        argenv: None,
+        signature: None,
+    };
+    // Footer image_kaddr = 0 (patched at import), then total_len + CRC.
+    pack_with_footer(&m, 0)
+}
 
 /// `build_manifest` + the 8-byte `image_kaddr` footer, with `total_len` and
 /// the body CRC patched to cover records + footer — exactly what the
@@ -165,6 +262,23 @@ fn build_init_manifest(spec: &BootImageSpec, layout: &BootLayout, blob_offset: u
                 size: spec.e1000_bin.len() as u64,
             },
         }),
+        // wasm.image — the `wasm.wasm.0` interpreter binary. Init creates the
+        // sidecar at boot (like the POSIX sidecar) and builds its manifest
+        // from this cap's address, with a budget cap over the `wasm.heap`
+        // region that follows the image. Absent on an image built without a
+        // wasm binary, so an older archive keeps exactly its old cap count.
+        if spec.wasm_bin.is_empty() {
+            None
+        } else {
+            Some(ManifestCap {
+                name: "wasm.image",
+                rights: 0x1, // R — init reads the wasm binary out of it
+                kind: CapKind::Mem {
+                    base: layout.wasm_image.phys,
+                    size: spec.wasm_bin.len() as u64,
+                },
+            })
+        },
         // POSIX-Environments E4: the environment-manager control channel. Its
         // peer "kernel.env.control" is a kernel-owned service (like the
         // console), so cap_create_sidecar mints the far end into the kernel
@@ -182,7 +296,6 @@ fn build_init_manifest(spec: &BootImageSpec, layout: &BootLayout, blob_offset: u
               // manifest declares its budget at this address (avoids cap_create_mem overlap)
         None, // storage — NOT in init's manifest; the kernel reads the rootfs into
               // the storage region directly via launch_init_sidecar
-        None,
         None,
         None,
         None,
@@ -216,7 +329,11 @@ fn build_init_manifest(spec: &BootImageSpec, layout: &BootLayout, blob_offset: u
             chan_queue_depth: 16,
         }),
         caps,
-        n_caps: 10,
+        // 10 with the e1000 image, 11 once the wasm image is in the list:
+        // the caps before this point are all Some, so the count is the list
+        // length and the "absent wasm" case keeps the old manifest byte for
+        // byte (an older archive's cap count must not move).
+        n_caps: if spec.wasm_bin.is_empty() { 10 } else { 11 },
         bootstrap: Some(Bootstrap {
             console: Some("console"),
             debug: None,
@@ -692,7 +809,9 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
         place(crate::layout::NET_BIN_PATH, spec.net_bin.len(), &mut off);
         place(crate::layout::NET_MANIFEST_PATH, net_manifest_ph.len(), &mut off);
         place(crate::layout::E1000_BIN_PATH, spec.e1000_bin.len(), &mut off);
+        place(crate::layout::WASM_BIN_PATH, spec.wasm_bin.len(), &mut off);
         place(crate::layout::ROOTFS_BIN_PATH, rootfs_img.len(), &mut off);
+        place(crate::layout::APP_BUNDLE_PATH, spec.app_bundle.len(), &mut off);
         let layout_size = layout_file_size();
         place(crate::layout::LAYOUT_PATH, layout_size, &mut off);
     }
@@ -716,7 +835,7 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
     debug_assert_eq!(net_manifest.len(), net_manifest_ph.len());
 
     let layout_size = layout_file_size();
-    // All thirteen entries, the layout file LAST.
+    // All fifteen entries, the layout file LAST.
     let layout_text = build_layout_file(&layout, &entry_offsets, layout_size);
     debug_assert_eq!(layout_text.len(), layout_size);
 
@@ -733,7 +852,9 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
     newc::write_entry(&mut archive, crate::layout::NET_BIN_PATH, &spec.net_bin);
     newc::write_entry(&mut archive, crate::layout::NET_MANIFEST_PATH, &net_manifest);
     newc::write_entry(&mut archive, crate::layout::E1000_BIN_PATH, &spec.e1000_bin);
+    newc::write_entry(&mut archive, crate::layout::WASM_BIN_PATH, &spec.wasm_bin);
     newc::write_entry(&mut archive, crate::layout::ROOTFS_BIN_PATH, &rootfs_img);
+    newc::write_entry(&mut archive, crate::layout::APP_BUNDLE_PATH, &spec.app_bundle);
     newc::write_entry(&mut archive, crate::layout::LAYOUT_PATH, layout_text.as_bytes());
     newc::finish(&mut archive);
 
@@ -744,7 +865,7 @@ pub fn build_boot_image(spec: &BootImageSpec) -> BootImage {
     }
 }
 
-/// The layout entry's total size: the header, base, 14 region lines and 13
+/// The layout entry's total size: the header, base, 16 region lines and 15
 /// file lines — every numeric field is 16 hex chars and every name/path is
 /// a constant, so the size is a constant regardless of the values. Computed
 /// once here and mirrored in `build_layout_file`'s last line.
@@ -754,7 +875,8 @@ fn layout_file_size() -> usize {
     for name in [
         "init.image", "init.heap", "dm.image", "dm.heap", "posix.image",
         "posix.heap", "ramdisk.image", "ramdisk.heap", "storage",
-        "net.image", "net.heap", "e1000.image", "e1000.heap", "registry",
+        "net.image", "net.heap", "e1000.image", "e1000.heap",
+        "wasm.image", "wasm.heap", "registry",
     ] {
         n += "region ".len() + name.len() + 1 + 16 + 1 + 16 + 1;
     }
@@ -791,6 +913,13 @@ mod tests {
 
     fn built() -> BootImage {
         build_boot_image(&spec())
+    }
+
+    /// The layout's own page-align rule (layout.rs's private helper), repeated
+    /// here so a test states the addresses it expects instead of trusting the
+    /// code it is checking.
+    fn align_up(v: u64, a: u64) -> u64 {
+        (v + a - 1) & !(a - 1)
     }
 
     /// Walk a packed manifest exactly like kernel/cap.c cap_create_sidecar:
@@ -854,7 +983,9 @@ mod tests {
         assert!(es[5].data.len() > 24);
         assert!(es[7].data.len() > 24);
         assert!(es[9].data.len() > 24); // net.manifest
-        assert!(es[12].data.starts_with(b"AEROSLS-BOOT-LAYOUT 1\n"));
+        assert_eq!(es[11].name, crate::layout::WASM_BIN_PATH);
+        assert_eq!(es[13].name, crate::layout::APP_BUNDLE_PATH);
+        assert!(es[14].data.starts_with(b"AEROSLS-BOOT-LAYOUT 1\n"));
         // The archive offsets recorded in entry_offsets match the parser's.
         let mut off = 0usize;
         for (i, e) in es.iter().enumerate() {
@@ -1002,7 +1133,7 @@ mod tests {
     #[test]
     fn layout_file_records_regions_and_files() {
         let b = built();
-        let text = String::from_utf8(b.archive_entry(ENTRY_PATHS[12])).unwrap();
+        let text = String::from_utf8(b.archive_entry(ENTRY_PATHS[14])).unwrap();
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some("AEROSLS-BOOT-LAYOUT 1"));
         assert_eq!(lines.next().unwrap(), format!("base {:016x}", b.layout.base_phys));
@@ -1015,6 +1146,46 @@ mod tests {
             assert_eq!(lines.next().unwrap(), want);
         }
         assert!(lines.next().is_none(), "no trailing lines");
+    }
+
+    #[test]
+    fn a_wasm_binary_is_an_entry_a_region_and_an_init_cap() {
+        // The sidecar whose bytes these are is created by INIT (like the
+        // POSIX sidecar), so the three halves must agree: the archive carries
+        // boot/wasm.bin, the layout reserves wasm.image + wasm.heap right
+        // after e1000.heap, and the init manifest's `wasm.image` cap names the
+        // image's physical address. Without the with_wasm() call none of that
+        // exists (the older image is unchanged), which the previous tests
+        // still cover: they build a spec with no wasm binary.
+        let mut s = spec();
+        s = s.with_wasm(vec![0x77; 0x3000]);
+        let b = build_boot_image(&s);
+
+        assert_eq!(b.archive_entry(crate::layout::WASM_BIN_PATH).len(), 0x3000);
+        assert_eq!(b.layout.wasm_image.size, 0x3000);
+        assert_eq!(b.layout.wasm_image.phys, align_up(b.layout.e1000_heap.end(), 4096));
+        assert_eq!(b.layout.wasm_heap.phys, align_up(b.layout.wasm_image.end(), 4096));
+        assert_eq!(b.layout.wasm_heap.size, crate::layout::WASM_HEAP_BYTES);
+        assert_eq!(b.layout.registry.phys, align_up(b.layout.wasm_heap.end(), 4096));
+
+        let blob = b.archive_entry(ENTRY_PATHS[1]);
+        let m = parse_manifest(&blob).unwrap();
+        let cap = m.find_cap("wasm.image").expect("wasm.image cap");
+        match cap.kind {
+            CapKind::Mem { base, size } => {
+                assert_eq!(base, b.layout.wasm_image.phys);
+                assert_eq!(size, 0x3000);
+            }
+            _ => panic!("wasm.image must be a MEM cap"),
+        }
+
+        // A spec without one keeps its old cap count and no wasm region.
+        let plain = built();
+        assert_eq!(plain.layout.wasm_image.size, 0);
+        assert_eq!(plain.layout.wasm_heap.size, 0);
+        let plain_manifest = plain.archive_entry(ENTRY_PATHS[1]);
+        let pm = parse_manifest(&plain_manifest).unwrap();
+        assert!(pm.find_cap("wasm.image").is_none());
     }
 
     #[test]

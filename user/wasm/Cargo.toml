@@ -1,0 +1,35 @@
+[package]
+name = "aerosls-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "AeroSLS WebAssembly sidecar (wasm.wasm.0) — interpreter-only wasmi for x86_64-unknown-none; no JIT, so it never needs a writable+executable page"
+license = "MIT"
+
+[dependencies]
+# The smallest wasmi configuration that runs a module: the default `std`
+# feature is OFF (`default-features = false`), so wasmi builds without an OS.
+# No `simd`, no `extra-checks`, no default feature is enabled anywhere: the
+# engine compiles to the plain interpreter, which is the whole reason this
+# sidecar can exist (a JIT would need W|X, which the kernel refuses).
+wasmi = { version = "0.31", default-features = false }
+# The Boot Info Block: where the budget MEM cap this sidecar's heap lives in is
+# described. Same dependency and same use as the e1000 driver's entry.
+aerosls-proto = { path = "../proto" }
+
+[features]
+default = []
+# `target` adds the flat-binary entry (`_start` -> rust_entry), the heap over
+# the budget MEM cap and the kernel syscalls. The default (host) build links
+# the same core against a test harness, exactly like the e1000 driver crate.
+target = ["aerosls-proto/target"]
+
+# The sidecar image: a flat binary with `_start` at address 0, linked by
+# wasm.ld. It is NOT in the shipped archive yet — `make selfhost-bootimage`
+# packs six binaries, and adding a seventh is a manifest/archive change, not
+# a runtime one. Build the image on its own with:
+#   cargo build -p aerosls-wasm --features target \
+#       --target x86_64-unknown-none --release --bin wasm
+[[bin]]
+name = "wasm"
+path = "src/bin/wasm.rs"
+required-features = ["target"]

@@ -84,6 +84,18 @@ pub const NET_HEAP_BYTES: u64 = 512 * 1024;
 /// driver's budget cap against this region at spawn time).
 pub const E1000_HEAP_BYTES: u64 = 512 * 1024;
 
+/// The WebAssembly sidecar's budget heap — 256 KiB. The runtime is a
+/// `wasmi` interpreter (never a JIT: the kernel refuses W|X), and its floor
+/// is `aerosls_wasm::HEAP_FLOOR` (64 KiB) for the built-in module. The
+/// region is 4x that floor so a manifest can grow the module set before the
+/// floor becomes the limit, and `tests/wasm_sidecar_boot_check.sh` reads the
+/// `[wasm] budget:` line to prove the heap really came from this cap.
+pub const WASM_HEAP_BYTES: u64 = 256 * 1024;
+
+/// A1b: the fixture app's budget heap — declared by the cold bundle's
+/// manifest and patched to the region init allocates at import (64 KiB).
+pub const APP_HEAP_BYTES: u64 = 64 * 1024;
+
 /// The device registry region: `4 + MAX_DEVICES(16) × 64` = 1028 bytes
 /// (devreg.rs), rounded to one page.
 pub const REGISTRY_BYTES: u64 = 4096;
@@ -105,6 +117,9 @@ pub const NET_MANIFEST_NAME: &str = "drv.network.0";
 /// field in the device registry, and the name the DM registers when it
 /// spawns this sidecar.
 pub const E1000_MANIFEST_NAME: &str = "drv.e1000.0";
+/// The WebAssembly sidecar's registry name (init creates it at boot from the
+/// `wasm.image` cap, exactly as it creates the POSIX sidecar).
+pub const WASM_MANIFEST_NAME: &str = "wasm.wasm.0";
 
 /// Archive entry paths (the loader walks the CPIO for `INIT_MANIFEST_PATH`).
 pub const INIT_BIN_PATH: &str = "boot/init.bin";
@@ -118,7 +133,17 @@ pub const RAMDISK_MANIFEST_PATH: &str = "boot/ramdisk.manifest";
 pub const NET_BIN_PATH: &str = "boot/net.bin";
 pub const NET_MANIFEST_PATH: &str = "boot/net.manifest";
 pub const E1000_BIN_PATH: &str = "boot/e1000.bin";
+/// The WebAssembly sidecar's flat binary. There is no `boot/wasm.manifest`:
+/// init builds that manifest at spawn time from its `wasm.image` cap (the
+/// e1000 driver's shape), so the archive carries just the bytes.
+pub const WASM_BIN_PATH: &str = "boot/wasm.bin";
 pub const ROOTFS_BIN_PATH: &str = "boot/rootfs.bin";
+/// A1b: a cold app bundle (cold header + record + packed 310 manifest +
+/// image + extent), written by `tools/app_bundle.py write --manifest`. Kept
+/// as an opaque blob here: the format belongs to the A0 tool and the kernel
+/// reader, never to this builder. The kernel's import verb (330) reads it
+/// out of the archive and stages it for init.
+pub const APP_BUNDLE_PATH: &str = "boot/app.bundle";
 pub const LAYOUT_PATH: &str = "boot/layout";
 
 /// The driver has NO `boot/e1000.manifest`: its manifest is built at spawn
@@ -157,6 +182,11 @@ pub struct BootLayout {
     pub net_heap: Region,
     pub e1000_image: Region,
     pub e1000_heap: Region,
+    /// The `wasm.wasm.0` sidecar's image and budget heap. Zero-sized on a
+    /// build that carries no wasm binary (the archive then has no
+    /// `boot/wasm.bin` and the init manifest no `wasm.image` cap).
+    pub wasm_image: Region,
+    pub wasm_heap: Region,
     pub registry: Region,
 }
 
@@ -169,7 +199,7 @@ impl BootLayout {
 
     /// Every region, in memory order, for iteration in tests and the
     /// `boot/layout` file.
-    pub fn regions(&self) -> [(&'static str, Region); 14] {
+    pub fn regions(&self) -> [(&'static str, Region); 16] {
         [
             ("init.image", self.init_image),
             ("init.heap", self.init_heap),
@@ -184,6 +214,8 @@ impl BootLayout {
             ("net.heap", self.net_heap),
             ("e1000.image", self.e1000_image),
             ("e1000.heap", self.e1000_heap),
+            ("wasm.image", self.wasm_image),
+            ("wasm.heap", self.wasm_heap),
             ("registry", self.registry),
         ]
     }
@@ -204,6 +236,13 @@ pub struct BootImageSpec {
     pub net_bin: Vec<u8>,
     /// The drv.e1000.0 driver flat binary (spawned by the DM, not init).
     pub e1000_bin: Vec<u8>,
+    /// The `wasm.wasm.0` flat binary (spawned by init). Empty on a build
+    /// without one: the archive carries no entry and the layout no region.
+    pub wasm_bin: Vec<u8>,
+    /// A1b: the cold app bundle bytes (`boot/app.bundle`). Empty on a build
+    /// that did not ask for one; the entry is then zero-length and the
+    /// kernel's import verb refuses by name rather than reading nothing.
+    pub app_bundle: Vec<u8>,
     /// Size of init's budget heap region.
     pub init_heap_bytes: u64,
     /// Size of the DM's budget heap region.
@@ -216,6 +255,9 @@ pub struct BootImageSpec {
     pub net_heap_bytes: u64,
     /// Size of the e1000 driver's budget heap region.
     pub e1000_heap_bytes: u64,
+    /// Size of the WebAssembly sidecar's budget heap region. Forced to 0 by
+    /// `compute_layout` when `wasm_bin` is empty.
+    pub wasm_heap_bytes: u64,
     /// Size of the ramdisk storage region.
     pub storage_bytes: u64,
     /// Size of the device-registry region.
@@ -257,12 +299,15 @@ impl BootImageSpec {
             ramdisk_bin,
             net_bin,
             e1000_bin,
+            wasm_bin: Vec::new(),
+            app_bundle: Vec::new(),
             init_heap_bytes: INIT_HEAP_BYTES,
             dm_heap_bytes: DM_HEAP_BYTES,
             posix_heap_bytes: POSIX_HEAP_BYTES,
             ramdisk_heap_bytes: RAMDISK_HEAP_BYTES,
             net_heap_bytes: NET_HEAP_BYTES,
             e1000_heap_bytes: E1000_HEAP_BYTES,
+            wasm_heap_bytes: WASM_HEAP_BYTES,
             storage_bytes: STORAGE_BYTES,
             registry_bytes: REGISTRY_BYTES,
             base_phys: BOOT_IMAGE_BASE_PHYS,
@@ -274,6 +319,14 @@ impl BootImageSpec {
             e1000_entry: 0,
             quiet_init: false,
         }
+    }
+
+    /// Attach the WebAssembly sidecar's flat binary. Kept out of `new()` so
+    /// every existing caller (and every older image) keeps its argument list;
+    /// an empty `wasm_bin` means the image carries no wasm sidecar.
+    pub fn with_wasm(mut self, wasm_bin: Vec<u8>) -> Self {
+        self.wasm_bin = wasm_bin;
+        self
     }
 }
 
@@ -311,6 +364,12 @@ pub fn compute_layout(spec: &BootImageSpec) -> BootLayout {
         net_heap: take(spec.net_heap_bytes),
         e1000_image: take(spec.e1000_bin.len() as u64),
         e1000_heap: take(spec.e1000_heap_bytes),
+        // A build without the wasm binary reserves nothing for it: a
+        // zero-size region cannot overlap (nothing is minted against it),
+        // and the registry keeps its address, so an old image's layout is
+        // byte-identical.
+        wasm_image: take(spec.wasm_bin.len() as u64),
+        wasm_heap: take(if spec.wasm_bin.is_empty() { 0 } else { spec.wasm_heap_bytes }),
         registry: take(spec.registry_bytes),
     }
 }
@@ -330,10 +389,14 @@ mod tests {
         let l = compute_layout(&spec());
         assert_eq!(l.base_phys, BOOT_IMAGE_BASE_PHYS);
         let mut prev_end = l.base_phys;
-        for (_, r) in l.regions() {
+        for (name, r) in l.regions() {
             assert_eq!(r.phys % 4096, 0, "region page-aligned");
             assert_eq!(r.phys, prev_end, "regions are contiguous");
-            assert!(r.size > 0);
+            // The wasm regions are the only optional ones: a spec with no
+            // wasm binary reserves zero bytes for them.
+            if !name.starts_with("wasm.") {
+                assert!(r.size > 0, "{name} has a size");
+            }
             prev_end = r.end();
         }
         assert!(l.total_size() > 0);

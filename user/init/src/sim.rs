@@ -4,7 +4,7 @@
 //! with in-memory channels, so the init sidecar's bootstrap sequence can be
 //! tested on the host without a real kernel.
 
-use aerosls_proto::kabi::{CapInfo, GrantedCap, Kernel, SendCap, CAP_CHAN};
+use aerosls_proto::kabi::{AppWarmInstallReq, CapInfo, GrantedCap, Kernel, SendCap, CAP_CHAN};
 use aerosls_proto::{CH_KIND_CLOSE, CH_KIND_NONE};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -155,6 +155,11 @@ pub struct SimKernel {
     /// a test can prove a create that failed after its attach released the
     /// store instead of stranding its NVMe extent.
     released_storage: UnsafeCell<Vec<u64>>,
+    /// App-Bundles A2: every `env_storage_attach` attempt as
+    /// `(partition, index, region_base, region_bytes)`. The ordinary create
+    /// attaches a store and the warm create must not, so a test has to be able
+    /// to count the attempts rather than infer them.
+    storage_attaches: UnsafeCell<Vec<(u32, u32, u64, u64)>>,
     /// POSIX-Environments E4: each `create_sidecar_in` as `(manifest bytes,
     /// target_partition)`, so tests see which partition a spawn targeted and
     /// what manifest it carried.
@@ -198,6 +203,12 @@ pub struct SimKernel {
     /// space would drift back to being exhausted by the loop (which is how the
     /// real boot failed: `chan_create failed (-7)` at the twelfth environment).
     revoked: UnsafeCell<Vec<u32>>,
+    /// App-Bundles A2: every `app_warm_install` request, in order — the proof
+    /// that the caller sent the CREATE's own facts and nothing of its own.
+    warm_installs: UnsafeCell<Vec<AppWarmInstallReq>>,
+    /// A2: the answer `app_warm_install` gives. 0 accepts and fills the OUT
+    /// fields; anything else is the named AB_INSTALL_* refusal.
+    warm_install_result: UnsafeCell<i32>,
 }
 
 impl SimKernel {
@@ -219,6 +230,7 @@ impl SimKernel {
             region_fail_after: UnsafeCell::new(-1),
             sidecar_fail_after: UnsafeCell::new(-1),
             released_storage: UnsafeCell::new(Vec::new()),
+            storage_attaches: UnsafeCell::new(Vec::new()),
             created: UnsafeCell::new(Vec::new()),
             sidecars: UnsafeCell::new(Vec::new()),
             free_handles: UnsafeCell::new(Vec::new()),
@@ -228,7 +240,21 @@ impl SimKernel {
             freed_regions: UnsafeCell::new(Vec::new()),
             dead_partitions: UnsafeCell::new(Vec::new()),
             revoked: UnsafeCell::new(Vec::new()),
+            warm_installs: UnsafeCell::new(Vec::new()),
+            warm_install_result: UnsafeCell::new(0),
         }
+    }
+
+    /// App-Bundles A2: every warm-install request the caller sent, in order.
+    pub fn warm_installs(&self) -> Vec<AppWarmInstallReq> {
+        // SAFETY: single-threaded test harness only.
+        unsafe { (*self.warm_installs.get()).clone() }
+    }
+
+    /// App-Bundles A2: the answer `app_warm_install` gives (0 accepts).
+    pub fn set_warm_install_result(&self, code: i32) {
+        // SAFETY: single-threaded test harness only.
+        unsafe { *self.warm_install_result.get() = code }
     }
 
     /// POSIX-Environments E4: the `(nframes, align, charged_partition)` of each
@@ -398,6 +424,12 @@ impl SimKernel {
     pub fn released_storage(&self) -> Vec<u64> {
         // SAFETY: single-threaded test harness only.
         unsafe { (*self.released_storage.get()).clone() }
+    }
+
+    /// App-Bundles A2: every `env_storage_attach` attempt, in order.
+    pub fn storage_attaches(&self) -> Vec<(u32, u32, u64, u64)> {
+        // SAFETY: single-threaded test harness only.
+        unsafe { (*self.storage_attaches.get()).clone() }
     }
 
     /// Register a capability on a handle (used by tests to set up initial state).
@@ -636,6 +668,22 @@ impl Kernel for SimKernel {
     /// test can prove the pre-flight asked about the TARGET partition with
     /// the WHOLE environment's frames — and that it asked at all, which is
     /// the tooth that bites when the pre-flight is deleted.
+    fn app_warm_install(&self, req: &mut AppWarmInstallReq)
+        -> Result<(u64, u64), i32> {
+        // The request is recorded BEFORE the answer, the way the kernel's
+        // counters see a refused call's request and register nothing.
+        // SAFETY: single-threaded test harness only.
+        unsafe { (*self.warm_installs.get()).push(*req) };
+        let code = unsafe { *self.warm_install_result.get() };
+        if code != 0 {
+            return Err(code);
+        }
+        // The OUT fields are written only on an accepted install.
+        req.out_slot = 0;
+        req.out_sequence = 41;
+        Ok((req.out_slot, req.out_sequence))
+    }
+
     fn placement_can_hold(&self, target_partition: u32, frames: u64) -> bool {
         // SAFETY: single-threaded test harness only.
         unsafe {
@@ -694,6 +742,14 @@ impl Kernel for SimKernel {
         // as they will on the real kernel. Durability itself is proven by
         // tests/env_storage_host_test.c (the REAL kernel module) and the
         // live boot guard, never by a fake asserting itself.
+        // The ATTEMPT is recorded, because A2's warm create must NOT attach:
+        // the install claims the store, and it refuses one that exists.
+        // SAFETY: single-threaded test harness only.
+        unsafe {
+            (*self.storage_attaches.get()).push((
+                _partition_id, _index, _region_base, _region_bytes,
+            ))
+        };
         Ok(())
     }
 

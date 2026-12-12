@@ -928,7 +928,14 @@ recorded.
 - **G1.4** a direct futex wait and wake both occur; the waiter returns 0 and
   the waker gets 1;
 - **G1.5** the deterministic file/console copy produces the expected byte
-  count and checksum;
+  count and checksum, named by BOTH ends: the sidecar's destination close
+  prints `[GTG] copy bytes<8 hex digits> crc32=0x<16 hex digits>` (the bytes
+  it accepted and their CRC-32; `klog` prints its word as fixed-width hex), and
+  the fixture prints `GTG-COPY=<n>` plus `GTG-SUM=<16 hex>` (FNV-1a-64 of the
+  output read back through the fd class, with the input hashed the same way and
+  a disagreement printed as `GTG-COPY-ERR`); `tests/go_thread_gate_check.sh`
+  recomputes both values from the 64 KiB of `0x5A` the sidecar stages instead
+  of reading them off the transcript;
 - **G1.6** no `[FAULT]`, no unexpected `ENOSYS` in the required set, and no
   `LSC_UNKNOWN` outside the census's named optional/tolerated set;
 - **G1.7** `exit_group(0)` reaps the whole group; exactly one address-space
@@ -994,7 +1001,28 @@ I1–I5 named these; the three live probes are the shipped runtime guards.
   field, flag, row, path and lease transition is removed on a seeded copy and
   must make the guard fail by clause name (13 teeth);
 - `tests/go_thread_gate_census_check.sh` — TG-0 artifact and table check;
-- `tests/go_thread_gate_check.sh` — TG-1 live gate, including teeth;
+- `tests/go_thread_gate_check_smoke.sh` — that gate's teeth: seven breaks
+  seeded into copies of a green transcript (wrong `GTG-SUM`, wrong crc32, a
+  doubled group exit, a doubled `[TORE]`, a missing kernel clone line,
+  `GTG-START` after `GTG-TIDS`, a required syscall answered `ENOSYS`), each
+  required to redden its own clause and leave the other six green, plus three
+  arms over a throwaway root that vary only `evidence/`: the dated recording
+  supersedes the undated one, a name that is not a recording is ignored, and
+  an empty `evidence/` still reports G1.8 NOT EXERCISED;
+- `tests/go_thread_gate_check.sh` — TG-1's gate: the source and ELF pins, plus
+  G1.1–G1.8 over a boot transcript (`--log`), with G1.5's two checksums
+  recomputed rather than quoted and G1.8 defaulting to the newest recording in
+  `evidence/` — the undated `e7_gate_reboot.log` increment-21 capture or its
+  date-suffixed `e7_gate_reboot_<YYYY-MM-DD>.log` successors, which take
+  precedence so a boot made after a shim change is the one asserted
+  (`--firstuser-log` overrides both; with neither the clause is reported NOT
+  EXERCISED). `evidence/e7_gate_reboot_2026-12-08.log` is such a successor:
+  the same resume half measured after the openat dirfd fix (7264ab4), one
+  invocation, two boots, the tenant adopted at `rip=0x8057ab7` and its copy
+  finishing with one `Done (524288 bytes, 504 sparse holes, 4 kept)`, no
+  second `Copying`, no `[FAULT]`, reaped by name at 152 frames. It asserts
+  a recording; it does not build or boot one, and it does not implement §6.2's
+  failure teeth (those are kernel-side breaks, each its own build);
 - `tests/thread_group_ckpt_check.sh` — TG-2, reusing the E7 gate harness shape.
 
 The source guard is not a substitute for the live gate. The live gate is not a
@@ -1259,6 +1287,7 @@ a general Go runtime claim.
 | Checkpoint task slots and payload task | `kernel/env_ckpt.h`, `kernel/env_payload.{h,c}` |
 | Rust census and table | `tools/linux_syscall_census.txt`, `kernel/linux_abi.c` |
 | Go thread-gate fixture, counts census and its generator | `tools/go_thread_gate/`, `tools/go_thread_gate_census.txt`, `tools/go_thread_gate_counts_census.sh` |
+| Live Go gate fixture source and its committed static build | `tools/go_thread_gate_live/` (`main.go`, `go.mod`, `build.sh`), `user/sidecar/fixtures/go_thread_gate_live.elf` |
 | E7 gate and its teeth | `tests/e7_gate_check.sh`, `tests/e7_gate_evidence_check.sh` |
 | Go runtime contract (external) | Go 1.25.1 `src/runtime/os_linux.go`, `src/runtime/sys_linux_amd64.s` |
 

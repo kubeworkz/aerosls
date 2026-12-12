@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: aerosls-bootimage --init <init.bin> --dm <dm.bin> --posix <posix.bin> \\\n         --ramdisk <ramdisk.bin> --net <net.bin> --e1000 <e1000.bin> \\\n         -o sidecars.cpio \\\n         [--init-entry <off>] [--dm-entry <off>] [--posix-entry <off>] [--net-entry <off>] \\\n         [--base-phys <addr>] [--quiet-init]\n\n\
+        "usage: aerosls-bootimage --init <init.bin> --dm <dm.bin> --posix <posix.bin> \\\n         --ramdisk <ramdisk.bin> --net <net.bin> --e1000 <e1000.bin> [--wasm <wasm.bin>] \\\n         -o sidecars.cpio \\\n         [--init-entry <off>] [--dm-entry <off>] [--posix-entry <off>] [--net-entry <off>] \\\n         [--base-phys <addr>] [--quiet-init]\n\n\
          aerosls-bootimage flatten --input <init.elf> --output <init.bin> \n         [--load-vaddr <hex>]  (default 0x400000000000 = USER_PROC_CODE_BASE)"
     );
     std::process::exit(2);
@@ -34,6 +34,9 @@ fn main() {
     if let Some(first) = args.next() {
         if first == "flatten" {
             return cmd_flatten(args);
+        }
+        if first == "app-manifest" {
+            return cmd_app_manifest(args);
         }
         // Re-queue for the shared parser below.
         let all = std::iter::once(first).chain(args);
@@ -100,6 +103,7 @@ fn cmd_build(mut args: impl Iterator<Item = String>) {
     let mut ramdisk = None;
     let mut net = None;
     let mut e1000 = None;
+    let mut wasm = None;
     let mut out = None;
     let mut init_entry = 0u64;
     let mut dm_entry = 0u64;
@@ -107,6 +111,7 @@ fn cmd_build(mut args: impl Iterator<Item = String>) {
     let mut ramdisk_entry = 0u64;
     let mut net_entry = 0u64;
     let mut e1000_entry = 0u64;
+    let mut app_bundle = None;
     let mut base_phys = None;
     let mut quiet_init = false;
 
@@ -122,6 +127,12 @@ fn cmd_build(mut args: impl Iterator<Item = String>) {
             "--ramdisk" => ramdisk = Some(PathBuf::from(next())),
             "--net" => net = Some(PathBuf::from(next())),
             "--e1000" => e1000 = Some(PathBuf::from(next())),
+            // The wasm sidecar's flat binary. Optional: without it the
+            // archive carries no boot/wasm.bin and the layout no wasm
+            // regions, so an older image builds byte for byte as before.
+            "--wasm" => wasm = Some(PathBuf::from(next())),
+            // A1b: the cold app bundle, embedded verbatim as boot/app.bundle.
+            "--app-bundle" => app_bundle = Some(PathBuf::from(next())),
             "-o" | "--output" => out = Some(PathBuf::from(next())),
             "--init-entry" => init_entry = parse_hex(&next(), &a),
             "--dm-entry" => dm_entry = parse_hex(&next(), &a),
@@ -168,6 +179,15 @@ fn cmd_build(mut args: impl Iterator<Item = String>) {
     spec.net_entry = net_entry;
     spec.e1000_entry = e1000_entry;
     spec.quiet_init = quiet_init;
+    if let Some(p) = wasm {
+        spec = spec.with_wasm(
+            std::fs::read(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display())),
+        );
+    }
+    if let Some(p) = app_bundle {
+        spec.app_bundle = std::fs::read(&p)
+            .unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+    }
     if let Some(b) = base_phys {
         spec.base_phys = b;
     }
@@ -190,6 +210,56 @@ fn cmd_build(mut args: impl Iterator<Item = String>) {
     eprintln!("[BOOTIMAGE]   init manifest -> boot/init.manifest (image @ 0x{:x})", image.layout.init_image.phys);
     eprintln!("[BOOTIMAGE]   dm   manifest -> boot/dm.manifest   (image @ 0x{:x})", image.layout.dm_image.phys);
     eprintln!("[BOOTIMAGE]   posix manifest -> boot/posix.manifest (image @ 0x{:x})", image.layout.posix_image.phys);
+    if image.layout.wasm_image.size != 0 {
+        eprintln!(
+            "[BOOTIMAGE]   wasm binary -> boot/wasm.bin (image @ 0x{:x}, heap @ 0x{:x} + 0x{:x})",
+            image.layout.wasm_image.phys,
+            image.layout.wasm_heap.phys,
+            image.layout.wasm_heap.size
+        );
+    }
+}
+
+/// `app-manifest`: write the packed 310 manifest the A1b cold bundle carries
+/// for its fixture app. The image's SIZE is pinned here; the image address and
+/// the budget base are left zero because init patches them at import (see
+/// builder::build_app_manifest). The bytes go to `--out` for
+/// `tools/app_bundle.py write --manifest ...`.
+fn cmd_app_manifest(mut args: impl Iterator<Item = String>) {
+    let mut image = None;
+    let mut out = None;
+    while let Some(a) = args.next() {
+        let mut next = || args.next().unwrap_or_else(|| {
+            eprintln!("missing value for {a}");
+            usage();
+        });
+        match a.as_str() {
+            "--image" => image = Some(PathBuf::from(next())),
+            "-o" | "--out" => out = Some(PathBuf::from(next())),
+            "-h" | "--help" => usage(),
+            other => {
+                eprintln!("unknown argument: {other}");
+                usage();
+            }
+        }
+    }
+    let (image, out) = match (image, out) {
+        (Some(i), Some(o)) => (i, o),
+        _ => usage(),
+    };
+    let len = std::fs::metadata(&image)
+        .unwrap_or_else(|e| panic!("stat {}: {e}", image.display()))
+        .len();
+    let manifest = aerosls_bootimage::builder::build_app_manifest(len as u32);
+    std::fs::write(&out, &manifest)
+        .unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+    eprintln!(
+        "[BOOTIMAGE] app manifest -> {} ({} bytes, image {} bytes, name {})",
+        out.display(),
+        manifest.len(),
+        len,
+        aerosls_bootimage::builder::APP_MANIFEST_NAME,
+    );
 }
 
 fn parse_hex(s: &str, arg: &str) -> u64 {

@@ -28,6 +28,14 @@
 
 extern crate alloc;
 
+// The cold import drives the real kernel (`RealKernel`) and is reached only
+// from `entry`, so it exists on the target build alone. On the host test build
+// the crate has no `RealKernel`, and gating this module here is what lets
+// `cargo test -p aerosls-init` compile and use the test harness's allocator
+// instead of `entry`'s target-only one.
+#[cfg(feature = "target")]
+pub mod app_import;
+pub mod app_warm;
 pub mod chan;
 pub mod demo;
 pub mod dm_manifest;
@@ -36,6 +44,7 @@ pub mod heap;
 pub mod posix_manifest;
 pub mod ramdisk_manifest;
 pub mod net_manifest;
+pub mod wasm_manifest;
 
 #[cfg(feature = "target")]
 mod entry;

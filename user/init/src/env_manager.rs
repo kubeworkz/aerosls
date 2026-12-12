@@ -38,7 +38,7 @@ use crate::{posix_manifest, ramdisk_manifest};
 pub const POSIX_HEAP_FRAMES: u64 = 1024; // 4 MiB — build_posix_manifest_tenant heap
 pub const RD_HEAP_FRAMES: u64 = 64; //     256 KiB — build_ramdisk_manifest_named heap
 pub const RD_STORAGE_FRAMES: u64 = 256; // 1 MiB — the private block device
-const RD_STORAGE_BYTES: u64 = RD_STORAGE_FRAMES * 4096;
+pub const RD_STORAGE_BYTES: u64 = RD_STORAGE_FRAMES * 4096;
 
 /// The shared, read-only sidecar images an environment instantiates (the boot
 /// image's `ramdisk.image` / `posix.image` MEM caps — each sidecar gets its
@@ -200,6 +200,43 @@ pub fn create_environment<K: Kernel>(
     index: u32,
     images: &EnvImages,
 ) -> Result<Environment, i32> {
+    create_environment_mode(k, partition, index, images, true)
+}
+
+/// App-Bundles A2: the SAME create as `create_environment`, minus the store
+/// attach — for an environment a WARM bundle is about to occupy.
+///
+/// The import claims the environment's store itself (`app_bundle_install`
+/// attaches it, because the extent it names is the import's to give), and it
+/// refuses an environment that ALREADY owns one: a rollback over a store with
+/// data in it cannot tell "an extent this call made" from "an extent that was
+/// already there". So this create must not attach one. Everything else — the
+/// placement pre-flight, the three regions charged to the TARGET partition,
+/// both sidecars and their rollbacks — is the ordinary path, because the
+/// environment the install names must be a real one.
+///
+/// The caller passes the region bases and channel handles back to the install;
+/// the store region is `env.rd_storage` and `RD_STORAGE_BYTES`, and the install
+/// attaches it on success. A refused install ends the environment
+/// (`EnvManager::install_warm`).
+pub fn create_environment_warm<K: Kernel>(
+    k: &K,
+    partition: u32,
+    index: u32,
+    images: &EnvImages,
+) -> Result<Environment, i32> {
+    create_environment_mode(k, partition, index, images, false)
+}
+
+/// The one create, with the store decision made explicit: `attach_store` is
+/// false only for the warm-bundle path above.
+fn create_environment_mode<K: Kernel>(
+    k: &K,
+    partition: u32,
+    index: u32,
+    images: &EnvImages,
+    attach_store: bool,
+) -> Result<Environment, i32> {
     // P3 increment 1: the placement pre-flight — ask the kernel the
     // CAPACITY question BEFORE the first frame is taken (kernel/cap.h's
     // SYS_SLS_PLACEMENT_CAN_HOLD, 327): "can this partition hold the whole
@@ -248,24 +285,28 @@ pub fn create_environment<K: Kernel>(
     // ENV_REGISTER so a restore reattaches to this same store. The ramdisk
     // server restores from it at its handshake and write-throughs every
     // RD_WRITE from there on.
-    if let Err(status) =
-        k.env_storage_attach(partition, index, rd_storage, RD_STORAGE_BYTES)
-    {
-        // Refusal over partial application (v0.2 §4): nothing has been
-        // spawned yet, so the three regions go straight back and this create
-        // leaves no trace — a refused placement allocates nothing (E4).
-        k.free_region_in(rd_heap, RD_HEAP_FRAMES, partition);
-        k.free_region_in(rd_storage, RD_STORAGE_FRAMES, partition);
-        k.free_region_in(px_heap, POSIX_HEAP_FRAMES, partition);
-        return Err(if status == ENV_STORAGE_ERR_QUOTA {
-            // The quota's own error, carried as its own code all the way to
-            // the ENV_CREATE reply (v0.2 §5's demand, at the create end).
-            ENV_ERR_QUOTA as i32
-        } else if status == ENV_STORAGE_ERR_IO || status == ENV_STORAGE_ERR_NOSLOT {
-            ERR_NOMEM
-        } else {
-            ENV_ERR_INVAL as i32
-        });
+    // A2: the warm-bundle create skips this — the install claims the store,
+    // and it refuses an environment that already owns one.
+    if attach_store {
+        if let Err(status) =
+            k.env_storage_attach(partition, index, rd_storage, RD_STORAGE_BYTES)
+        {
+            // Refusal over partial application (v0.2 §4): nothing has been
+            // spawned yet, so the three regions go straight back and this create
+            // leaves no trace — a refused placement allocates nothing (E4).
+            k.free_region_in(rd_heap, RD_HEAP_FRAMES, partition);
+            k.free_region_in(rd_storage, RD_STORAGE_FRAMES, partition);
+            k.free_region_in(px_heap, POSIX_HEAP_FRAMES, partition);
+            return Err(if status == ENV_STORAGE_ERR_QUOTA {
+                // The quota's own error, carried as its own code all the way to
+                // the ENV_CREATE reply (v0.2 §5's demand, at the create end).
+                ENV_ERR_QUOTA as i32
+            } else if status == ENV_STORAGE_ERR_IO || status == ENV_STORAGE_ERR_NOSLOT {
+                ERR_NOMEM
+            } else {
+                ENV_ERR_INVAL as i32
+            });
+        }
     }
 
     let rd_name = ramdisk_name(index);
@@ -288,7 +329,9 @@ pub fn create_environment<K: Kernel>(
         // them back, so a create refused HERE leaves nothing held anywhere
         // (the counterpart of the attach-refusal arm above; the attach
         // happened, so the store is released before its region is freed).
-        let _ = k.env_storage_release(rd_storage);
+        if attach_store {
+            let _ = k.env_storage_release(rd_storage);
+        }
         k.free_region_in(rd_heap, RD_HEAP_FRAMES, partition);
         k.free_region_in(rd_storage, RD_STORAGE_FRAMES, partition);
         k.free_region_in(px_heap, POSIX_HEAP_FRAMES, partition);
@@ -337,13 +380,34 @@ pub fn create_environment<K: Kernel>(
             k.proc_kill(rd_pid);
         }
         if k.sidecar_pid(rd_name.as_str(), partition) == 0 {
-            let _ = k.env_storage_release(rd_storage);
+            if attach_store {
+                let _ = k.env_storage_release(rd_storage);
+            }
             k.free_region_in(rd_heap, RD_HEAP_FRAMES, partition);
             k.free_region_in(rd_storage, RD_STORAGE_FRAMES, partition);
             k.free_region_in(px_heap, POSIX_HEAP_FRAMES, partition);
         }
         e
     })?;
+
+    // App-Bundles A2: the warm install is refused at any placement other than
+    // the capture's, so the placement this create landed on is a fact a boot
+    // gate has to read from the CREATE (never from a constant). One line,
+    // before the environment is handed back.
+    let mut w = NameBuf::new();
+    let _ = write!(
+        w,
+        "[ENV] regions partition={} index={} px_heap=0x{:x} rd_heap=0x{:x} rd_storage=0x{:x} frames={}/{}/{}\n",
+        partition,
+        index,
+        px_heap,
+        rd_heap,
+        rd_storage,
+        POSIX_HEAP_FRAMES,
+        RD_HEAP_FRAMES,
+        RD_STORAGE_FRAMES
+    );
+    serial_log(w.as_str());
 
     Ok(Environment {
         partition,
@@ -633,6 +697,71 @@ impl EnvManager {
     /// The environments created so far, as `(env_id, environment)`.
     pub fn environments(&self) -> &[(u32, Environment)] {
         &self.envs
+    }
+
+    /// App-Bundles A2: create an environment with the ordinary create, then
+    /// install the boot's WARM bundle into it through 331
+    /// (`crate::app_warm`).
+    ///
+    /// This is the ring-3 caller. The request's placement, channels and store
+    /// come from the create's OWN return value (`create_environment_warm`),
+    /// never from a constant this function supplies, and the `env_id` is the
+    /// one the manager will keep beside the environment. A refused install
+    /// ends the environment — the create already made two sidecars and three
+    /// regions, and a refusal must not leave them behind — and returns the
+    /// kernel's named code. `console_id` is the environment's E6 binding, which
+    /// the kernel stamps as the index (`env_service.c`).
+    pub fn install_warm<K: Kernel>(
+        &mut self,
+        k: &K,
+        partition: u32,
+        index: u32,
+        console_id: u32,
+    ) -> Result<u32, i32> {
+        if self.envs.len() >= self.max_envs {
+            return Err(ENV_ERR_FULL as i32);
+        }
+        if self
+            .envs
+            .iter()
+            .any(|(_, e)| e.partition == partition && e.index == index)
+        {
+            return Err(ENV_ERR_INVAL as i32);
+        }
+        let env = create_environment_warm(k, partition, index, &self.images)?;
+        let id = self.next_id;
+        match crate::app_warm::install(k, &env, id, console_id) {
+            Ok(done) => {
+                self.next_id = self.next_id.wrapping_add(1);
+                self.envs.push((id, env));
+                let mut w = NameBuf::new();
+                let _ = write!(
+                    w,
+                    "[BUNDLE] warm install: env {} in partition {} slot {} sequence {}",
+                    id, partition, done.0, done.1
+                );
+                serial_log(w.as_str());
+                Ok(id)
+            }
+            Err(e) => {
+                // The install refused the bundle after the create succeeded.
+                // End what the create made: both sidecars are killed and its
+                // three regions go back, exactly as a failed create unwinds.
+                let (ramdisk_pid, posix_pid) = kill_environment(k, &env);
+                let pending = Reclaim { env, ramdisk_pid, posix_pid };
+                if try_reclaim(k, &pending) == ReclaimStep::Waiting {
+                    self.reclaiming.push(pending);
+                }
+                let mut w = NameBuf::new();
+                let _ = write!(
+                    w,
+                    "[BUNDLE] warm install refused in partition {} index {}: code {}",
+                    partition, index, e
+                );
+                serial_log(w.as_str());
+                Err(e)
+            }
+        }
     }
 
     /// Environments whose teardown is still outstanding — zero except in the
@@ -1165,6 +1294,57 @@ mod tests {
         assert!(k.freed_regions().is_empty(),
                 "nothing was freed under a sidecar that can still run");
         assert!(k.released_storage().is_empty());
+    }
+
+    // ── App-Bundles A2: the warm install from a real create ────────────────
+    #[test]
+    fn warm_install_creates_then_installs_and_keeps_the_environment() {
+        let k = SimKernel::new();
+        let mut mgr = EnvManager::new(images(), 8);
+        let id = mgr.install_warm(&k, 6, 2, 2).expect("the install is accepted");
+        assert_eq!(id, 1);
+        // The environment is real: two sidecars were created in partition 6...
+        assert_eq!(k.created().len(), 2);
+        assert!(k.created().iter().all(|(_, p)| *p == 6));
+        // ...and, unlike an ordinary create, it did NOT attach a store: the
+        // install claims that itself, and refuses one that already exists.
+        assert!(k.storage_attaches().is_empty(),
+                "the warm create must not attach a store the install is to claim");
+        // The request is the create's own facts, in the RECORD's region order
+        // (POSIX heap, ramdisk heap, ramdisk storage) — not the struct's.
+        let reqs = k.warm_installs();
+        assert_eq!(reqs.len(), 1);
+        let req = reqs[0];
+        let env = mgr.environments()[0].1;
+        assert_eq!((req.partition_id, req.index, req.env_id, req.console_id),
+                   (6, 2, id, 2));
+        assert_eq!(req.n_regions, 3);
+        assert_eq!(req.region_base, [env.px_heap, env.rd_heap, env.rd_storage]);
+        assert_eq!(req.region_frames,
+                   [POSIX_HEAP_FRAMES as u32, RD_HEAP_FRAMES as u32,
+                    RD_STORAGE_FRAMES as u32]);
+        assert_eq!(req.n_chans, 4);
+        assert_eq!(req.chans, [env.ramdisk_r, env.ramdisk_w, env.posix_r, env.posix_w]);
+        assert_eq!((req.store_region_base, req.store_region_bytes),
+                   (env.rd_storage, RD_STORAGE_BYTES));
+        // The manager keeps its id sequence across installs.
+        let second = mgr.install_warm(&k, 6, 3, 3).expect("a second install");
+        assert_eq!(second, 2);
+    }
+
+    #[test]
+    fn warm_install_refusal_ends_the_environment_it_created() {
+        let k = SimKernel::new();
+        k.set_warm_install_result(7); // AB_INSTALL_BUNDLE: no warm bundle bound
+        let mut mgr = EnvManager::new(images(), 8);
+        assert_eq!(mgr.install_warm(&k, 6, 2, 2), Err(7));
+        assert!(mgr.environments().is_empty(),
+                "a refused install keeps no environment");
+        assert!(k.sidecars().is_empty(), "both sidecars were ended");
+        assert_eq!(k.freed_regions().len(), 3, "all three regions went back");
+        // Vacuity control: the same call succeeds once the kernel accepts.
+        k.set_warm_install_result(0);
+        assert!(mgr.install_warm(&k, 6, 2, 2).is_ok());
     }
 
     // ── EnvManager dispatch: the ENV_* request path ─────────────────────────

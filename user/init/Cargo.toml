@@ -39,3 +39,7 @@ e3_envs = ["target"]
 # cap in its manifest). Only meaningful with `e3_envs`; off by default so
 # the ordinary E3 image keeps its two plain tenant environments.
 e7_gate = ["e3_envs"]
+# App-Bundles A2: install the boot's WARM bundle from a real create at boot
+# (EnvManager::install_warm → SYS_SLS_APP_WARM_INSTALL, 331). Off by default so
+# the shipped boot is unchanged; the A2 door build turns it on.
+ab_warm = ["target"]
