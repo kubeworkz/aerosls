@@ -63,6 +63,7 @@ pub mod app_launch;
 pub mod applets;
 pub mod boot;
 pub mod catalog_client;
+pub mod e7_abi_rows_probe;
 pub mod e7_candidate;
 pub mod e7_firstuser;
 pub mod e7_go_gate;

@@ -778,6 +778,36 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 Err(rc) => klog(b"[E7] openat-probe: spawn FAILED rc=", rc as u32, b""),
             }
 
+            // The ten Python-census rows' boot probe: fstat/ioctl/readv/
+            // getcwd/readlink and getuid/getgid/geteuid/getegid/getrandom are
+            // classified in kernel/linux_abi.c; this child calls each one so
+            // the serial records what the seam answers, not just the class.
+            // Logged, never fatal, like every probe above.
+            match crate::e7_abi_rows_probe::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
+                Ok(sp) => {
+                    match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r,
+                                sp.ch_w,
+                                crate::e7_abi_rows_probe::PROBE_NAME,
+                                0,
+                                sp.heap_base,
+                                sp.heap_limit,
+                                vt,
+                                false,
+                            ) {
+                                klog(b"[E7] abi-probe: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] abi-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] abi-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
+                    }
+                }
+                Err(rc) => klog(b"[E7] abi-probe: spawn FAILED rc=", rc as u32, b""),
+            }
+
             // E7 increment 7 (§5.1/§5.2): the SAME create over a REAL ELF64 image
             // — the census candidate fixture, segments at their linked vaddrs and
             // entry at e_entry — a controlled pair with the .flat probe above:
