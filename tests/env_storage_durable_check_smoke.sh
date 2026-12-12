@@ -49,6 +49,9 @@
 #     ahead of its image, reddens the guard by that name — the gate that
 #     keeps the reboot evidence running on every push cannot retire
 #     silently.
+#   * the NVMe-queue precondition: a recorded run whose boot1.log carries the
+#     kernel's own "[NVME] MMIO above 4 GiB" verdict must be refused by the
+#     name of that cause (D0), not read as a store that lost its data.
 #   * the BOOT arm's validation (`--replay`), proven against a synthesized
 #     artifact set shaped exactly like what a live run records (identity,
 #     boot1/boot2 serial slices, the two console fingerprints, the two
@@ -480,6 +483,26 @@ if [ "$rc" -eq 0 ]; then
     passed=$((passed + 1))
 else
     echo "FAIL: the validator REJECTED a well-formed recorded run — it is not measuring what it claims"
+    printf '%s\n' "$out" | sed 's/^/      /'
+    failed=$((failed + 1))
+fi
+
+# ── The NVMe-queue precondition (always runs) ─────────────────────────────
+# The live arm stops right after L2 when the guest has no I/O queue; the
+# validator names the same case as D0. A recorded run whose boot1.log carries
+# the kernel's verdict must be refused by that name — a store that never had
+# an extent is not "a store that lost its data", and the difference decides
+# whether a reader looks at QEMU's RAM size or at the storage code.
+cp -a "$W/art-good" "$W/art-noqueue"
+printf '%s\n' "[NVME] MMIO above 4 GiB (0xc000000000) — stream cold start." \
+    >> "$W/art-noqueue/boot1.log"
+out="$(bash "$GUARD" --replay "$W/art-noqueue" 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL: D0\." && \
+   printf '%s\n' "$out" | grep -qF "no NVMe I/O queue"; then
+    echo "ok:   a boot with '[NVME] MMIO above 4 GiB' is named (D0: no NVMe I/O queue), not read as a broken store"
+    passed=$((passed + 1))
+else
+    echo "FAIL: a boot with '[NVME] MMIO above 4 GiB' did NOT bite — exit $rc, expected 1 naming 'FAIL: D0.' and 'no NVMe I/O queue'"
     printf '%s\n' "$out" | sed 's/^/      /'
     failed=$((failed + 1))
 fi

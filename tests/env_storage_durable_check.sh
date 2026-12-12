@@ -433,11 +433,21 @@ source_clauses() {
     # 329 = E7 increment 24's monotonic clock (SYS_SLS_NOW_NS):
     # syscall_dispatch.h's define, syscall_dispatch.c's case, and kabi's
     # SYS_NOW_NS are present (S10j-S10l assert the wiring).
+    #
+    # 330 = App-Bundles A1b/A1c's import verb (SYS_SLS_APP_IMPORT):
+    # app_import.h's define and syscall_dispatch.c's case are present (S10m
+    # asserts the dispatch half).
+    #
+    # 331 = App-Bundles A2's warm install (SYS_SLS_APP_WARM_INSTALL):
+    # app_bundle_entry.h's define and syscall_dispatch.c's case are present
+    # (S10n asserts the dispatch half). Both numbers landed without this
+    # ceiling moving, so the guard went red against correct code — the same
+    # late bump 327 and 328 each cost once.
     local highest
     highest=$(grep -rhoE '#define SYS_SLS_[A-Z_]+ +[0-9]+' "$ROOT/kernel"/*.h "$ROOT/net"/*.h 2>/dev/null \
               | awk '{print $3}' | sort -n | tail -1)
-    [ "${highest:-0}" -eq 329 ] || \
-        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 329 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329) — a collision or an unwired define"
+    [ "${highest:-0}" -eq 331 ] || \
+        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 331 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331) — a collision or an unwired define"
     has "$DISP" "case SYS_SLS_ENV_STORAGE_WRITE:" || \
         bad "S10b. syscall_dispatch has no SYS_SLS_ENV_STORAGE_WRITE case — the server's write-through would never reach the kernel"
     has "$CAP" "only PARTITION_SYSTEM creates environments" || \
@@ -458,6 +468,10 @@ source_clauses() {
         bad "S10j. syscall_dispatch.h does not define SYS_SLS_NOW_NS as 329 — the ceiling above names a number the kernel no longer publishes"
     has "$DISP" "case SYS_SLS_NOW_NS:" || \
         bad "S10k. syscall_dispatch has no SYS_SLS_NOW_NS case — 329 would fall into default and the sidecar's timed poll would have no clock"
+    has "$DISP" "case SYS_SLS_APP_IMPORT:" || \
+        bad "S10m. syscall_dispatch has no SYS_SLS_APP_IMPORT case — 330 would fall into default and the cold bundle could never be imported, i.e. the ceiling above was raised for an unwired define"
+    has "$DISP" "case SYS_SLS_APP_WARM_INSTALL:" || \
+        bad "S10n. syscall_dispatch has no SYS_SLS_APP_WARM_INSTALL case — 331 would fall into default and a warm bundle could never be installed, i.e. the ceiling above was raised for an unwired define"
     has "$K" "const SYS_NOW_NS: u64 = 329;" || \
         bad "S10l. kabi's SYS_NOW_NS is not 329 — the Rust side would call a different number than the kernel dispatches"
 
@@ -545,7 +559,7 @@ source_clauses() {
 }
 
 # ─── The artifact validation half (shared by --live and --replay) ─────────
-# The clause labels D1..D5 are the contract the smoke asserts on, so they are
+# The clause labels D0..D5 are the contract the smoke asserts on, so they are
 # pinned rather than reworded casually.
 validate() {   # validate <dir> <tooth-name> ; 0 = every clause held
     python3 - "$1" "${2:-}" <<'PY'
@@ -601,6 +615,15 @@ b2 = read("boot2.log")
 P = I = E = None
 if ident is not None:
     P = ident.get("partition"); I = ident.get("index"); E = ident.get("env_id")
+
+# ── D0. the guest HAD an NVMe I/O queue ──────────────────────────────────
+# The precondition every clause below rests on: with the NVMe BAR above 4 GiB
+# the kernel says so at PCI scan time and the store is RAM-backed (durable=0),
+# so nothing recorded here can measure durability. Named first, so a boot that
+# never had a device reads as that and not as a store that lost its data. The
+# live arm stops at the same line, right after L2.
+if b1 is not None and "MMIO above 4 GiB" in b1:
+    bad("D0. boot1.log carries '[NVME] MMIO above 4 GiB' — the guest had no NVMe I/O queue, so its store was RAM-backed (durable=0) and this run cannot measure durability. Boot with -m 1G (P1B_RAM): the NVMe 64-bit BAR must stay below 4 GiB")
 
 # ── D1. the create attached a DURABLE store, and the directory was written ─
 if b1 is None or P is None:
@@ -816,6 +839,12 @@ if [ -z "$PORT" ]; then
     PORT=$(bash tests/free_port.sh) || { echo "ABORT: no free loopback port for the QEMU hostfwd (see tests/free_port.sh)" >&2; exit 2; }
 fi
 BASE="http://127.0.0.1:$PORT"
+# -m 1G is deliberate, not a default: at 4G the NVMe device's 64-bit BAR lands
+# above 4 GiB, outside the kernel's identity map, so there is no I/O queue and
+# the store degrades to RAM (durable=0) — every clause below would then fail on
+# a symptom instead of on its cause. The boot arm names that case by itself
+# (see the check after L2); tests/tcache_roundtrip_check.sh and
+# tests/env_checkpoint_restore_check.sh carry the same RAM requirement.
 RAM="${P1B_RAM:-1G}"
 SMP="${P1B_SMP:-2}"
 
@@ -893,6 +922,18 @@ done
     boot_fail "the unified boot's markers did not appear within ${WINDOW_S}s"
 }
 ok "L2. the unified boot is up (control plane serving, init making progress)"
+
+# ─── The precondition every clause below rests on ──────────────────────────
+# A store is durable only when the NVMe I/O queue is up, and that queue comes
+# up only when the NVMe BAR is inside the kernel's identity map (below 4 GiB).
+# With the BAR above 4 GiB the kernel says so at PCI scan time and the store
+# degrades to RAM (durable=0). Then D1/D2/D3 would fail on their symptoms —
+# "the directory never reached NVMe", "the file did not survive the reboot" —
+# which reads as a broken store instead of a harness that never gave it a
+# device. Name the cause here, before the arm reads the store at all.
+if grep -aqF "[NVME] MMIO above 4 GiB" "$LOG"; then
+    boot_fail "the guest has no NVMe I/O queue: '[NVME] MMIO above 4 GiB'. Its store is RAM-backed (durable=0), so this arm cannot measure durability. It boots at -m $RAM (P1B_RAM): the NVMe 64-bit BAR must stay below 4 GiB."
+fi
 
 api() {   # api <out-file> <curl args...>
     local out="$1"; shift

@@ -16,7 +16,10 @@
 #   B. the kernel's `[BUNDLE] installed …` line is dropped (a run where only
 #      init claims success must fail — the caller's word is not the proof);
 #   C. a refusal line appears next to the success lines (a run cannot both
-#      install and refuse).
+#      install and refuse);
+#   D. the boot had no NVMe I/O queue ('[NVME] MMIO above 4 GiB'), so its
+#      store is RAM-backed and a warm install MUST be refused — the check
+#      names that precondition instead of reporting a broken install.
 #
 # and the control: the untouched pair of logs passes.
 #
@@ -102,6 +105,22 @@ cp "$W/run.good" "$W/run.refused"
 printf '%s\n' "[BUNDLE] warm install refused: AB_INSTALL_ADMIT (a=1 b=1)" >> "$W/run.refused"
 tooth "C. a refusal line beside the success lines" "also carries a refusal" \
     "$W/cal.good" "$W/run.refused"
+
+# ── D. The boot had no NVMe I/O queue ─────────────────────────────────────
+# A warm bundle names the store's disk extent, so a guest whose NVMe BAR is
+# above 4 GiB cannot admit it: the store is RAM-backed and the kernel refuses
+# AB_INSTALL_EXTENT. The check must name THAT cause — a report of "init did not
+# report the warm bundle installed" would send a reader after A2 instead of
+# after the harness that gave the guest no device.
+grep -vF "[BUNDLE] installed partition=0 index=3 env=" "$W/run.good" \
+    | grep -vF "[INIT] warm bundle: installed into env " > "$W/run.noqueue"
+printf '%s\n' \
+    "[NVME] MMIO above 4 GiB (0xc000000000) — stream cold start." \
+    "[ENV-STORAGE] attach partition=0 index=3 base=0 bytes=1048576 slot=-1 durable=0 charged=0 (no NVMe queue — RAM-backed)" \
+    "[BUNDLE] warm install refused: AB_INSTALL_EXTENT (a=0 b=1)" \
+    "[INIT] warm bundle: install refused (5)" >> "$W/run.noqueue"
+tooth "D. the boot had no NVMe I/O queue" "no NVMe I/O queue" \
+    "$W/cal.good" "$W/run.noqueue"
 
 echo
 echo "$passed passed, $failed failed"
