@@ -97,7 +97,7 @@ use alloc::vec::Vec;
 use aerosls_procmgr::{is_child, signal_exit_code, BlockReason, Ctx, ProcManager, ReadBlock, SIGCONT, SIGINT, SIGTSTP, Step, WaitOutcome, WriteBlock};
 use aerosls_proto::kabi::Kernel;
 use aerosls_proto::catalops::{CatalogOps, CatRefusal};
-use aerosls_proto::{CAT_ERR_UNKNOWN, CAT_LIST_PAGE_MAX, CAT_MAX_KEY, CAT_MAX_NAME, CAT_QUERY_ROWS_MAX, CAT_SQL_MAX};
+use aerosls_proto::{CAT_ERR_UNKNOWN, CAT_LIST_PAGE_MAX, CAT_MAX_KEY, CAT_MAX_NAME, CAT_OBJ_TYPE_PROGRAM, CAT_QUERY_ROWS_MAX, CAT_SQL_MAX};
 use aerosls_vfs::{BufferAlloc, Errno, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, Vfs};
 
 /// The boot script every POSIX sidecar init runs.
@@ -5935,7 +5935,16 @@ pub unsafe extern "C" fn posix_serial_print(_data: *const u8, _len: u32) {}
 /// catalog sql [--page N] [--limit N] SELECT ...
 ///                              a page of rows from a row-set table, run by
 ///                              the kernel's own SQL engine (limit 1..=4)
+/// catalog install NAME PAGES   declare a PROGRAM of PAGES pages in THIS
+///                              partition (the one write verb — see below)
 /// ```
+///
+/// `install` is `CAT_APP_INSTALL`, the only verb in the table that changes
+/// the catalog. It sends a name, a page count and the type `PROGRAM` and
+/// nothing else: the kernel stamps the partition and the uid from the
+/// descriptor it registered this channel with, and the reply prints that
+/// stamp so the tenant can see it. The row has no image and grants no
+/// capability, so an installed app is declared, not yet runnable.
 ///
 /// A refusal prints the service's OWN rendered line ("CAT_STAT refused by
 /// kernel.env.catalog: SYSTEM_METADATA is not tenant data") rather than a
@@ -6172,6 +6181,61 @@ fn catalog_run(cat: &mut dyn CatalogOps, argv: &[String]) -> (i32, String) {
             }
         }
 
+        "install" => {
+            let name = match argv.get(2) {
+                Some(n) => n.as_bytes(),
+                None => {
+                    return (
+                        2,
+                        alloc::format!("catalog: install needs a name and a page count\n{}", catalog_usage()),
+                    )
+                }
+            };
+            let pages = match argv.get(3).map(|v| v.parse::<u16>()) {
+                Some(Ok(p)) => p,
+                Some(Err(_)) => {
+                    return (
+                        2,
+                        alloc::format!("catalog: pages must be a number\n{}", catalog_usage()),
+                    )
+                }
+                None => {
+                    return (
+                        2,
+                        alloc::format!("catalog: install needs a page count\n{}", catalog_usage()),
+                    )
+                }
+            };
+            // The same shape rules the client refuses locally, checked here
+            // so a bad argument is a usage error (exit 2) rather than a
+            // refusal the service never made.
+            if pages == 0 {
+                return (2, alloc::format!("catalog: pages must be at least 1\n{}", catalog_usage()));
+            }
+            if name.is_empty() || name.len() >= CAT_MAX_NAME {
+                return (
+                    2,
+                    alloc::format!("catalog: name must be 1..{} bytes\n{}", CAT_MAX_NAME, catalog_usage()),
+                );
+            }
+            match cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages) {
+                Ok(a) => (
+                    0,
+                    alloc::format!(
+                        "installed {}: PROGRAM in partition {} (stamped from this channel), \
+                         owner uid {}, {} page(s), tier {}\nobject id {:#018x} — no image, no capability\n",
+                        String::from_utf8_lossy(name),
+                        a.partition,
+                        a.owner_uid,
+                        a.size_pages,
+                        a.tier,
+                        a.object_id
+                    ),
+                ),
+                Err(e) => catalog_refusal(&e),
+            }
+        }
+
         other => (
             2,
             alloc::format!("catalog: unknown subcommand '{}'\n{}", other, catalog_usage()),
@@ -6193,7 +6257,8 @@ fn catalog_refusal(e: &CatRefusal) -> (i32, String) {
 }
 
 fn catalog_usage() -> &'static str {
-    "usage: catalog info | list [page] [page_size] | stat NAME | read NAME KEY\n  sql [--page N] [--limit N] <SELECT statement>\n"
+    "usage: catalog info | list [page] [page_size] | stat NAME | read NAME KEY\n  \
+     sql [--page N] [--limit N] <SELECT statement>\n  install NAME PAGES\n"
 }
 
 pub fn register_default_applets<K: Kernel, A: BufferAlloc>(pm: &mut ProcManager<K, A>) {
@@ -6967,7 +7032,10 @@ mod tests {
 
     use super::catalog_run;
     use aerosls_proto::catalops::{CatPage, CatRefusal, CatResult, CatalogOps};
-    use aerosls_proto::{CatCell, CatInfo, CatRows, CatStat, CatValue, CAT_ERR_NOENT};
+    use aerosls_proto::{
+        CatApp, CatCell, CatInfo, CatRows, CatStat, CatValue, CAT_ERR_EXIST, CAT_ERR_NOENT,
+        CAT_MAX_NAME, CAT_OBJ_TYPE_PROGRAM,
+    };
 
     /// A catalog channel that RECORDS what the applet asked for and answers
     /// with a scripted page. This applet's whole job is argv -> request and
@@ -6979,6 +7047,8 @@ mod tests {
         limit: u8,
         rows: CatRows,
         refuse: Option<&'static str>,
+        /// What `catalog install` asked the channel for: (name, type, pages).
+        install: Option<(Vec<u8>, u8, u16)>,
     }
 
     fn sql_page() -> CatRows {
@@ -7019,6 +7089,25 @@ mod tests {
                 None => Ok(self.rows.clone()),
             }
         }
+        fn cat_app_install(
+            &mut self,
+            name: &[u8],
+            obj_type: u8,
+            size_pages: u16,
+        ) -> CatResult<CatApp> {
+            self.install = Some((name.to_vec(), obj_type, size_pages));
+            match self.refuse {
+                Some(t) => Err(CatRefusal::new(CAT_ERR_EXIST, t)),
+                None => Ok(CatApp {
+                    object_id: 0xABCD_0000_0000_0001,
+                    partition: 9,
+                    owner_uid: 1000,
+                    obj_type: CAT_OBJ_TYPE_PROGRAM,
+                    tier: 2,
+                    size_pages,
+                }),
+            }
+        }
     }
 
     fn fake() -> FakeCat {
@@ -7028,6 +7117,7 @@ mod tests {
             limit: 0,
             rows: sql_page(),
             refuse: None,
+            install: None,
         }
     }
 
@@ -7076,6 +7166,66 @@ mod tests {
             !text.contains("DELETE"),
             "the refused statement is not echoed back as if it had run"
         );
+    }
+
+    // ── `catalog install`: CAT_APP_INSTALL, from the caller's side ─────────
+
+    /// The applet asks for a PROGRAM with the name and page count it was
+    /// given, and prints the identity the KERNEL stamped — the partition and
+    /// uid — rather than the ones the caller might have expected. That
+    /// distinction is the verb's whole argument.
+    #[test]
+    fn install_asks_for_a_program_and_prints_the_kernels_stamp() {
+        let mut c = fake();
+        let (code, text) = catalog_run(&mut c, &argv_of(&["catalog", "install", "hello.app", "5"]));
+        assert_eq!(code, 0, "{}", text);
+        assert_eq!(
+            c.install,
+            Some((b"hello.app".to_vec(), CAT_OBJ_TYPE_PROGRAM, 5)),
+            "the name, the type and the pages, and nothing else"
+        );
+        assert!(text.contains("installed hello.app"), "{:?}", text);
+        assert!(text.contains("partition 9"), "the kernel's stamp: {:?}", text);
+        assert!(text.contains("owner uid 1000"), "{:?}", text);
+        assert!(text.contains("5 page(s)"), "{:?}", text);
+        assert!(text.contains("no image, no capability"), "{:?}", text);
+    }
+
+    /// A refused install is a refusal (exit 1) that prints the service's own
+    /// line — an EXIST is not a success with a zero id.
+    #[test]
+    fn install_a_refusal_is_printed_verbatim() {
+        let mut c = fake();
+        c.refuse = Some("CAT_APP_INSTALL refused by kernel.env.catalog: the name already exists");
+        let (code, text) = catalog_run(&mut c, &argv_of(&["catalog", "install", "dup.app", "1"]));
+        assert_eq!(code, 1, "a refusal is not success: {:?}", text);
+        assert!(
+            text.contains("CAT_APP_INSTALL refused by kernel.env.catalog: the name already exists"),
+            "the service's own words: {:?}",
+            text
+        );
+    }
+
+    /// Usage failures never reach the wire: no name, no page count, a
+    /// non-numeric or zero page count, and a name at the wire's own limit are
+    /// all exit 2 with the usage line.
+    #[test]
+    fn install_usage_errors_never_reach_the_wire() {
+        let mut c = fake();
+        for argv in [
+            argv_of(&["catalog", "install"]),
+            argv_of(&["catalog", "install", "app"]),
+            argv_of(&["catalog", "install", "app", "x"]),
+            argv_of(&["catalog", "install", "app", "0"]),
+        ] {
+            let (code, text) = catalog_run(&mut c, &argv);
+            assert_eq!(code, 2, "{:?}: {}", argv, text);
+            assert!(text.contains("usage: catalog"), "{:?}", text);
+        }
+        let long = "a".repeat(CAT_MAX_NAME);
+        let (code, _) = catalog_run(&mut c, &argv_of(&["catalog", "install", &long, "1"]));
+        assert_eq!(code, 2, "a name at the wire's limit is refused here");
+        assert!(c.install.is_none(), "nothing was sent");
     }
 
     /// Usage failures are usage failures: no statement, a non-numeric flag,

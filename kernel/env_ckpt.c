@@ -167,7 +167,8 @@ int env_ckpt_valid(const struct EnvCkptRecord* rec) {
     // partly unknown is one the restore cannot vouch for, and the copy that
     // carries it is a foreign build's (or corrupt). Refused, exactly as an
     // unknown task kind is.
-    if (rec->flags & ~(ENV_CKPT_FLAG_QUIESCED | ENV_CKPT_FLAG_PARTITION_PAUSED))
+    if (rec->flags & ~(ENV_CKPT_FLAG_QUIESCED | ENV_CKPT_FLAG_PARTITION_PAUSED |
+                       ENV_CKPT_FLAG_FROM_BUNDLE))
                                                        return ENV_CKPT_REFUSE_BAD_FLAGS;
 
     for (uint32_t i = 0; i < rec->n_tasks; i++) {
@@ -1076,6 +1077,11 @@ int env_ckpt_restore_pending_record(uint32_t partition_id, uint32_t index) {
 // under that rule.
 int env_ckpt_restore_admissible(const struct EnvCkptRecord* rec) {
     if (rec == (const struct EnvCkptRecord*)0)   return ENV_CKPT_REFUSE_BAD_IDENTITY;
+    // A2: an installed app is not this boot's crash state. Checked BEFORE the
+    // quiesce gate, because "was it frozen?" is the wrong first question about
+    // a record that must never be replayed at all -- and a bundle record that
+    // happened to carry QUIESCED would otherwise pass straight through.
+    if (rec->flags & ENV_CKPT_FLAG_FROM_BUNDLE)  return ENV_CKPT_REFUSE_BUNDLE;
     if (!(rec->flags & ENV_CKPT_FLAG_QUIESCED) &&
         rec->partition_id != PARTITION_SYSTEM)
         return ENV_CKPT_REFUSE_UNQUIESCED;

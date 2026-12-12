@@ -3,8 +3,10 @@
 //! The client half of `kernel/env_catalog.c`, and the counterpart of
 //! `net_client.rs`: the same KWrap kernel handle, the same tag-and-park
 //! round trip, the same rule that the FIRST thing read off a reply is its
-//! status word. What differs is what the channel carries — four read verbs
-//! against a partition-scoped view of the object catalog, and no handshake
+//! status word. What differs is what the channel carries — five read verbs
+//! against a partition-scoped view of the object catalog, plus ONE write verb
+//! (`CAT_APP_INSTALL`) that declares a `PROGRAM` row in that same partition,
+//! and no handshake
 //! gate (the service answers any well-formed CAT frame; `CAT_INFO` is the
 //! handshake a client *chooses* to make first, so it can state the
 //! partition it was registered under and compare it with its own).
@@ -240,6 +242,45 @@ impl<K: Kernel> CatalogClient<K> {
         parse_cat_rows(&reply[CAT_BODY..])
             .ok_or_else(|| CatRefusal::new(CAT_EPROTO, "catalog: CAT_QUERY body is short"))
     }
+
+    /// CAT_APP_INSTALL: declare a `PROGRAM` named `name` of `size_pages`
+    /// pages in this partition — the one write verb, and the only request on
+    /// this wire that asks the kernel to CHANGE the catalog.
+    ///
+    /// The body is `{name_len u8, type u8, size_pages u16, name[]}`, and
+    /// nothing in it names a partition, a uid, a role or a permission: the
+    /// service reads all four from the descriptor it registered this channel
+    /// with, and echoes the partition and uid back in the reply so the
+    /// caller can see the stamp rather than assume it. The shape rules
+    /// (non-empty name below CAT_MAX_NAME, no space or control byte, at
+    /// least one page) are refused here without a round trip, because the
+    /// service would answer the same CAT_ERR_SHAPE.
+    ///
+    /// The request carries `CAT_OBJ_TYPE_PROGRAM` because the service needs
+    /// to REFUSE another type by name: a caller that asked for a DB_TABLE
+    /// should be told the install did not do that, not handed a PROGRAM. This
+    /// client sends the one type an install makes and leaves that argument to
+    /// `encode_cat_app_install_body`.
+    pub fn app_install(&mut self, name: &[u8], size_pages: u16) -> CatResult<CatApp> {
+        let mut body = [0u8; 4 + CAT_MAX_NAME];
+        let n = encode_cat_app_install_body(
+            name,
+            CAT_OBJ_TYPE_PROGRAM,
+            size_pages,
+            &mut body,
+        )
+        .ok_or_else(|| {
+            CatRefusal::new(
+                CAT_ERR_SHAPE,
+                "CAT_APP_INSTALL name must be 1..=63 bytes with no space or \
+                 control character, and size_pages at least 1",
+            )
+        })?;
+        let reply = self.call(CAT_APP_INSTALL, &body[..n])?;
+        parse_cat_app_body(&reply[CAT_BODY..]).ok_or_else(|| {
+            CatRefusal::new(CAT_EPROTO, "catalog: CAT_APP_INSTALL body is short")
+        })
+    }
 }
 
 /// The trait procmgr and the applets see. Kept as inherent methods above so
@@ -260,6 +301,17 @@ impl<K: Kernel> CatalogOps for CatalogClient<K> {
     }
     fn cat_query(&mut self, sql: &[u8], page: u16, limit: u8) -> CatResult<CatRows> {
         self.query(sql, page, limit)
+    }
+    fn cat_app_install(
+        &mut self,
+        name: &[u8],
+        _obj_type: u8,
+        size_pages: u16,
+    ) -> CatResult<CatApp> {
+        // The trait's contract is what an install IS: a PROGRAM. A caller
+        // that wants the service's CAT_ERR_TYPE for another type is asking
+        // about the wire, not about an install, so it does not get one here.
+        self.app_install(name, size_pages)
     }
 }
 
@@ -386,7 +438,90 @@ mod tests {
         assert_eq!(le16(&sent, 10), CAT_INFO);
     }
 
-    /// THE status discipline, from the client's side of the wire: a
+    /// CAT_APP_INSTALL: the request on the wire is `{name_len u8, type u8,
+    /// size_pages u16, name[]}` with NO partition and no uid — the two
+    /// fields the kernel stamps from the descriptor — and the reply carries
+    /// the stamp back. The verb is 6, and the body starts at CAT_HDR with
+    /// the type the caller did not get to choose.
+    #[test]
+    fn an_install_sends_a_body_with_no_partition_and_reads_back_the_stamp() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        body.extend_from_slice(&9u32.to_le_bytes()); // partition
+        body.extend_from_slice(&1000u32.to_le_bytes()); // owner_uid
+        body.push(CAT_OBJ_TYPE_PROGRAM);
+        body.push(2); // tier
+        body.extend_from_slice(&5u16.to_le_bytes()); // size_pages
+        let (k, mut client) = client_with(vec![reply(CAT_APP_INSTALL, 0, CAT_OK, &body)]);
+
+        let app = client.app_install(b"hello.app", 5).expect("installed");
+        assert_eq!(app.object_id, 0x1122_3344_5566_7788);
+        assert_eq!((app.partition, app.owner_uid), (9, 1000));
+        assert_eq!((app.obj_type, app.tier, app.size_pages), (7, 2, 5));
+
+        let sent = k.sent.lock();
+        assert_eq!(le16(&sent, 10), CAT_APP_INSTALL, "verb 6 on the wire");
+        assert_eq!(sent.len(), CatFrame::SIZE + 4 + 9, "head + name, nothing else");
+        assert_eq!(sent[CAT_HDR], 9, "name_len");
+        assert_eq!(sent[CAT_HDR + 1], CAT_OBJ_TYPE_PROGRAM, "type is PROGRAM");
+        assert_eq!(le16(&sent, CAT_HDR + 2), 5, "size_pages");
+        assert_eq!(&sent[CAT_HDR + 4..], b"hello.app");
+    }
+
+    /// The install's shape rules, refused locally: an empty name, one at
+    /// CAT_MAX_NAME, one with a space or a control byte (the catalog's own
+    /// name rule), and zero pages are all answers the service would give
+    /// anyway — and none of them buys a round trip to learn.
+    #[test]
+    fn an_unservable_install_never_reaches_the_wire() {
+        let (k, mut client) = client_with(Vec::new());
+        for (name, pages) in [
+            (&b""[..], 1u16),
+            (&b"x".repeat(CAT_MAX_NAME)[..], 1),
+            (&b"two words"[..], 1),
+            (&b"ctl\x01"[..], 1),
+            (&b"app"[..], 0),
+        ] {
+            assert_eq!(
+                client.app_install(name, pages).expect_err("shape").status,
+                CAT_ERR_SHAPE,
+                "{:?} pages {}",
+                core::str::from_utf8(name),
+                pages
+            );
+        }
+        assert!(k.sent.lock().is_empty(), "nothing was put on the wire");
+    }
+
+    /// EXISTS and FULL are the service's own answers to an install, and they
+    /// must arrive as refusals with its text — not as a success with a zero
+    /// object id, which is what a client that ignored the status word would
+    /// report.
+    #[test]
+    fn an_install_refusal_stays_a_refusal() {
+        let (_k, mut client) = client_with(vec![
+            reply(
+                CAT_APP_INSTALL,
+                CAT_FLAG_ERROR,
+                CAT_ERR_EXIST,
+                b"CAT_APP_INSTALL refused by kernel.env.catalog: the name already exists",
+            ),
+            reply(
+                CAT_APP_INSTALL,
+                CAT_FLAG_ERROR,
+                CAT_ERR_FULL,
+                b"CAT_APP_INSTALL refused by kernel.env.catalog: the catalog has no free slot",
+            ),
+        ]);
+        let e = client.app_install(b"dup.app", 1).expect_err("EXIST");
+        assert_eq!(e.status, CAT_ERR_EXIST);
+        assert!(e.as_str().contains("already exists"), "{:?}", e.as_str());
+        let e = client.app_install(b"more.app", 1).expect_err("FULL");
+        assert_eq!(e.status, CAT_ERR_FULL);
+        assert!(e.as_str().contains("no free slot"), "{:?}", e.as_str());
+    }
+
+    /// The status discipline, from the client's side of the wire: a
     /// two-object CAT_LIST whose FIRST body word is 2 must read as OK, not
     /// as CAT_ERR_PERM — the offset bug the kernel header records, which
     /// would otherwise be re-creatable here.

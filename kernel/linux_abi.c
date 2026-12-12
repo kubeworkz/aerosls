@@ -143,7 +143,10 @@ int32_t cap_code_from_linux_errno(int32_t linux_errno)
 /* ─── The syscall classification table (§5.6) ──────────────────────────────
  * Built FROM tools/linux_syscall_census.txt: its 27 rows plus M1's eight
  * network rows, plus the four epoll/eventfd rows the Go gate's census
- * requires (tools/go_thread_gate_census.txt — TG-0), plus 15
+ * requires (tools/go_thread_gate_census.txt — TG-0), plus the ten rows the
+ * Python candidate's census measures and this table lacked (fstat, ioctl,
+ * readv, getcwd, readlink, getuid, getgid, geteuid, getegid, getrandom —
+ * tools/linux_python_candidate_syscall_census.txt), plus 15
  * (rt_sigreturn) from tools/linux_rt_sigreturn_census.txt — the candidate's
  * own trace never returns from a handler, so that number needed a
  * measurement of the flow it exists for (a handler that returns: 15 appears
@@ -162,6 +165,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {   2, LSC_FD,     0 },   /* open */
     {   3, LSC_FD,     0 },   /* close */
     {   4, LSC_FD,     0 },   /* stat */
+    {   5, LSC_FD,     0 },   /* fstat — the Python candidate's census */
     {   6, LSC_FD,     0 },   /* lstat */
     {   7, LSC_FD,     0 },   /* poll */
     {   8, LSC_FD,     0 },   /* lseek */
@@ -176,6 +180,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * frame the kernel built (increment 29); the row
                                * exists because tools/linux_rt_sigreturn_census.txt
                                * measured a handler returning */
+    {  16, LSC_FD,     0 },   /* ioctl — the Python candidate's census */
+    {  19, LSC_FD,     0 },   /* readv — the Python candidate's census */
     {  39, LSC_TASK,   0 },   /* getpid — the group's leader pid (TG-1 I2) */
     /* M1 — the network bridge's eight numbers. Their semantics are the
      * sidecar's SocketOps, exactly as the fd class's are the VFS's. */
@@ -193,9 +199,18 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  72, LSC_FD,     0 },   /* fcntl */
     {  74, LSC_FD,     0 },   /* fsync */
     {  77, LSC_FD,     0 },   /* ftruncate */
+    {  79, LSC_FD,     0 },   /* getcwd — path resolution; the Python census */
     {  82, LSC_FD,     0 },   /* rename — the .img.partial -> final swap */
     {  83, LSC_FD,     0 },   /* mkdir */
     {  87, LSC_FD,     0 },   /* unlink */
+    {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
+    /* The credentials the Python candidate asks for. Nothing kernel-side is
+     * read: the sidecar owns identity (procmgr's getuid), so these are
+     * sidecar-local answers, not LSC_TASK's kernel-local pid work. */
+    { 102, LSC_LOCAL,  0 },   /* getuid — the Python candidate's census */
+    { 104, LSC_LOCAL,  0 },   /* getgid — the Python candidate's census */
+    { 107, LSC_LOCAL,  0 },   /* geteuid — the Python candidate's census */
+    { 108, LSC_LOCAL,  0 },   /* getegid — the Python candidate's census */
     { 131, LSC_SIG,    0 },   /* sigaltstack — recorded, never delivered */
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
     { 186, LSC_TASK,   0 },   /* gettid — this descriptor's pid (TG-1 I2) */
@@ -219,6 +234,9 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 318, LSC_LOCAL,  0 },   /* getrandom — sidecar entropy; the Python
+                               * candidate's census measures it (musl's
+                               * AT_RANDOM does not cover every path) */
     { 435, LSC_THREAD, 0 },   /* clone3 — P1-B: the struct override; the same
                                * planner as 56, refused by name for pidfd,
                                * exit_signal, set_tid and cgroup */

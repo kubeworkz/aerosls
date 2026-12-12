@@ -65,11 +65,26 @@
 #       QUERY arm, because every one of these properties is a property of
 #       WHERE the line sits. A gate moved after execution still compiles
 #       and still looks like a gate;
-#   Q3. IT IS STILL READ-ONLY: exactly one sql_execute() call site, exactly
-#       five verbs in the table, the unknown-verb refusal intact, and the
+#   Q3. ONE execution site, SIX verbs: exactly one sql_execute() call site,
+#       exactly six verbs in the table (the five reads plus the install
+#       note's CAT_APP_INSTALL), the unknown-verb refusal intact, and the
 #       reply sent at the length the CURSOR wrote (g.off) — the last is the
 #       bug this clause set was written beside: sending the pre-fetch `off`
-#       hands a client a head that promises rows the bytes do not carry.
+#       hands a client a head that promises rows the bytes do not carry;
+#   Q4. THE INSTALL VERB STAMPS, IT DOES NOT ASK: CAT_APP_INSTALL exists on
+#       the kernel side, resolves the caller from proc_table, refuses any
+#       type but PROGRAM, and stamps partition_id from the channel's own
+#       partition — after the identity and type gates, by POSITION, because
+#       a gate that moved below the create still compiles and still looks
+#       like a gate.
+#   Q5. THE TENANT INSTALL ARM: the other half of verb 6, which Q4 does not
+#       reach — proto's CAT_APP_INSTALL (6), the PROGRAM type and the 20-byte
+#       reply, the encoder, the trait method, the client that sends it and
+#       refuses a bad shape BEFORE the round trip, and the applet's `install
+#       NAME PAGES` arm that validates its arguments before it asks. A
+#       write verb with no client is the same failure as Q1's unreadable
+#       SQL path, one increment later: the live guard drives five read
+#       verbs and would stay green with the sixth unreachable.
 #
 # ─── What this guard does NOT do ──────────────────────────────────────────
 # It has no live arm: §9.1 names a source guard, and the verbs are executed
@@ -491,27 +506,152 @@ else
 fi
 clause "$c11" Q2 "CAT_QUERY's gates run in order: parse, resolve inside the registered partition, uid off proc_table, policy, then execute"
 
-# ── Q3. STILL READ-ONLY, and the reply is the length the cursor wrote ─────
-# §9.1's whole first-cut argument is that a read-only surface has no
-# write-path permission question to get wrong. Three teeth keep it that
-# way, and the fourth keeps the page honest: the send length is g.off (the
-# offset the cursor advanced to), not the pre-fetch `off`, because a head
-# that reports rows the bytes do not carry is a parse failure waiting to be
-# blamed on the client.
+# ── Q3. ONE execution site, SIX verbs, the cursor's own length ───────────
+# §9.1's first cut was read-only, and the install note's G1 added exactly
+# ONE write verb on top of it. These teeth keep that arithmetic honest: a
+# second sql_execute() would be a path the gate above never admitted, a
+# seventh verb would be a surface no increment answered for, and the send
+# length must stay g.off (the offset the cursor advanced to), not the
+# pre-fetch `off` — a head that reports rows the bytes do not carry is a
+# parse failure waiting to be blamed on the client.
 c12=$fail
 NSQL="$(grep -cF 'sql_execute(uid,' "$ENV" 2>/dev/null)"
 if [ "$NSQL" != "1" ]; then
     bad "Q3. env_catalog.c: expected exactly ONE sql_execute() call site, found $NSQL — a second would be a path that runs a statement the gate above never admitted"
 fi
-NVERBS="$(grep -cE '\{ [0-9], "CAT_[A-Z]+" \},' "$ENV" 2>/dev/null)"
-if [ "$NVERBS" != "5" ]; then
-    bad "Q3. env_catalog.c: expected exactly FIVE verbs in the table, found $NVERBS — a sixth would be a surface §9.1 did not answer for"
+NVERBS="$(grep -cE '\{ [0-9], "CAT_[A-Z_]+" \},' "$ENV" 2>/dev/null)"
+if [ "$NVERBS" != "6" ]; then
+    bad "Q3. env_catalog.c: expected exactly SIX verbs in the table (five reads plus CAT_APP_INSTALL), found $NVERBS — a seventh would be a verb §9.1 and the install note did not answer for"
 fi
 has "$ENV" 'cat_refuse(e, ty, tag, CAT_ERR_UNKNOWN, 0)' ||
     bad "Q3. env_catalog.c: the unknown-verb refusal is gone — a verb outside the table would be answered something else"
 has "$ENV" 'cat_send(e, cat_reply, g.off, tag);' ||
     bad "Q3. env_catalog.c: the CAT_QUERY reply is not sent at g.off — sending the pre-fetch offset hands back a head that promises rows the bytes do not carry"
-clause "$c12" Q3 "one execution site, five verbs, unknown still refused, and the reply sent at the cursor's own length"
+clause "$c12" Q3 "one execution site, six verbs, unknown still refused, and the reply sent at the cursor's own length"
+
+# ── Q4. THE INSTALL VERB IS THE ONE THE NOTE OWNS ────────────────────────
+# The install note's first increment is a brokered write verb that stamps
+# partition_id from the PROCESS DESCRIPTOR, never from the request, and that
+# cannot be widened into another type. Each of those is a property of source
+# POSITION or of an exact line, so each is pinned here rather than assumed:
+# an identity check moved below the create would be a check after the write,
+# and a stamp that read a wire field would look identical everywhere else.
+i_arm() {
+    awk 'index($0, "case CAT_VERB_APP_INSTALL:") { grab = 1 }
+         grab && /^    default:/ { exit }
+         grab { print }' "$1"
+}
+c13=$fail
+IARM="$(i_arm "$ENV")"
+if [ -z "$IARM" ]; then
+    bad "Q4. env_catalog.c: the CAT_VERB_APP_INSTALL arm is gone — the note's one write verb has no code"
+else
+    has "$HDR" '#define CAT_VERB_APP_INSTALL 6u' ||
+        bad "Q4. env_catalog.h: CAT_VERB_APP_INSTALL is not defined as 6 — the verb the host test and a client would send has no number"
+    has "$ENV" '{ 6, "CAT_APP_INSTALL" },' ||
+        bad "Q4. env_catalog.c: the verb table no longer names CAT_APP_INSTALL — a refusal could not render it BY NAME"
+    hasstr "$IARM" 'proc_table[i].pid == e->pid' ||
+        bad "Q4. env_catalog.c: the install no longer resolves the caller from the channel's pid — the descriptor's identity is the only identity it has"
+    hasstr "$IARM" 'if (caller->partition_id != e->partition) {' ||
+        bad "Q4. env_catalog.c: the descriptor's partition is no longer checked against the channel's — a stale registration could write into the new partition"
+    hasstr "$IARM" 'if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {' ||
+        bad "Q4. env_catalog.c: the TYPE gate is gone — a caller could mint a DB_TABLE or a SYSTEM_METADATA row through the install path"
+    hasstr "$IARM" 'o->partition_id  = e->partition;' ||
+        bad "Q4. env_catalog.c: the partition stamp is gone or no longer reads the channel's partition — the note's rule is stamp from the descriptor, never the request"
+    hasstr "$IARM" 'cat_refuse(e, ty, tag, CAT_ERR_FULL,' ||
+        bad "Q4. env_catalog.c: the catalog-full refusal is gone — G7's ceiling would become a silent no-op"
+    # ORDER: identity, then type, then the stamp. Each is a position check
+    # because all three still compile when reordered.
+    a="$(lines "$IARM" 'for (int i = 0; i < PROC_MAX; i++) {')"
+    b="$(lines "$IARM" 'if (want_type != (uint8_t)OBJ_TYPE_PROGRAM) {')"
+    c="$(lines "$IARM" 'o->partition_id  = e->partition;')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ -z "$c" ] || [ "$a" -ge "$b" ] || [ "$b" -ge "$c" ]; then
+        bad "Q4. env_catalog.c: the install must check the identity, then the type, before it stamps and creates — a gate after the write is not a gate"
+    fi
+fi
+NSTAMP="$(grep -cF 'o->partition_id  = e->partition;' "$ENV" 2>/dev/null)"
+if [ "$NSTAMP" != "1" ]; then
+    bad "Q4. env_catalog.c: expected exactly ONE partition stamp from the channel, found $NSTAMP — a second would be a write path whose partition comes from somewhere else"
+fi
+clause "$c13" Q4 "CAT_APP_INSTALL stamps the channel's partition after the identity and type gates, and refuses a full catalog by name"
+
+# ── Q5. THE TENANT INSTALL ARM ───────────────────────────────────────────
+# Q4 pins the kernel's half of verb 6. This is the half a shell line has to
+# cross: the number on BOTH sides, the encoder that lays out the body, the
+# trait method the applet dispatches through, the client's send, and the
+# `install` arm with its own shape checks. The live guard
+# (tests/env_catalog_live_check.sh, section 8) now drives install too, but it
+# needs a running cluster; this clause is the half that runs on a build, and
+# the one that notices the arm going away before anything is booted.
+#
+# The two ORDER teeth are the ones that matter most: a client that sent
+# first and checked the shape afterwards would still refuse the bad name,
+# with a CAT_ERR_SHAPE the service answered instead of a local one, and an
+# applet that asked before it parsed its pages would hand the channel a
+# page count it never validated.
+app_arm() {
+    awk 'index($0, "\"install\" => {") { grab = 1 }
+         grab && /^        other => \(/ { exit }
+         grab { print }' "$1"
+}
+client_install() {
+    awk '/^    pub fn app_install\(&mut self, name: &\[u8\], size_pages: u16\)/ { grab = 1 }
+         grab && /^    }/ { print; exit }
+         grab { print }' "$1"
+}
+c14=$fail
+has "$PROTO" 'pub const CAT_APP_INSTALL: u16 = 6;' ||
+    bad "Q5. proto: CAT_APP_INSTALL is not declared as 6 — the tenant could not send the verb Q4 answers"
+has "$PROTO" 'pub const CAT_OBJ_TYPE_PROGRAM: u8 = 7;' ||
+    bad "Q5. proto: CAT_OBJ_TYPE_PROGRAM is gone, or is not 7 — an install would name a type the kernel does not make"
+has "$PROTO" 'pub const CAT_APP_REPLY: usize = 20;' ||
+    bad "Q5. proto: CAT_APP_REPLY is gone, or is not 20 bytes — the reply the kernel stamps has no shape on this side"
+has "$PROTO" 'pub fn encode_cat_app_install_body(' ||
+    bad "Q5. proto: no encoder for the CAT_APP_INSTALL request body — a client would hand-roll the layout"
+has "$CATOPS" 'fn cat_app_install(' ||
+    bad "Q5. catalops.rs: the trait no longer offers cat_app_install — procmgr's Box<dyn CatalogOps> cannot reach the write verb"
+CBODY="$(client_install "$CLIENT")"
+if [ -z "$CBODY" ]; then
+    bad "Q5. catalog_client.rs: CatalogClient::app_install() is gone — the trait method has no wire behind it"
+else
+    hasstr "$CBODY" 'encode_cat_app_install_body(' ||
+        bad "Q5. catalog_client.rs: the client no longer builds the request body through the shared encoder"
+    hasstr "$CBODY" 'CAT_OBJ_TYPE_PROGRAM,' ||
+        bad "Q5. catalog_client.rs: the client no longer names the PROGRAM type — the kernel's type gate would refuse every install, or admit one the caller asked for"
+    hasstr "$CBODY" 'CAT_ERR_SHAPE,' ||
+        bad "Q5. catalog_client.rs: the local shape refusal is gone — a bad name would go to the kernel to be refused, and the caller would read a service line the service never composed"
+    hasstr "$CBODY" 'self.call(CAT_APP_INSTALL,' ||
+        bad "Q5. catalog_client.rs: the client no longer sends CAT_APP_INSTALL — a verb on the wire with no sender"
+    a="$(lines "$CBODY" 'CAT_ERR_SHAPE,')"
+    b="$(lines "$CBODY" 'self.call(CAT_APP_INSTALL,')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$b" ]; then
+        bad "Q5. catalog_client.rs: the shape must be refused BEFORE the round trip — a check after the send is an answer from the service, not a local refusal"
+    fi
+fi
+AARM="$(app_arm "$APPLETS")"
+if [ -z "$AARM" ]; then
+    bad "Q5. applets.rs: the 'catalog install' arm is gone — the write verb has no user in a shell"
+else
+    hasstr "$AARM" 'cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages)' ||
+        bad "Q5. applets.rs: the install arm no longer calls cat_app_install with the PROGRAM type — a subcommand that asks nothing"
+    hasstr "$AARM" 'if pages == 0 {' ||
+        bad "Q5. applets.rs: the install arm no longer refuses zero pages locally"
+    hasstr "$AARM" 'name.len() >= CAT_MAX_NAME' ||
+        bad "Q5. applets.rs: the install arm no longer refuses a name the kernel's own field cannot carry"
+    a="$(lines "$AARM" 'if pages == 0 {')"
+    b="$(lines "$AARM" 'cat.cat_app_install(name, CAT_OBJ_TYPE_PROGRAM, pages)')"
+    if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$b" ]; then
+        bad "Q5. applets.rs: the page count must be checked BEFORE the channel is asked — a usage error answered by the service is a refusal the tenant caused"
+    fi
+fi
+# The usage STRING, not the doc comment above the function: an anchor any
+# prose can satisfy is not a tooth (N12). catalog_usage() is what a tenant
+# types `catalog help` to read.
+USAGE="$(fn_body "$APPLETS" 'fn catalog_usage() -> &')"
+if ! hasstr "$USAGE" 'install NAME PAGES'; then
+    bad "Q5. applets.rs: catalog_usage() no longer documents 'install NAME PAGES' — an undiscoverable write verb"
+fi
+clause "$c14" Q5 "the tenant half of verb 6: the number, the encoder, the trait method, the client's send after its own shape check, and the applet's validated install arm"
 
 echo ""
 if [ "$fail" -eq 0 ]; then

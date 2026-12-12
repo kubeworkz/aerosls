@@ -20,6 +20,7 @@ use crate::heap::Bump;
 use crate::posix_manifest;
 use crate::ramdisk_manifest;
 use crate::net_manifest;
+use crate::wasm_manifest;
 use crate::serial::serial_log;
 use aerosls_proto::bootinfo::BootInfo;
 use aerosls_proto::kabi::{Kernel, RealKernel, SendCap, CAP_CHAN, CAP_CHAN_W, CAP_MEM, CAP_NONE};
@@ -429,6 +430,64 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         None => log(&console, "[INIT] no e1000 in registry — POSIX manifest omits the DEV cap"),
     }
 
+    // ── POSIX-Environments E4: the environment manager ────────────────────
+    // init's env-control channel (manifest cap "env", peer
+    // "kernel.env.control"): the kernel minted its CHAN_R (ENV requests arrive)
+    // and CHAN_W (replies go out) into init's table, and recorded the far ends
+    // with env_service. The HTTP control plane round-trips ENV_CREATE here; the
+    // supervisor loop dispatches each request to the environment manager and
+    // sends the reply back with the request's tag.
+    //
+    // It is built HERE, before the network and POSIX sidecars are spawned,
+    // because A2's warm install (below) creates a frame-pool environment and
+    // its bundle is admitted only at the placement that create lands on. A
+    // create that ran while the POSIX sidecar's applets were spawning Linux
+    // processes was measured to land up to 192 frames away between boots of
+    // one image: those spawns take page tables and stacks from the frame pool
+    // BETWEEN the create's own alloc_region_in calls. Running the create
+    // before those processes exist leaves the allocator's watermark as boot
+    // left it, so the placement is a function of the image, not of timing.
+    const MAX_ENVIRONMENTS: usize = 8;
+    let env_r = bib
+        .find_cap(CAP_CHAN, "env")
+        .expect("[INIT] missing env-control CHAN_R cap");
+    let env_w = bib
+        .find_cap(CAP_CHAN_W, "env")
+        .expect("[INIT] missing env-control CHAN_W cap");
+    let env_channel = InitChannel::new(RealKernel, env_r.slot, env_w.slot);
+    log_fmt!(
+        &console,
+        "[INIT] env manager on control channel (CHAN_R={} CHAN_W={})",
+        env_r.slot,
+        env_w.slot,
+    );
+    let mut env_mgr = crate::env_manager::EnvManager::new(
+        crate::env_manager::EnvImages {
+            ramdisk_kaddr: ramdisk_image_cap.base,
+            ramdisk_size: ramdisk_image_cap.len as u32,
+            posix_kaddr: posix_image_cap.base,
+            posix_size: posix_image_cap.len as u32,
+        },
+        MAX_ENVIRONMENTS,
+    );
+
+    // ── App-Bundles A2: install the boot's WARM bundle from a real create ──
+    // Feature-gated (`ab_warm`), so the shipped boot is unchanged. The create
+    // is the manager's own (`create_environment_warm`), and the install runs
+    // 331 on the facts it returned — not on constants. A refusal is logged
+    // with the kernel's own name and is NOT fatal, like the cold bundle's
+    // import: the rest of boot must not depend on a bundle being present. A
+    // warm bundle needs the placement it was captured in (§4.1), so a boot
+    // whose frames land elsewhere refuses it by name instead of pouring it.
+    #[cfg(feature = "ab_warm")]
+    {
+        const WARM_ENV_INDEX: u32 = 3;
+        match env_mgr.install_warm(&RealKernel, 0, WARM_ENV_INDEX, WARM_ENV_INDEX) {
+            Ok(id) => log_fmt!(&console, "[INIT] warm bundle: installed into env {id}"),
+            Err(e) => log_fmt!(&console, "[INIT] warm bundle: install refused ({e})"),
+        }
+    }
+
     let mut posix_channel: Option<InitChannel<RealKernel>> = None;
 
     if !unified {
@@ -493,10 +552,74 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         posix_image_cap.len as u32,
     );
 
-    }   // end of the hardware path (steps 9-10b) — see the E1 note above step 9
+    // ── 10d. The WebAssembly sidecar ─────────────────────────────────────
+    // An interpreter-only `wasmi` runtime (`wasm.wasm.0`). It takes its image
+    // and heap from the boot image exactly as the POSIX sidecar does, and it
+    // writes its boot line to the kernel serial log, so it is created with a
+    // budget cap and nothing else — no channel, no peer, no console.
+    //
+    // Spawned LAST in the hardware path, on purpose: it takes frames from the
+    // partition, and a process created before the POSIX and E3 spawns would
+    // move their placements (the A2 warm create is already ordered ahead of
+    // both for that reason). A demo runtime must not perturb them.
+    //
+    // OPTIONAL: an image built without a wasm binary carries no `wasm.image`
+    // cap, and that must not be fatal — the E7 gate images and every older
+    // archive keep booting unchanged.
+    match bib.find_cap(CAP_MEM, "wasm.image") {
+        None => log(
+            &console,
+            "[INIT] no wasm.image cap — wasm sidecar skipped (older image)",
+        ),
+        Some(cap) => {
+            // wasm.heap is NOT in init's manifest (avoids MEM overlap with the
+            // sidecar's own budget cap). Compute its base from the image cap:
+            // the heap sits immediately after the image, page-aligned — the
+            // same rule posix.heap and net.heap follow, and the address the
+            // builder reserved in layout.rs.
+            let wasm_heap_base = (cap.base + cap.len + 4095) & !4095u64;
+            log_fmt!(
+                &console,
+                "[INIT] wasm sidecar: image @0x{:x} ({} bytes) heap @0x{:x} + 0x{:x}",
+                cap.base,
+                cap.len,
+                wasm_heap_base,
+                wasm_manifest::WASM_HEAP_BYTES
+            );
+            let manifest = wasm_manifest::build_wasm_manifest(
+                cap.base,
+                cap.len as u32,
+                wasm_heap_base,
+                wasm_manifest::WASM_HEAP_BYTES,
+            );
+            match RealKernel.create_sidecar(&manifest) {
+                Ok((r, w)) => log_fmt!(&console, "[INIT]   wasm messenger: CHAN_R={r} CHAN_W={w}"),
+                // Not load-bearing for the boot: log the kernel's refusal and
+                // keep the rest of the boot chain going.
+                Err(e) => log_fmt!(
+                    &console,
+                    "[INIT] wasm create_sidecar failed ({e}) — continuing without it"
+                ),
+            }
+        }
+    }
+
+    }   // end of the hardware path (steps 9-10d) — see the E1 note above step 9
 
     if unified {
         log(&console, "[INIT] unified boot: the network driver and the system POSIX sidecar stay unspawned (kernel-owned hardware)");
+    }
+
+    // ── 10c. App-Bundles A1: import the cold bundle and hand its app to the
+    // POSIX sidecar. The kernel verifies boot/app.bundle (SYS_SLS_APP_IMPORT,
+    // 330) and stages its manifest + image into buffers this side owns; this
+    // crate attaches the store and SENDS the image to the POSIX sidecar, which
+    // spawns it through 328 — the only path whose linux::service answers a
+    // Linux app. A refusal is logged with the kernel's own name and is NOT
+    // fatal: the rest of boot must not depend on a test fixture.
+    match crate::app_import::import_and_launch(posix_channel.as_ref()) {
+        Ok(n) => log_fmt!(&console, "[INIT] app bundle: {n} bytes handed to the POSIX sidecar"),
+        Err(e) => log_fmt!(&console, "[INIT] app bundle: import refused ({e})"),
     }
 
     log(&console, "[INIT] ── Phase 5 init sidecar complete ──");
@@ -577,36 +700,9 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         );
         Ok(p)
     };
-    // ── POSIX-Environments E4: the environment manager ────────────────────
-    // init's env-control channel (manifest cap "env", peer
-    // "kernel.env.control"): the kernel minted its CHAN_R (ENV requests arrive)
-    // and CHAN_W (replies go out) into init's table, and recorded the far ends
-    // with env_service. The HTTP control plane round-trips ENV_CREATE here; the
-    // supervisor loop dispatches each request to the environment manager and
-    // sends the reply back with the request's tag.
-    const MAX_ENVIRONMENTS: usize = 8;
-    let env_r = bib
-        .find_cap(CAP_CHAN, "env")
-        .expect("[INIT] missing env-control CHAN_R cap");
-    let env_w = bib
-        .find_cap(CAP_CHAN_W, "env")
-        .expect("[INIT] missing env-control CHAN_W cap");
-    let env_channel = InitChannel::new(RealKernel, env_r.slot, env_w.slot);
-    log_fmt!(
-        &console,
-        "[INIT] env manager on control channel (CHAN_R={} CHAN_W={})",
-        env_r.slot,
-        env_w.slot,
-    );
-    let mut env_mgr = crate::env_manager::EnvManager::new(
-        crate::env_manager::EnvImages {
-            ramdisk_kaddr: ramdisk_image_cap.base,
-            ramdisk_size: ramdisk_image_cap.len as u32,
-            posix_kaddr: posix_image_cap.base,
-            posix_size: posix_image_cap.len as u32,
-        },
-        MAX_ENVIRONMENTS,
-    );
+    // The environment manager (and, on `ab_warm`, A2's warm install) was built
+    // ABOVE, before the network and POSIX sidecars exist — see the note beside
+    // its construction for why the create must not race their spawns.
 
     // POSIX-Environments E5: every ENV request is also a tick for the
     // environment table. A `partition destroy` ends an environment's sidecars

@@ -11,6 +11,7 @@
 #include "cap.h"            /* SIDECAR_* manifest wire format + CAP_NONE */
 #include "frame_pool.h"     /* frame_pool_reserve_range */
 #include "kernel_io.h"      /* kernel_serial_print/printf */
+#include "app_import.h"     /* A1b: app_bundle_boot_capture */
 #include "process.h"        /* proc_table, PROC_BLOCKED, ProcessDescriptor */
 #include "linux_thread.h"   /* LINUX_GROUP_NONE: this parent is never a group member */
 #include "boot_params.h"     /* E1: boot_params_unified_mode() */
@@ -72,7 +73,7 @@ static uint16_t boot_le16(const uint8_t* p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
 
-/* Walk a newc archive for the entry `name`. On success *out_off/*out_size
+/* Walk a newc archive for the entry `name`. On success *out_off / *out_size
  * hold the entry's DATA offset and size within the archive. Mirrors the
  * reference parser in user/bootimage/src/newc.rs (and the header's field
  * table): 110-byte header, name padded to 4, data padded to 4, and a
@@ -119,6 +120,7 @@ struct BootManifestInfo {
     uint64_t storage_kaddr, storage_size;
     uint64_t net_kaddr, net_size;
     uint64_t e1000_kaddr, e1000_size;
+    uint64_t wasm_kaddr, wasm_size;
     uint64_t reg_kaddr, reg_size;
 };
 
@@ -183,6 +185,13 @@ static int boot_manifest_read(const uint8_t* blob, uint32_t len,
                  * DM can spawn the driver at runtime. */
                 m->e1000_kaddr = boot_le64(rp + 2 + nlen);
                 m->e1000_size  = boot_le64(rp + 2 + nlen + 8);
+            } else if (nlen == 10 && memcmp(n, "wasm.image", 10) == 0) {
+                /* The wasm.wasm.0 interpreter binary. Optional for the same
+                 * reason: an image built before the sidecar existed carries
+                 * no cap, no archive entry and no wasm region, and must
+                 * boot exactly as it did. */
+                m->wasm_kaddr = boot_le64(rp + 2 + nlen);
+                m->wasm_size  = boot_le64(rp + 2 + nlen + 8);
             }
             break;
         }
@@ -239,6 +248,12 @@ int boot_image_parse(const uint8_t* archive, uint32_t archive_len,
     uint32_t eoff = 0, esize = 0;
     r = boot_newc_find(archive, archive_len, BOOT_E1000_BIN_PATH, &eoff, &esize);
     if (r != 0) { eoff = 0; esize = 0; }
+    /* The wasm sidecar binary is optional in exactly the same way: a cap
+     * without bytes (or bytes without a cap) is the cross-check's business,
+     * not the walk's. */
+    uint32_t wmoff = 0, wmsize = 0;
+    r = boot_newc_find(archive, archive_len, BOOT_WASM_BIN_PATH, &wmoff, &wmsize);
+    if (r != 0) { wmoff = 0; wmsize = 0; }
     /* Rootfs is optional — older images boot in console-only mode. */
     uint32_t rootfs_off = 0, rootfs_len = 0;
     r = boot_newc_find(archive, archive_len, BOOT_ROOTFS_BIN_PATH, &rootfs_off, &rootfs_len);
@@ -251,6 +266,7 @@ int boot_image_parse(const uint8_t* archive, uint32_t archive_len,
     if (mi.ramdisk_size != 0 && mi.ramdisk_size != rsize) return BOOT_ERR_MISMATCH;
     if (mi.net_size != 0 && mi.net_size != nsize) return BOOT_ERR_MISMATCH;
     if (mi.e1000_size != 0 && mi.e1000_size != esize) return BOOT_ERR_MISMATCH;
+    if (mi.wasm_size != 0 && mi.wasm_size != wmsize) return BOOT_ERR_MISMATCH;
 
     /* The boot-image span [init kaddr, registry end) must live inside the
      * 4 GiB identity map (cap_create_mem's bound). */
@@ -272,6 +288,8 @@ int boot_image_parse(const uint8_t* archive, uint32_t archive_len,
     info->net_size  = mi.net_size;
     info->e1000_kaddr = mi.e1000_kaddr;
     info->e1000_size  = mi.e1000_size;
+    info->wasm_kaddr = mi.wasm_kaddr;
+    info->wasm_size  = mi.wasm_size;
     info->reg_kaddr  = mi.reg_kaddr;
     info->reg_size   = mi.reg_size;
     info->boot_base  = mi.init_kaddr;
@@ -288,6 +306,8 @@ int boot_image_parse(const uint8_t* archive, uint32_t archive_len,
     info->net_bin_len = nsize;
     info->e1000_bin_off = eoff;
     info->e1000_bin_len = esize;
+    info->wasm_bin_off = wmoff;
+    info->wasm_bin_len = wmsize;
     info->rootfs_bin_off = rootfs_off;
     info->rootfs_bin_len = rootfs_len;
 
@@ -304,7 +324,9 @@ int boot_image_parse(const uint8_t* archive, uint32_t archive_len,
         (info->net_kaddr != 0 && (info->net_kaddr < info->boot_base ||
          info->net_kaddr + info->net_size > info->boot_base + info->boot_total)) ||
         (info->e1000_kaddr != 0 && (info->e1000_kaddr < info->boot_base ||
-         info->e1000_kaddr + info->e1000_size > info->boot_base + info->boot_total)))
+         info->e1000_kaddr + info->e1000_size > info->boot_base + info->boot_total)) ||
+        (info->wasm_kaddr != 0 && (info->wasm_kaddr < info->boot_base ||
+         info->wasm_kaddr + info->wasm_size > info->boot_base + info->boot_total)))
         return BOOT_ERR_RANGE;
     return 0;
 }
@@ -518,16 +540,22 @@ void launch_init_sidecar(void) {
             "[SIDECAR] boot image parse failed (%d) — init sidecar not launched\n", r);
         return;
     }
+
+    /* A1b: remember the cold app bundle's span inside the archive, so
+     * SYS_SLS_APP_IMPORT (330) can verify and stage it for init. Missing
+     * is not an error — the shipped image has carried no bundle before. */
+    app_bundle_boot_capture(archive, alen);
     kernel_serial_printf(
         "[SIDECAR] boot image: init @0x%llx (%llu B) dm @0x%llx (%llu B) "
         "posix @0x%llx (%llu B) ramdisk @0x%llx (%llu B) net @0x%llx (%llu B) "
-        "e1000 @0x%llx (%llu B) registry @0x%llx (%llu B)\n",
+        "e1000 @0x%llx (%llu B) wasm @0x%llx (%llu B) registry @0x%llx (%llu B)\n",
         (unsigned long long)info.init_kaddr, (unsigned long long)info.init_size,
         (unsigned long long)info.dm_kaddr,   (unsigned long long)info.dm_size,
         (unsigned long long)info.posix_kaddr, (unsigned long long)info.posix_size,
         (unsigned long long)info.ramdisk_kaddr, (unsigned long long)info.ramdisk_size,
         (unsigned long long)info.net_kaddr, (unsigned long long)info.net_size,
         (unsigned long long)info.e1000_kaddr, (unsigned long long)info.e1000_size,
+        (unsigned long long)info.wasm_kaddr, (unsigned long long)info.wasm_size,
         (unsigned long long)info.reg_kaddr,  (unsigned long long)info.reg_size);
 
     /* 1. Reserve the whole boot-image span before anything can allocate it
@@ -559,6 +587,14 @@ void launch_init_sidecar(void) {
     if (info.e1000_kaddr != 0 && info.e1000_bin_len != 0) {
         memcpy((void*)(uintptr_t)info.e1000_kaddr, archive + info.e1000_bin_off,
                info.e1000_bin_len);
+    }
+    /* The wasm.wasm.0 interpreter binary. Init creates this sidecar at boot
+     * from its `wasm.image` cap, so the bytes must be at the declared address
+     * when init builds the manifest whose footer names it. Absence is the
+     * older-image case: nothing to copy, nothing created. */
+    if (info.wasm_kaddr != 0 && info.wasm_bin_len != 0) {
+        memcpy((void*)(uintptr_t)info.wasm_kaddr, archive + info.wasm_bin_off,
+               info.wasm_bin_len);
     }
 
     /* 2b. Copy the rootfs image to the ramdisk's storage region, if present.
@@ -594,7 +630,8 @@ void launch_init_sidecar(void) {
 
     /* 5. Create the init sidecar from boot/init.manifest. The manifest's
      *    caps (budget, console, device_registry, dm.image, posix.image,
-     *    ramdisk.image, net.image, e1000.image) are minted and wired by
+     *    ramdisk.image, net.image, e1000.image, and wasm.image when the
+     *    archive carries one) are minted and wired by
      *    cap_create_sidecar; the child is released PROC_SUSPENDED with a
      *    synthetic ring3_ctx (BIB pointer in rdi). */
     uint16_t ch_r = CAP_NONE;

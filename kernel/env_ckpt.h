@@ -93,6 +93,14 @@
 
 #define ENV_CKPT_FLAG_QUIESCED         0x0001u  /* this capture held its partition
                                                  * paused while it was written */
+/* App bundle import (A2, docs/AeroSLS-App-Bundle-Plan-v0.1.md): this record
+ * came from a bundle, not from this node's crash band. The flag exists so the
+ * crash-replay path can refuse it BY NAME (ENV_CKPT_REFUSE_BUNDLE) instead of
+ * replaying an installed app as if it were a reboot. A bundle is an app, not a
+ * reboot — the plan's invariant, carried as a bit the record cannot lose on
+ * its way through the table. The import path sets it (A2's re-keying); the
+ * refusal skeleton that asserts the rule is kernel/app_bundle_admit.c. */
+#define ENV_CKPT_FLAG_FROM_BUNDLE      0x0004u
 /* The partition was ALREADY administratively paused when the capture ran — an
  * operator's intent, not something the capture did. A capture resumes only the
  * partitions IT paused, so this bit is what tells a restore which partitions to
@@ -219,6 +227,10 @@ struct EnvCkptRegister {
 #define ENV_CKPT_REFUSE_NO_PARTITION 14  /* a=record index; the partition it names is gone */
 #define ENV_CKPT_REFUSE_IDENTITY     15  /* a=record index; the create produced a different environment */
 #define ENV_CKPT_REFUSE_CREATE       16  /* a=record index; b=the ENV_* status or rc the create answered */
+/* A2's invariant, as a code: this record was imported from an app bundle
+ * (ENV_CKPT_FLAG_FROM_BUNDLE). It describes an installed app, and the
+ * crash-replay path must never adopt it — a=record index, b=the flags word. */
+#define ENV_CKPT_REFUSE_BUNDLE       17
 
 struct EnvCkptRefusal {
     uint32_t code;
@@ -541,6 +553,12 @@ int env_ckpt_drop_env(uint32_t partition_id, uint32_t env_id);
  *      create would have to be refused anyway -- by the paused-partition gate,
  *      or by the allocator, with a reason that would not have said "the
  *      partition is gone".
+ *   3b. A record imported from an app bundle is refused
+ *      (ENV_CKPT_REFUSE_BUNDLE) even when every other gate is happy: the app
+ *      was installed, not checkpointed here, and adopting it would replay an
+ *      app as a reboot. kernel/app_bundle_admit.c is the import side of the
+ *      same rule, asserted before a byte is stored.
+ *
  *   4. The environment that comes back must be the one the record described
  *      (env_ckpt_restore_same_identity()). Identity is the record's stable
  *      half -- partition, index, the REGISTERED task names and kinds, the region kinds --

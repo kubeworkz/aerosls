@@ -235,8 +235,8 @@ need "$LRS" 'const LINUX_AT_FDCWD: i64 = -100;' "D3" \
     "the sidecar names Linux's AT_FDCWD value"
 need "$LRS" 'LINUX_OPEN | LINUX_OPENAT => {' "D3b" \
     "openat shares open's VFS arm"
-need "$LRS" 'if at && args[0] as i64 != LINUX_AT_FDCWD {' "D3c" \
-    "a non-AT_FDCWD openat is refused by name, never resolved against a guess"
+need "$LRS" 'if at && args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {' "D3c" \
+    "a non-AT_FDCWD openat is refused by name, never resolved against a guess (at 32-bit signed width: the int dirfd arrives zero-extended, and the wide compare refused a legal AT_FDCWD — measured live by TG-1's gate boot)"
 need "$LRS" 'let base = if at { 1 } else { 0 };' "D3d" \
     "openat reads flags/mode one argument above open's"
 need "$LRS" 'LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |' "D4" \

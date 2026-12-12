@@ -48,6 +48,7 @@
 #include "smp.h"            /* smp_uniprocessor_tick() — the wait's own service pump */
 #include "failover.h"       /* failover_sweep_keepalive() — the parked wait runs on the sweep too */
 #include "env_replica.h"     /* P3 destination (a): env_replica_push(), the capture-side wire push */
+#include "env_payload_slots.h" /* A2: a slot an import holds is not a free slot */
 #include "frame_pool.h"     /* E7 increment 21: a replay's missing heap page gets a frame */
 #include "../arch/x86/user_paging.h"  /* ... and is mapped with user_map_page */
 
@@ -347,6 +348,22 @@ static int ep_dir_find(const struct EnvPayloadDirEntry* e, uint32_t n,
         }
     }
     return 0;
+}
+
+int env_payload_used_slots(uint32_t* out, uint32_t cap) {
+    struct EnvPayloadDirHead h;
+    struct EnvPayloadDirEntry e[ENV_PAYLOAD_MAX];
+    int n = ep_dir_read(&h, e);
+    /* An unreadable or absent directory names no payload, which is the same
+     * answer the capture gives it: no entries, so no slot is taken. */
+    if (n < 0) return 0;
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        if (!(e[i].flags & ENV_PAYLOAD_F_VALID)) continue;
+        if (out != (uint32_t*)0 && (uint32_t)count < cap) out[count] = e[i].slot;
+        count++;
+    }
+    return count;
 }
 
 int env_payload_present(uint32_t partition, uint32_t index) {
@@ -931,7 +948,10 @@ uint32_t env_payload_capture_all(void) {
                 for (uint32_t k = 0; k < n_ents; k++)
                     if ((ents[k].flags & ENV_PAYLOAD_F_VALID) &&
                         ents[k].slot == s) used = 1;
-                if (!used) { slot = s; break; }
+                /* A2: a slot an import CLAIMED is taken too, even though no
+                 * directory entry names it yet — the blob it holds the slot
+                 * for has not been written. */
+                if (!used && !env_payload_slot_claimed(s)) { slot = s; break; }
             }
         }
         if (slot >= ENV_PAYLOAD_MAX) {
