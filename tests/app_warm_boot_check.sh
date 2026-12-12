@@ -68,7 +68,25 @@
 #
 # GUARD-KIND: runtime (needs the toolchain, grub and QEMU; no live cluster).
 #
-# Knobs: AW_WINDOW_S (default 180), AW_KEEP (1 keeps the built ISOs and logs).
+# ─── The store must be durable, and this boot must say so ──────────────────
+# A warm bundle's record names the hybrid store's disk extent, so the install
+# refuses a store that has none (the kernel's AB_INSTALL_EXTENT, "the attached
+# store names no extent"). A store has an extent only when the NVMe I/O queue
+# came up, and that queue comes up only when the NVMe BAR is inside the
+# kernel's identity map — below 4 GiB. So the RAM size is part of this check's
+# input, not a default: at -m 4G the NVMe's 64-bit BAR lands ABOVE 4 GiB
+# ("[NVME] MMIO above 4 GiB"), the store falls back to RAM (durable=0), and
+# every install here would be refused for a reason that has nothing to do with
+# A2. The check therefore boots at -m 1G (the cluster default, the same RAM
+# requirement tests/tcache_roundtrip_check.sh and
+# tests/env_checkpoint_restore_check.sh carry) and, if a boot says its NVMe
+# MMIO was above 4 GiB, fails by THAT name at once instead of waiting out the
+# window and blaming the install.
+#
+# Knobs: AW_WINDOW_S (default 180), AW_KEEP (1 keeps the built ISOs and logs),
+#        AW_RAM (default 1G — see above), AW_ACCEL (default: kvm where
+#        readable, else tcg,thread=multi; CI has no KVM, so the check must
+#        pass on tcg too).
 #        AW_CAL_LOG + AW_RUN_LOG (judge these logs instead of booting).
 #
 # Exit: 0 the warm bundle installed from a real create; 1 it did not; 2 a
@@ -80,6 +98,7 @@ ROOT="$(pwd)"
 
 WINDOW_S="${AW_WINDOW_S:-180}"
 KEEP="${AW_KEEP:-0}"
+RAM="${AW_RAM:-1G}"        # 1G keeps the NVMe 64-bit BAR below 4 GiB — see the header
 APP_IMAGE="user/sidecar/fixtures/app_hello.elf"
 MANIFEST="build/app.manifest"
 EXTENT="build/app.extent"
@@ -118,6 +137,28 @@ trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# no_durable_store <log> — this boot said it had no NVMe I/O queue, so its
+# store is RAM-backed and a warm install must be refused (AB_INSTALL_EXTENT).
+# Both lines are the kernel's own: the MMIO verdict at PCI scan time, and the
+# attach that fell back to RAM for the environment this check creates.
+no_durable_store() {
+    grep -aqF "[NVME] MMIO above 4 GiB" "$1" 2>/dev/null && return 0
+    grep -aqE "\[ENV-STORAGE\] attach partition=0 index=3 .*durable=0" "$1" 2>/dev/null && return 0
+    return 1
+}
+
+# The diagnosis, by name — not "the boot did not reach A2's install".
+no_store_fail() {
+    echo "FAIL: the guest has no NVMe I/O queue: its NVMe MMIO landed above 4 GiB, outside" >&2
+    echo "      the kernel's identity map. The store is then RAM-backed (durable=0), so a warm" >&2
+    echo "      bundle has no extent to name and the kernel must refuse it (AB_INSTALL_EXTENT)." >&2
+    echo "      Nothing about A2 is measured this way. Boot with -m 1G (AW_RAM) so the NVMe" >&2
+    echo "      64-bit BAR stays below 4 GiB; this check asks for -m $RAM (AW_RAM)." >&2
+    echo "      the kernel said:" >&2
+    grep -a "\[NVME\] MMIO\|\[ENV-STORAGE\] attach partition=0 index=3" "$1" 2>/dev/null \
+        | tail -3 | sed 's/^/      /' >&2
+}
 
 # The two phases share one Cargo target dir, so each build reuses the other's
 # dependencies and the six sidecars, and neither touches user/target.
@@ -171,7 +212,10 @@ build_iso() {
 # warm-install outcome (success or refusal: both are `[INIT] warm bundle:`).
 boot_iso() {
     local iso="$1" log="$2" accel="" pid ready=0 i
-    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+    # AW_ACCEL exists so this check can be run the way CI runs it (no KVM).
+    if [ -n "${AW_ACCEL:-}" ]; then
+        accel="$AW_ACCEL"
+    elif [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
         accel="-accel kvm"
     else
         accel="-accel tcg,thread=multi"
@@ -190,13 +234,22 @@ boot_iso() {
         -drive id=disk,file="$log.disk",if=none,format=raw \
         -device nvme,drive=disk,serial=slsdev0 \
         -netdev user,id=net0 -device e1000,netdev=net0,mac=52:54:00:12:35:07 \
-        -display none -m 4G -smp 4 -boot d -no-reboot $accel \
+        -display none -m "$RAM" -smp 4 -boot d -no-reboot $accel \
         -serial file:"$log" 2>"$log.qemuerr" &
     pid=$!
     for i in $(seq 1 $((WINDOW_S * 2))); do
         if grep -aqF "[INIT] warm bundle:" "$log" 2>/dev/null; then
             ready=1
             break
+        fi
+        # An install cannot happen without a durable store, so waiting out the
+        # window here would report a timeout for a precondition the boot
+        # already named. Say it now, in the kernel's own words.
+        if no_durable_store "$log"; then
+            no_store_fail "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 1
         fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.5
@@ -321,7 +374,8 @@ fi
 echo "ok:   phase 2's create landed at the same placement ($placement2)"
 
 grep -aqF "[INIT] warm bundle: installed into env " "$RUN" \
-    || { echo "FAIL: init did not report the warm bundle installed:" >&2; \
+    || { if no_durable_store "$RUN"; then no_store_fail "$RUN"; exit 1; fi; \
+         echo "FAIL: init did not report the warm bundle installed:" >&2; \
          grep -a "\[INIT\] warm\|\[BUNDLE\]" "$RUN" | tail -15 | sed 's/^/      /' >&2; exit 1; }
 echo "ok:   init's caller reports the install: $(grep -aF '[INIT] warm bundle: installed' "$RUN" | head -1 | sed 's/^.*\[INIT\]/[INIT]/')"
 
