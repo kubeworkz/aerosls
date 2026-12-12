@@ -296,6 +296,28 @@ const LINUX_MKDIR: u64 = 83;
 const LINUX_UNLINK: u64 = 87;
 const LINUX_GETDENTS64: u64 = 217;
 
+/// The Python census's ten rows (boot probe: fixtures/e7_abi_rows_probe.S).
+/// Literals repeated from kernel/linux_abi.h (the twin discipline above);
+/// each has an arm below, and the kernel plans the reply's destination.
+const LINUX_FSTAT: u64 = 5;
+const LINUX_IOCTL: u64 = 16;
+const LINUX_TCGETS: u64 = 0x5401;
+/// musl's struct termios: four tcflag_t, c_line, c_cc[32], two speed fields
+/// (16 + 1 + 32, padded to a 4-byte boundary, + 8). The kernel's
+/// LINUX_TERMIOS_BYTES is the same number.
+const LINUX_TERMIOS_BYTES: usize = 60;
+const LINUX_READV: u64 = 19;
+const LINUX_GETCWD: u64 = 79;
+const LINUX_READLINK: u64 = 89;
+const LINUX_GETUID: u64 = 102;
+const LINUX_GETGID: u64 = 104;
+const LINUX_GETEUID: u64 = 107;
+const LINUX_GETEGID: u64 = 108;
+const LINUX_GETRANDOM: u64 = 318;
+/// The one cap getcwd/readlink/getrandom share with the kernel's plan
+/// (LINUX_STR_REPLY_CAP).
+const STR_REPLY_CAP: usize = 256;
+
 /// M1 — the Linux network bridge. The eight numbers are kernel/linux_abi.h's
 /// LSC_NET rows; the literals repeat there because this side cannot include
 /// that header (the same twin discipline as the fd class's numbers). Their
@@ -779,6 +801,27 @@ fn sigset_payload(mask: u64) -> [u8; FD_PAYLOAD_CAP] {
     b
 }
 
+/// getrandom's bytes (318): a xorshift64* stream reseeded per call from its
+/// own state. This shim has NO entropy source — the kernel exports none and
+/// the seam carries no RNG — so the bytes are a PRNG, not secrets. They are
+/// still a REAL answer: the call returns its count and fills the caller's
+/// buffer, so an initializer that reads them works. The doc names the quality
+/// gap; silence would be the lie.
+fn prng_fill(buf: &mut [u8]) {
+    static mut STATE: u64 = 0x9E37_79B9_7F4A_7C15;
+    unsafe {
+        let mut x = STATE;
+        for chunk in buf.chunks_mut(8) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let b = x.to_le_bytes();
+            chunk.copy_from_slice(&b[..chunk.len()]);
+        }
+        STATE = x;
+    }
+}
+
 /// The census's first answers (see the module header for the honest
 /// refusals). Pure over the request's registers, the task's fd table, a
 /// local copy of its brk ledger AND its signal state (E7 increment 10 —
@@ -797,6 +840,47 @@ fn answer(
     payload: &[u8],
 ) -> Answer {
     match num {
+        /* The four identities (102/104/107/108, LSC_LOCAL — the Python
+         * census's rows). This sidecar IS the identity model: one user, the
+         * root uid/gid, with no /etc/passwd to read and no setuid path. So 0
+         * is the truth here, not a stub — and euid/egid equal uid/gid
+         * because nothing in this seam can change them. */
+        LINUX_GETUID | LINUX_GETGID | LINUX_GETEUID | LINUX_GETEGID =>
+            Answer::Reply(0, STATUS_OK),
+        /* getcwd (79, LSC_FD but answered from a fact this side owns): the
+         * task's working directory. v1 gives every Linux task the root as its
+         * cwd (there is no chdir row), so "/" NUL-terminated is the whole
+         * truth; the return is the bytes written, INCLUDING the NUL, as Linux
+         * counts it. size < 2 cannot hold that answer — Linux says ERANGE,
+         * whose number this seam's errno map does not carry, so EINVAL is
+         * the named divergence rather than a truncated path. */
+        LINUX_GETCWD => {
+            if args[1] < 2 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0] = b'/';
+            b[1] = 0;
+            Answer::ReplyBytes(2, 2, b)
+        }
+        /* getrandom (318, LSC_LOCAL): fill the caller's buffer and answer
+         * its count. The flags word is Linux's own allowlist
+         * (GRND_NONBLOCK | GRND_RANDOM); anything else is EINVAL. Neither
+         * served flag changes the answer here: there is nothing to block on
+         * and one pool, so the word is checked and then ignored — named, not
+         * silently dropped. */
+        LINUX_GETRANDOM => {
+            if args[2] & !0x3 != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let len = (args[1] as usize).min(STR_REPLY_CAP);
+            if len == 0 {
+                return Answer::Reply(0, STATUS_OK);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            prng_fill(&mut b[..len]);
+            Answer::ReplyBytes(len as u64, len, b)
+        }
         /* set_tid_address (218, LSC_LOCAL): single-threaded — the "address
          * of the cleared TID" can never be written, so the complete and
          * truthful answer is the address itself (§5.6: stored, ignored).
@@ -1547,7 +1631,7 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     const H: usize = LINUX_SYSCALL_REQ_BYTES;
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
-        LINUX_MKDIR => (H + 1, H + LINUX_PATH_CAP + 1),
+        LINUX_MKDIR | LINUX_READLINK => (H + 1, H + LINUX_PATH_CAP + 1),
         LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
     }
@@ -1572,7 +1656,22 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * turn that legal no-out-pointer call into EINVAL. */
         LINUX_SIGALTSTACK => if args[1] == 0 { len == 0 }
                              else { len == STACK_T_BYTES },
-        LINUX_STAT | LINUX_LSTAT => args[1] != 0 && len == STAT_PAYLOAD_BYTES,
+        LINUX_STAT | LINUX_LSTAT | LINUX_FSTAT =>
+            args[1] != 0 && len == STAT_PAYLOAD_BYTES,
+        /* ioctl's one reply shape: TCGETS writes one termios to args[2]. */
+        LINUX_IOCTL => args[1] == LINUX_TCGETS && args[2] != 0 &&
+            len == LINUX_TERMIOS_BYTES,
+        /* readv's count rides in args[3] (unused by its own three
+         * arguments — the kernel stamps the clamped iovec length there). */
+        LINUX_READV => len <= args[3] as usize && len <= FD_PAYLOAD_CAP,
+        /* The string and entropy replies are count-truth: the bytes ARE the
+         * return value, and none may exceed the caller's own buffer. */
+        LINUX_GETCWD => args[0] != 0 && len >= 1 &&
+            len <= args[1] as usize && len <= STR_REPLY_CAP,
+        LINUX_READLINK => args[1] != 0 && len <= args[2] as usize &&
+            len <= STR_REPLY_CAP,
+        LINUX_GETRANDOM => args[0] != 0 && len <= args[1] as usize &&
+            len <= STR_REPLY_CAP,
         LINUX_READ => args[1] != 0 && len <= args[2] as usize
             && len <= FD_PAYLOAD_CAP,
         LINUX_GETDENTS64 => args[1] != 0 && len <= DENTS_PAYLOAD_CAP,
@@ -1996,6 +2095,94 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             }
             fds[i].used = false;
             Answer::Reply(0, STATUS_OK)
+        }
+        /* fstat (5, LSC_FD — the Python census's row): stat BY DESCRIPTOR.
+         * A console slot has no VFS object, so its metadata is this side's
+         * own fact — a character device owned by root, size 0, no mtime.
+         * A file slot asks the VFS's fstat (the descriptor's object, so a
+         * rename between open and fstat still stats the right inode). Any
+         * other kind (socket, epoll, eventfd, store) answers EINVAL rather
+         * than inventing a mode Linux would not give it. */
+        LINUX_FSTAT => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => {
+                let st = Stat {
+                    mode: 0o020000 | 0o600, /* S_IFCHR | rw------- */
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                    mtime: 0,
+                    ty: FileType::Char,
+                };
+                let mut buf = [0u8; FD_PAYLOAD_CAP];
+                buf[..STAT_PAYLOAD_BYTES]
+                    .copy_from_slice(&stat_payload(&st));
+                Answer::ReplyBytes(0, STAT_PAYLOAD_BYTES, buf)
+            }
+            Ok(s) if s.kind == FD_KIND_FILE => match vfs.fstat(vt, s.vfs_fd) {
+                Ok(st) => {
+                    let mut buf = [0u8; FD_PAYLOAD_CAP];
+                    buf[..STAT_PAYLOAD_BYTES]
+                        .copy_from_slice(&stat_payload(&st));
+                    Answer::ReplyBytes(0, STAT_PAYLOAD_BYTES, buf)
+                }
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            },
+            Ok(_) => Answer::Reply(0, E_INVAL),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* ioctl (16, LSC_FD — the Python census's row): ONE request has an
+         * answer, TCGETS on the console. The console has no line discipline
+         * (this seam carries no termios state anywhere), so the honest
+         * termios is the RAW one: c_cflag = B38400|CS8|CREAD, everything else
+         * zero — no ICANON, no ECHO — with c_cc[VMIN] = 1, which is exactly
+         * how the console reads. Any other request, and any non-console
+         * descriptor, answers EINVAL (Linux's ENOTTY has no CAP code in this
+         * seam's map; the number is the named divergence). */
+        LINUX_IOCTL => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => {
+                if args[1] != LINUX_TCGETS || args[2] == 0 {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                let mut b = [0u8; FD_PAYLOAD_CAP];
+                b[8..12].copy_from_slice(&0xBFu32.to_le_bytes()); /* c_cflag */
+                b[17 + 6] = 1;  /* c_cc[VMIN] = 1 (c_cc starts at 17) */
+                Answer::ReplyBytes(0, LINUX_TERMIOS_BYTES, b)
+            }
+            Ok(_) => Answer::Reply(0, E_INVAL),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* readv (19, LSC_FD — the Python census's row): ONE iovec, the shape
+         * the kernel stages (iov_base/iov_len, with the clamped length in
+         * args[3]). A console slot reads like read does; a non-console slot
+         * answers EINVAL rather than pretending a gather. A wait is EAGAIN by
+         * name: only read's own park machinery exists here, so parking a
+         * readv would wake on a reply with read's number and break the echo. */
+        LINUX_READV => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => {
+                let want = args[3] as usize;
+                match console_read_answer(console, want) {
+                    Answer::ReadWait(_) => Answer::Reply(0, E_AGAIN),
+                    other => other,
+                }
+            }
+            Ok(_) => Answer::Reply(0, E_INVAL),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* readlink (89, LSC_FD — the Python census's row): this VFS has no
+         * symlink objects at all (ramfs's FileType is fifo/char/dir/file), so
+         * no path can have a target. The honest answers are therefore the
+         * two Linux gives in that world: ENOENT when the path does not exist,
+         * EINVAL when it does (the census's own measured shape, "/"). The
+         * kernel still plans a reply destination, so a future symlink object
+         * needs only this arm. */
+        LINUX_READLINK => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.stat(vt, path) {
+                Ok(_) => Answer::Reply(0, E_INVAL),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
         }
         /* stat (4) / lstat (6): one VFS arm, two numbers. This VFS has
          * no symlink follow at all (no symlink objects exist), so
@@ -3568,6 +3755,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_RECVFROM | LINUX_SHUTDOWN | LINUX_BIND | LINUX_LISTEN =>
                 answer_net(&mut net, num, &args, &mut fds, payload),
             LINUX_READ | LINUX_WRITE | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
+            | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
             | LINUX_STAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_UNLINK
@@ -4041,7 +4229,7 @@ mod tests {
         let console = CharNode::console();
         let mut fds = fds();
         fds[3] = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 9, flags: 0,
-                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
         let mut boxed: Box<dyn SocketOps> = Box::new(FakeNet);
         let mut net = Some(&mut boxed);
         let mut payload = [0u8; LINUX_POLL_PAYLOAD_BYTES];
@@ -4725,7 +4913,7 @@ mod tests {
         let mut file_fds = console_fds();
         file_fds[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                                sum: 0xFFFF_FFFF, sum_len: 0,
-                               flags: 0, members: 0 };
+                               flags: 0, members: 0, off: 0 };
         payload[..8].copy_from_slice(&pollfd(3, POLLIN));
         match poll_answer(&file_fds, &mut None, &console, &payload[..8], &timed, 0,
                           |vfd, ev| {
@@ -4789,7 +4977,7 @@ mod tests {
         /* the census's EPERM line: adding a regular file */
         f[5] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                         sum: 0xFFFF_FFFF, sum_len: 0,
-                        flags: 0, members: 0 };
+                        flags: 0, members: 0, off: 0 };
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_ADD, 5, 1, 0, 0], &mut f);
         assert!(matches!(a, Answer::Reply(0, E_PERM)), "file add: {:?}", a);

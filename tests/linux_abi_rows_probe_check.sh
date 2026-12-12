@@ -4,26 +4,33 @@
 # kernel/linux_abi.c classifies ten numbers the Python candidate's census
 # measured and the table used to leave UNKNOWN: fstat 5, ioctl 16, readv 19,
 # getcwd 79, readlink 89 (LSC_FD) and getuid 102, getgid 104, geteuid 107,
-# getegid 108, getrandom 318 (LSC_LOCAL). tests/linux_syscall_table_host_test.c
-# pins the CLASS of each row; this check is the boot half — the rows are really
-# exercised, so a table class is not the only evidence.
+# getegid 108, getrandom 318 (LSC_LOCAL). Each row has a sidecar arm
+# (user/sidecar/src/linux.rs) and, where the caller's out-pointer gets bytes
+# back, a kernel reply plan (kernel/linux_abi.c). This check is the boot half:
+# each number really traps, is answered, and returns the value Linux returns
+# for that call shape.
 #
 # Markers on serial (fixtures/e7_abi_rows_probe.S):
 #   E7AR-START        the program ran
-#   E7AR-<NAME> <hex> that syscall's return (16 hex digits; an errno is
-#                     negative, e.g. ffffffffffffffda = -ENOSYS)
+#   <num> <hex>       one line per call: the syscall number, then its return
 #   E7AR-END          all ten were asked
 #   E7AR-FAIL         the scratch page could not be mapped (must be absent)
-# Sidecar lines (one per forward):
-#   [E7] linux: num=00000005 child=e7.abi.probe.0 ...
-# and the same for 00000010, 00000013, 0000004F, 00000059, 00000066,
-# 00000068, 0000006B, 0000006C, 0000013E. A number with no row is refused at
-# the trap as UNKNOWN and produces NO sidecar line at all, so these ten lines
-# are the fact the class alone cannot show.
 #
-# The serial's hex columns are the record of WHAT the seam answered; this
-# check does not require any of them to be a success, because a row says where
-# an answer comes from, not that its arm exists yet.
+# The answer is read from the SIDECAR's own line — `… child=e7.abi.probe.0
+# write ok len=N |<num> <hex>…|` — not from the console stream. The sidecar
+# logs the first 24 bytes of every console write in one atomic kernel line,
+# and a tag plus sixteen digits is at most 21 bytes, so the answer cannot be
+# spliced by another child's output (measured: one report's console line was
+# interleaved into a kernel log line and could not be grepped).
+#
+# The expected returns are the call shapes' Linux answers:
+#   fstat(1, buf)              0        (the console: a char device)
+#   ioctl(1, TCGETS, buf)      0        (one termios back)
+#   readv(0, {len 0}, 1)       0        (a zero-length gather)
+#   getcwd(buf, 128)           2        (LEN of "/" plus its NUL)
+#   readlink("/", buf, 128)    -22      (EINVAL: "/" is not a symlink)
+#   getuid/getgid/geteuid/getegid  0    (the root identity this shim models)
+#   getrandom(buf, 16, 0)      16       (the count it filled)
 #
 # GUARD-KIND: runtime (needs the built ISO + QEMU + a serial pipe).
 set -u
@@ -47,8 +54,7 @@ grep -qF 'crate::e7_abi_rows_probe::spawn' user/sidecar/src/entry.rs \
     && sok "the sidecar boot spawns the probe through the real create" \
     || sbad "entry.rs no longer spawns e7_abi_rows_probe"
 
-# The ten rows, each with the class the change gave it. A row that moved to
-# another class (or vanished, becoming UNKNOWN) reddens by number.
+# The ten rows, each with the class the table gave it.
 row() {
     if grep -qE "\{ *$1, *$2" kernel/linux_abi.c; then
         sok "$3 ($1) has its $2 row"
@@ -67,6 +73,38 @@ row 107 LSC_LOCAL geteuid
 row 108 LSC_LOCAL getegid
 row 318 LSC_LOCAL getrandom
 
+# The arms themselves: one case per number in the sidecar, and the reply
+# plans the count-truth answers need. A row whose arm was deleted reddens
+# here rather than only at a boot.
+arm() {
+    if grep -qF "$1" user/sidecar/src/linux.rs; then
+        sok "$2 has its sidecar arm ($1)"
+    else
+        sbad "user/sidecar/src/linux.rs no longer names $1 ($2's arm)"
+    fi
+}
+arm 'LINUX_FSTAT =>'      fstat
+arm 'LINUX_IOCTL =>'      ioctl
+arm 'LINUX_READV =>'      readv
+arm 'LINUX_GETCWD =>'     getcwd
+arm 'LINUX_READLINK =>'   readlink
+arm 'LINUX_GETRANDOM =>'  getrandom
+if grep -qF 'LINUX_GETUID | LINUX_GETGID | LINUX_GETEUID | LINUX_GETEGID =>' \
+        user/sidecar/src/linux.rs; then
+    sok "the four identities have one answer arm"
+else
+    sbad "linux.rs no longer answers getuid/getgid/geteuid/getegid"
+fi
+for plan in LINUX_FSTAT LINUX_IOCTL LINUX_GETCWD LINUX_READLINK LINUX_GETRANDOM; do
+    if grep -qF "num == $plan" kernel/linux_abi.c; then
+        sok "$plan has a kernel reply plan"
+    else
+        sbad "kernel/linux_abi.c no longer plans $plan's reply"
+    fi
+done
+grep -qF 'if (num == LINUX_READV)' kernel/syscall_dispatch.c \
+    && sok "the dispatcher stages readv's iovec" \
+    || sbad "syscall_dispatch.c no longer stages readv"
 [ -s tests/linux_syscall_table_host_test.c ] \
     && sok "the table host test is present" \
     || sbad "tests/linux_syscall_table_host_test.c is missing"
@@ -148,29 +186,31 @@ else
     ok "no E7AR-FAIL marker"
 fi
 
-# Each label with its answer, and each forward the sidecar logged.
-num() {   # $1 = label, $2 = 8-hex syscall number, $3 = name
-    if grep -aqE "^E7AR-$1 [0-9a-f]{16}" "$LOG"; then
-        ok "$3: the probe printed a return — $(grep -aE "^E7AR-$1 " "$LOG" | head -1)"
-    else
-        bad "$3: no E7AR-$1 line with a 16-digit return"
-    fi
+# $1 = tag, $2 = the syscall number in the sidecar's 8-hex form, $3 = name,
+# $4 = the expected return in 16 hex digits.
+num() {
     if grep -aqF "num=$2 child=e7.abi.probe.0" "$LOG"; then
         ok "$3 ($2): the sidecar logged the forward"
     else
         bad "$3: no 'num=$2 child=e7.abi.probe.0' line — the row did not reach the sidecar"
     fi
+    if grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
+            | grep -aqF "|$1 $4"; then
+        ok "$3 returned $4"
+    else
+        bad "$3: no write excerpt carrying '|$1 $4' (its answer)"
+    fi
 }
-num FSTAT    00000005 fstat
-num IOCTL    00000010 ioctl
-num READV    00000013 readv
-num GETCWD   0000004F getcwd
-num READLINK 00000059 readlink
-num GETUID   00000066 getuid
-num GETGID   00000068 getgid
-num GETEUID  0000006B geteuid
-num GETEGID  0000006C getegid
-num GETRANDOM 0000013E getrandom
+num  5   00000005 fstat     0000000000000000
+num  16  00000010 ioctl     0000000000000000
+num  19  00000013 readv     0000000000000000
+num  79  0000004F getcwd    0000000000000002
+num  89  00000059 readlink  ffffffffffffffea
+num  102 00000066 getuid    0000000000000000
+num  104 00000068 getgid    0000000000000000
+num  107 0000006B geteuid   0000000000000000
+num  108 0000006C getegid   0000000000000000
+num  318 0000013E getrandom 0000000000000010
 
 # The serial is kept on a green run too: it IS the record of what the ten
 # rows answered (evidence/linux_abi_rows_probe_boot.log is this file from the

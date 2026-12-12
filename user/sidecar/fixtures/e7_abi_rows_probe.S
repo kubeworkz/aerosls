@@ -12,25 +12,32 @@
  * makes the claim observable: each number is really trapped in ring 3, really
  * dispatched under its row, and really answered across the seam.
  *
- * What this probe does NOT do is assert a success per number. The class only
- * says where the answer comes from; whether a number's arm exists is a
- * separate increment with its own tooth (the design's rule: a row lands with
- * a census measurement, then a boot fixture calls it and its serial records
- * the answer). So the fixture PRINTS each answer — the returned rax in hex —
+ * Every one of the ten now has a sidecar arm (linux.rs's fstat/ioctl/readv/
+ * getcwd/readlink/identity/getrandom cases) and a kernel reply plan where the
+ * caller's out-pointer gets bytes back, so the answers below are real values,
+ * not refusals. The fixture PRINTS each answer — the returned rax in hex —
  * and its committed serial is the record:
  *
  *   E7AR-START        the program ran
- *   E7AR-<NAME> <hex> the sixteen hex digits are that syscall's return
- *                     (a negative value is an errno: ffffffffffffffda = -38,
- *                     i.e. -ENOSYS, the named refusal)
+ *   <num> <hex>       one line per call: the syscall number, then its return
+ *                     as sixteen hex digits (a negative value is an errno:
+ *                     ffffffffffffffea = -22, i.e. -EINVAL)
  *   E7AR-END          every one of the ten was asked
  *   E7AR-FAIL         the scratch page could not be mapped (never a verdict
  *                     on a syscall)
  *
- * Each report is ONE write of one buffer (label, then the sixteen digits),
- * not two: the console is shared with every other child, so a split line can
- * be spliced by another task's output and the serial would no longer show
- * which answer belongs to which number (caught on the first boot).
+ * The tag is the NUMBER, not a name, for one measured reason: the sidecar
+ * logs the first 24 bytes of every console write it performs
+ * (`write ok len=N |...|`), and that line is written by the kernel in one
+ * piece. A tag plus sixteen digits is at most 21 bytes, so each answer is
+ * readable in that atomic excerpt even when another child's console bytes
+ * splice into the longer console line (measured: one report's line was
+ * interleaved into a kernel log line and could not be grepped at a line
+ * start). Number-to-name is this header's table, above.
+ *
+ * The mapping, used by tests/linux_abi_rows_probe_check.sh:
+ *   5 fstat   16 ioctl   19 readv   79 getcwd   89 readlink
+ *   102 getuid   104 getgid   107 geteuid   108 getegid   318 getrandom
  *
  * tests/linux_abi_rows_probe_check.sh asserts, on a live boot, that all ten
  * labels appear AND that the sidecar logged all ten forwards for this child
@@ -190,10 +197,11 @@ _start:
     syscall
     ret
 
-/* One report, ONE write: r14 = label, r15 = its length, rax = the value.
- * The line is label ++ sixteen lowercase hex digits ++ '\n', built on the
- * stack so the answer can never be split from its number by another task's
- * console write. Clobbers rax/rdi/rsi/rdx/rcx/r8/r9/r10/r11. */
+/* One report, ONE write: r14 = tag, r15 = its length, rax = the value.
+ * The line is tag ++ sixteen lowercase hex digits ++ '\n', built on the
+ * stack. At most 21 bytes, so the sidecar's 24-byte write excerpt carries
+ * the whole answer atomically (see the header). Clobbers
+ * rax/rdi/rsi/rdx/rcx/r8/r9/r10/r11. */
 .Lreport:
     sub     $72, %rsp
     mov     %rax, %r11                /* the value: the copy below uses al */
@@ -238,34 +246,34 @@ _start:
     .ascii  "E7AR-START\n"
 .Lstart_end:
 .Lfstat:
-    .ascii  "E7AR-FSTAT "
+    .ascii  "5 "
 .Lfstat_end:
 .Lioctl:
-    .ascii  "E7AR-IOCTL "
+    .ascii  "16 "
 .Lioctl_end:
 .Lreadv:
-    .ascii  "E7AR-READV "
+    .ascii  "19 "
 .Lreadv_end:
 .Lgetcwd:
-    .ascii  "E7AR-GETCWD "
+    .ascii  "79 "
 .Lgetcwd_end:
 .Lreadlink:
-    .ascii  "E7AR-READLINK "
+    .ascii  "89 "
 .Lreadlink_end:
 .Lgetuid:
-    .ascii  "E7AR-GETUID "
+    .ascii  "102 "
 .Lgetuid_end:
 .Lgetgid:
-    .ascii  "E7AR-GETGID "
+    .ascii  "104 "
 .Lgetgid_end:
 .Lgeteuid:
-    .ascii  "E7AR-GETEUID "
+    .ascii  "107 "
 .Lgeteuid_end:
 .Lgetegid:
-    .ascii  "E7AR-GETEGID "
+    .ascii  "108 "
 .Lgetegid_end:
 .Lgetrandom:
-    .ascii  "E7AR-GETRANDOM "
+    .ascii  "318 "
 .Lgetrandom_end:
 .Lend:
     .ascii  "E7AR-END\n"

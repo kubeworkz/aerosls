@@ -1142,6 +1142,62 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                     }
                     rplan = rp;
                 }
+                /* The Python census's readv (19): ONE iovec, the v1 shape.
+                 * The reply destination lives INSIDE the iovec, which the
+                 * pure plan cannot read, so the first trap copies the 16
+                 * bytes here and stages (iov_base, iov_len) as an ordinary
+                 * RAW reply. args[3] — unused by readv's three arguments —
+                 * carries the effective count to the sidecar (getdents64's
+                 * args[5] cursor is the same idiom), so both ends derive the
+                 * clamp from one word. iovcnt != 1 is refused by name:
+                 * gathering several spans needs a scatter the deliver does
+                 * not have, and a half-gathered read is worse than a refusal. */
+                if (num == LINUX_READV) {
+                    uint8_t iov[16];
+                    uint64_t base = 0, len = 0;
+                    uint32_t bi;
+                    if (largs[2] != 1) {
+                        kernel_serial_printf(
+                            "[E7] linux readv refused before post: %lu "
+                            "iovecs — v1 serves one\n",
+                            (unsigned long)largs[2]);
+                        return (uint64_t)(int64_t)(-LINUX_ENOSYS);
+                    }
+                    if (largs[1] == 0 ||
+                        linux_user_copy_out(iov, cur->cr3, largs[1],
+                                            sizeof iov) != 0) {
+                        kernel_serial_printf(
+                            "[E7] linux readv iovec 0x%lx refused before "
+                            "post: unmapped or non-user span\n",
+                            (unsigned long)largs[1]);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    for (bi = 0; bi < 8; bi++) {
+                        base |= (uint64_t)iov[bi] << (8 * bi);
+                        len  |= (uint64_t)iov[8 + bi] << (8 * bi);
+                    }
+                    largs[3] = 0;
+                    if (len) {
+                        uint32_t take = len < (uint64_t)LINUX_FD_WRITE_CHUNK
+                                            ? (uint32_t)len
+                                            : LINUX_FD_WRITE_CHUNK;
+                        if (base == 0 ||
+                            !linux_fs_addr_is_user_canonical(base) ||
+                            base + take < base ||
+                            (base + take - 1u) > LINUX_USER_ADDR_MAX) {
+                            kernel_serial_printf(
+                                "[E7] linux readv destination 0x%lx "
+                                "refused before post: bad user span\n",
+                                (unsigned long)base);
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                        }
+                        rplan.dst  = base;
+                        rplan.len  = take;
+                        rplan.aux  = take;
+                        rplan.kind = LINUX_STAGE_RAW;
+                        largs[3] = take;
+                    }
+                }
                 /* E7 increment 33: rt_sigprocmask INSIDE a trap-delivered
                  * handler. The #PF delivery moved this kernel's mask to the
                  * handler's set, but the sidecar entered nothing and was

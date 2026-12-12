@@ -1038,6 +1038,78 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.aux  = args[2] < LINUX_DIRENT_USER_CAP
                      ? (uint32_t)args[2] : LINUX_DIRENT_USER_CAP;
         p.kind = LINUX_STAGE_DENTS;
+    } else if (num == LINUX_FSTAT) {
+        /* fstat(fd, statbuf): stat's own reply, by descriptor — the compact
+         * Stat in, musl's 144 bytes out. The sidecar resolves the descriptor
+         * (console, file) and this plan only says where its answer lands. */
+        p.dst  = args[1];
+        p.len  = LINUX_STAT_PAYLOAD_BYTES;
+        p.aux  = LINUX_STAT_BYTES;
+        p.kind = LINUX_STAGE_STAT;
+    } else if (num == LINUX_IOCTL) {
+        /* ioctl(fd, request, argp): ONE request has a reply — TCGETS, the
+         * census's shape, whose out-pointer is args[2] and whose answer is
+         * one struct termios. Any other request carries no reply bytes here
+         * (the sidecar answers it by name), so this plan stays empty and a
+         * bad argp on such a request is not a first-trap fault. */
+        if (args[1] != LINUX_TCGETS) return p;
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[2];
+        p.len  = LINUX_TERMIOS_BYTES;
+        p.aux  = LINUX_TERMIOS_BYTES;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETCWD) {
+        /* getcwd(buf, size): a NUL-terminated path back, count-truth — the
+         * return is the bytes written. size 0 is EINVAL and a NULL buffer is
+         * EFAULT at the first trap; the clamp is LINUX_STR_REPLY_CAP, the
+         * same bound the sidecar applies. */
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[0];
+        p.len  = args[1] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[1] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_READLINK) {
+        /* readlink(path, buf, bufsiz): the target WITHOUT a NUL, count-truth
+         * like read. bufsiz 0 is EINVAL, a NULL buffer EFAULT; the path
+         * itself rides the path plan below. */
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[1];
+        p.len  = args[2] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[2] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETRANDOM) {
+        /* getrandom(buf, buflen, flags): buflen bytes back, count-truth. A
+         * zero length plans nothing (Linux returns 0 without touching the
+         * buffer, so a NULL buffer is legal there). */
+        if (args[1] == 0) return p;
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[0];
+        p.len  = args[1] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[1] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_CLOCK_GETTIME) {
         /* clock_gettime(clockid, tp) — one struct timespec back. The
          * out-pointer is args[1] and the shape is fixed (16 bytes: tv_sec
@@ -1200,7 +1272,7 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
     p.refuse = 0;
     if (num != LINUX_RENAME && num != LINUX_OPEN && num != LINUX_OPENAT &&
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
-        num != LINUX_MKDIR) {
+        num != LINUX_MKDIR && num != LINUX_READLINK) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
@@ -1357,6 +1429,9 @@ int linux_reply_zero_ok(uint64_t num)
 {
     if (num == LINUX_READ || num == LINUX_GETDENTS64 ||
         num == LINUX_RECVFROM) return 1;
+    /* readv over a zero-length iovec is read(…, 0): a success that owes no
+     * bytes, and the probe's own measured shape. */
+    if (num == LINUX_READV) return 1;
     /* sigaltstack(&new, NULL) is a legal install with no old-stack
      * out-pointer: the reply owes no struct and is STATUS_OK with zero
      * payload. When args[1] is non-NULL the sidecar returns the 24-byte
@@ -1394,8 +1469,15 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     /* stat/lstat: success with EXACTLY the compact Stat — a payload the
      * serializer cannot parse is a protocol break, refused before any
      * byte is written (the twin of service()'s own bound). */
-    if (num == LINUX_STAT || num == LINUX_LSTAT)
+    if (num == LINUX_STAT || num == LINUX_LSTAT || num == LINUX_FSTAT)
         return ret == 0 && n == LINUX_STAT_PAYLOAD_BYTES;
+    /* The count-truth answers of the Python census's rows: getcwd and
+     * readlink return the bytes they wrote (getcwd includes the NUL),
+     * readv returns the bytes it gathered, getrandom the bytes it made —
+     * the payload IS the count, exactly as read's rule states it. */
+    if (num == LINUX_GETCWD || num == LINUX_READLINK ||
+        num == LINUX_READV || num == LINUX_GETRANDOM)
+        return ret == (uint64_t)n;
     /* getdents64: success; the byte count the child sees is the
      * KERNEL's packing result, never the sidecar's number — so ret is 0
      * here and the deliver overwrites rax with what was packed. */

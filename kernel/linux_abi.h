@@ -192,6 +192,27 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
 #define LINUX_CLOCK_GETTIME   228u
 #define LINUX_TIMESPEC_BYTES  16u
 
+/* ─── The Python census's ten rows (boot probe: e7_abi_rows_probe.S) ──────
+ * Each number below has a sidecar arm (user/sidecar/src/linux.rs) and, where
+ * the caller's out-pointer gets bytes back, a reply plan here. The rows say
+ * WHERE the semantics live; these constants let the kernel plan the answer's
+ * shape without naming a raw number twice. */
+#define LINUX_FSTAT           5u            /* stat of an open descriptor   */
+#define LINUX_IOCTL           16u           /* TCGETS on the console only   */
+#define LINUX_TCGETS          0x5401u
+#define LINUX_TERMIOS_BYTES   60u           /* musl's struct termios        */
+#define LINUX_READV           19u           /* ONE iovec (the v1 shape)     */
+#define LINUX_GETCWD          79u
+#define LINUX_READLINK        89u
+#define LINUX_GETUID          102u
+#define LINUX_GETGID          104u
+#define LINUX_GETEUID         107u
+#define LINUX_GETEGID         108u
+#define LINUX_GETRANDOM       318u
+/* The one cap both string replies share: a getcwd or readlink answer longer
+ * than this is clamped, and the sidecar's own bound is the same number. */
+#define LINUX_STR_REPLY_CAP   256u
+
 /* Is this address legal as a task's FS base? User-canonical — bits 63..47
  * all zero, one unsigned compare for a 48-bit user VA. 0 is legal
  * (refusing it would invent a rule no Linux kernel has). The kernel
