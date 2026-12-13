@@ -21,6 +21,27 @@
 #     The E7 image contract has no opinion about files beside the binary; the
 #     tenant's bundle is where they travel.
 #
+# ─── Two arenas, and why the build needs the larger one ───────────────────
+# `musl-mallocng-aerosls.patch` moves mallocng's group spans into a static
+# .bss arena, because the guest cannot back a fresh mmap or a break change
+# with memory. A freed group span is not reused there: musl's own unmapping
+# is what the guest cannot do, and a returned span was measured to corrupt
+# the heap. The build runs whole interpreters as tools — `_freeze_module`
+# and deepfreeze — and those churn through many group spans, so they need
+# much more arena than the guest does. Both guest sizes come from a measured
+# real start-up on the host: musl arena 1,052,672 bytes and pymalloc pool
+# 1,064,960 bytes at exit, each rounded up to 1.25 MiB in its patch default.
+# This script builds the toolchain and the tools with 512 MiB and 64 MiB for
+# the tool run (steps 1 and 2), then rebuilds musl and obmalloc.o from the
+# same patched sources with the patch defaults and relinks only `python`
+# (step 3), so the shipped binary carries the guest pools. Nothing here
+# edits a patch.
+#
+# A second guest-only change is `cpython-obmalloc-aerosls.patch`: pymalloc's
+# 1 MiB arenas come from a static .bss pool instead of mmap, because the
+# child's map span is 15 MiB and start-up needs more arenas than that. Both
+# patches are the source of the shipped binary.
+#
 # ─── Network, and why that is stated up front ──────────────────────────────
 # This downloads musl and the CPython source. It is a HOST build step, run by a
 # person, not by CI: there is no vendored CPython in this tree and no intention
@@ -38,15 +59,31 @@
 # Env:   PYTHON_VERSION     CPython release (default 3.12.7)
 #        PYTHON_BUILD_DIR   work + install root (default build/python)
 #        JOBS               make -j (default 2: the build host has 6 GiB)
+#        BUILD_ARENA_MIB    .bss musl arena for the build-time tools (512)
+#        BUILD_POOL_MIB     .bss pymalloc pool for the build-time tools (64)
 #
 # Exit: 0 built, 1 the build failed, 2 a tool is missing or a download failed.
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 
+# Absolute repo root: a later step cds into the source tree, and the patches
+# are named by their repo-relative path.
+REPO=$(pwd -P)
 V=${PYTHON_VERSION:-3.12.7}
 W=${PYTHON_BUILD_DIR:-build/python}
 JOBS=${JOBS:-2}
 MUSL_V=1.2.5
+# Step 1 and step 3 differ only in this number; see "Two arenas" above.
+BUILD_ARENA_MIB=${BUILD_ARENA_MIB:-512}
+BUILD_ARENA=$((BUILD_ARENA_MIB*1024*1024))
+# Both pools have a smaller GUEST size in their patch. Measured on the host
+# for a real start-up (`-S -c "print(1)"`): musl arena 1,052,672 bytes and
+# pymalloc pool 1,064,960 bytes in use at exit. Each patch default is 1.25 MiB
+# (the measurement rounded up to the next 256 KiB). The build-time tools run
+# whole interpreters and need far more: deepfreeze used about 9 MiB of pool
+# before a 32 MiB musl arena filled.
+BUILD_POOL_MIB=${BUILD_POOL_MIB:-64}
+BUILD_POOL=$((BUILD_POOL_MIB*1024*1024))
 
 for t in gcc make curl tar; do
     command -v "$t" >/dev/null || {
@@ -70,10 +107,19 @@ if [ ! -x "$MUSL_PREFIX/bin/musl-gcc" ]; then
     [ -f "$tgz" ] || curl -fsSL -o "$tgz" "https://musl.libc.org/releases/musl-$MUSL_V.tar.gz" || {
         echo "FAIL: could not download musl $MUSL_V" >&2; exit 2; }
     tar xf "$tgz" -C "$W/src"
+    # AeroSLS E7 (§5.4): mallocng reserves its meta area with PROT_NONE and
+    # then mprotect(RW). The shim's PROT_NONE map backs no frame, so the
+    # mprotect is refused (absent page) and the first malloc returns NULL.
+    # The patch maps the meta area READ|WRITE up front and skips the
+    # mprotect. Reproduced on every rebuild; measured on the boot image.
+    patch -p1 -d "$W/src/musl-$MUSL_V" < runtime/python/musl-mallocng-aerosls.patch || {
+        echo "FAIL: the mallocng patch did not apply" >&2; exit 1; }
     (
         cd "$W/src/musl-$MUSL_V"
         ./configure --prefix="$MUSL_PREFIX" --disable-shared
-        make -j"$JOBS"
+        # The larger arena is for the tools this script runs in step 2, not
+        # for the guest binary; step 3 rebuilds musl without this override.
+        make -j"$JOBS" CFLAGS="-DAOSL_ARENA_BYTES=$BUILD_ARENA"
         make install
     )
 fi
@@ -101,13 +147,25 @@ chmod +x "$CC_MUSL"
 tgz="$W/dl/Python-$V.tgz"
 [ -f "$tgz" ] || curl -fsSL -o "$tgz" "https://www.python.org/ftp/python/$V/Python-$V.tgz" || {
     echo "FAIL: could not download CPython $V" >&2; exit 2; }
-[ -d "$W/src/Python-$V" ] || tar xf "$tgz" -C "$W/src"
+if [ ! -d "$W/src/Python-$V" ]; then
+    tar xf "$tgz" -C "$W/src"
+    # AeroSLS E7: pymalloc's 1 MiB arenas come from a static .bss pool, not
+    # from mmap. The guest cannot back a fresh map with frames, and the child's
+    # map span is 15 MiB, so start-up ran out of arenas. Freed arenas go on a
+    # free list, so the pool holds the peak working set. The pool's size is
+    # the patch default (guest) or $BUILD_POOL for the tools; the kernel maps
+    # every .bss page to a frame at load, so the guest cannot carry a large
+    # one. See runtime/python/cpython-obmalloc-aerosls.patch.
+    patch -p1 -d "$W/src/Python-$V" \
+        < runtime/python/cpython-obmalloc-aerosls.patch || {
+        echo "FAIL: the obmalloc patch did not apply" >&2; exit 1; }
+fi
 
 cd "$W/src/Python-$V"
 export CC="$CC_MUSL"
 # -fno-PIE is what keeps the link ET_EXEC; the musl target alone does not pin
 # it (the Rust candidate failed this same way, and needed its own config).
-export CFLAGS="-O2 -fno-PIE"
+export CFLAGS="-O2 -fno-PIE -DAOSL_ARENA_POOL_BYTES=$BUILD_POOL"
 export LDFLAGS="-static"
 # PKG_CONFIG=false: configure's external-library probes (zlib, bzip2, lzma,
 # libffi, expat, uuid, ssl) find the HOST's glibc .pc files and then compile
@@ -134,16 +192,114 @@ PKG_CONFIG=false MODULE_BUILDTYPE=static ./configure \
         echo "FAIL: configure failed — see $W/configure.log" >&2; exit 1; }
 make -j"$JOBS" > "$W/make.log" 2>&1 || {
     echo "FAIL: build failed — see $W/make.log" >&2; exit 1; }
-# SHAREDMODS= is empty on purpose. After the switch above, the ONLY shared modules
-# left are `xxlimited` and `xxlimited_35` — the limited-API template modules,
-# which Setup.stdlib says "must be built as shared modules" and which
-# --disable-test-modules does not drop. Their .so files are therefore absent
-# from a build that refuses shared objects at the linker, and `make install`
-# stops on the first one it cannot stat (measured). Overriding the variable for
-# this one target is narrower than editing the Makefile: nothing in this tree can
-# import a .so anyway, and the templates test a C API, not a workload.
+
+# Install BEFORE the guest relink: `make install` runs the interpreter itself
+# (sysconfig, the shared-module check), and the guest-sized arenas are too
+# small for that work. Step 3 then swaps in the guest arena for the artifact.
+# SHAREDMODS= is empty on purpose. After MODULE_BUILDTYPE=static, the ONLY
+# shared modules left are `xxlimited` and `xxlimited_35` — the limited-API
+# template modules, which Setup.stdlib says "must be built as shared modules"
+# and which --disable-test-modules does not drop. Their .so files are
+# therefore absent from a build that refuses shared objects at the linker,
+# and `make install` stops on the first one it cannot stat (measured).
+# Overriding the variable for this one target is narrower than editing the
+# Makefile: nothing in this tree can import a .so anyway, and the templates
+# test a C API, not a workload.
 make install SHAREDMODS= > "$W/install.log" 2>&1 || {
     echo "FAIL: install failed — see $W/install.log" >&2; exit 1; }
 
+# ─── 2b. Record the interpreter's own link command, once ───────────────────
+# Step 3 must relink `python` with the guest pools without letting make build
+# anything else: the freeze tools and the frozen modules cannot run on
+# guest-size arenas (measured: MemoryError at Python/frozen_modules/abc.h).
+# So ask make NOW, while the tree is complete and every other target is up to
+# date, what it would do to build the one missing target. A dry run in that
+# state prints the link command and nothing else; anything else means the
+# tree is not up to date, and the script stops rather than linking whatever
+# the log happened to say last.
+LINK_FILE="$W/link-python.cmd"
+(
+    cd "$W/src/Python-$V"
+    rm -f python
+    make -n python > "$LINK_FILE" 2>&1
+) || { echo "FAIL: could not ask make for the python link command" >&2; exit 1; }
+link_cmd=$(grep -v '^[[:space:]]*rm -f' "$LINK_FILE" | grep '[^[:space:]]' || true)
+link_lines=$(printf '%s\n' "$link_cmd" | grep -c '[^[:space:]]' || true)
+[ "$link_lines" = 1 ] || {
+    echo "FAIL: $LINK_FILE holds $link_lines commands, not one — the tree is not" >&2
+    echo "      up to date, so the link cannot be taken from it. First lines:" >&2
+    sed -n '1,4p' "$LINK_FILE" >&2
+    exit 1; }
+case "$link_cmd" in
+    *' -o python '*|*' -o python') ;;
+    *) echo "FAIL: the recorded command does not link python: $LINK_FILE" >&2; exit 1; ;;
+esac
+case "$link_cmd" in
+    *' -c '*|*_freeze_module*)
+        echo "FAIL: the recorded command compiles or relinks a tool: $LINK_FILE" >&2
+        exit 1; ;;
+esac
+sh -n -c "$link_cmd" 2>/dev/null || {
+    echo "FAIL: the recorded command is not a valid shell command" >&2; exit 1; }
+# Every object it names must exist, so a moved or deleted .o is caught here.
+for o in $link_cmd; do
+    case "$o" in
+        *.o) [ -f "$W/src/Python-$V/$o" ] || {
+            echo "FAIL: the link command names a missing object: $o" >&2; exit 1; } ;;
+    esac
+done
+
+# ─── 3. The guest arenas, and the relink that puts them in the interpreter ─
+# Everything so far carries the build-time sizes ($BUILD_ARENA and
+# $BUILD_POOL), which the freeze tools need. The guest cannot back that much
+# .bss with frames, so both sides are rebuilt from the SAME patched sources
+# with the patch defaults, and only `python` is relinked. Every other object
+# file stays, so no CPython source is compiled twice and the shipped binary
+# comes from the two patches alone.
+(
+    cd "$W/src/musl-$MUSL_V"
+    make clean > /dev/null 2>&1 || true
+    ./configure --prefix="$MUSL_PREFIX" --disable-shared \
+        > "$W/configure-musl-guest.log" 2>&1
+    make -j"$JOBS" >> "$W/make-musl-guest.log" 2>&1
+    make install >> "$W/install-musl-guest.log" 2>&1
+) || { echo "FAIL: musl rebuild with the guest arena failed" >&2; exit 1; }
+# The guest pool size lives in the patch, so read it from there rather than
+# repeating the number: configure baked -DAOSL_ARENA_POOL_BYTES=$BUILD_POOL
+# into the tree's CFLAGS, and the only way to undo that for one object is to
+# give the define again, later on the command line.
+GUEST_POOL=$(grep -m1 '^+#define AOSL_ARENA_POOL_BYTES' \
+    "$REPO/runtime/python/cpython-obmalloc-aerosls.patch" \
+    | sed 's/^+#define AOSL_ARENA_POOL_BYTES //')
+[ -n "$GUEST_POOL" ] || {
+    echo "FAIL: no AOSL_ARENA_POOL_BYTES default in the obmalloc patch" >&2; exit 1; }
+# The patch writes it as (1280*1024); the shell evaluates that to plain bytes,
+# because an unquoted `(` in a compile command is a syntax error for sh.
+GUEST_POOL=$((GUEST_POOL))
+(
+    cd "$W/src/Python-$V"
+    # The pool size is a compile-time constant: obmalloc.o is the one object
+    # that carries it, so it alone is rebuilt without the build-time define.
+    rm -f Objects/obmalloc.o python
+    make -j"$JOBS" Objects/obmalloc.o \
+        CFLAGS="-O2 -fno-PIE -DAOSL_ARENA_POOL_BYTES=$GUEST_POOL" \
+        >> "$W/make-guest-pool.log" 2>&1
+    sh -c "$link_cmd" >> "$W/link-python.log" 2>&1
+) || { echo "FAIL: could not relink python against the guest arenas" >&2; exit 1; }
+# A relink that silently kept the build-time arena would look fine and then
+# fail on the guest, so the .bss size is checked here.
+# Both pools are the measured guest sizes here, so the whole .bss is a few
+# MiB; the build-time sizes would be 512 MiB and 64 MiB. 8 MiB is the line
+# between them, with room for the rest of CPython's .bss.
+bss=$(size "$W/src/Python-$V/python" | awk 'NR==2{print $3}')
+[ "${bss:-0}" -lt $((8*1024*1024)) ] || {
+    echo "FAIL: python .bss is ${bss:-?} bytes — a build-time pool is still in it" >&2
+    exit 1; }
+# The shipped artifact: the untracked copy the image build embeds.
+ABI=$(echo "$V" | cut -d. -f1,2)
+strip -o "$W/python$ABI.stripped" "$W/src/Python-$V/python" || {
+    echo "FAIL: could not write $W/python$ABI.stripped" >&2; exit 1; }
+
 echo "built $W/prefix/bin/python$V"
+echo "stripped $W/python$ABI.stripped (.bss ${bss:-?} bytes, guest arena)"
 echo "next: bash tools/python_image_check.sh"
