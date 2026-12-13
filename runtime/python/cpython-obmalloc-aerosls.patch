@@ -1,0 +1,88 @@
+--- a/Objects/obmalloc.c
++++ b/Objects/obmalloc.c
+@@ -127,6 +127,59 @@
+ #  endif
+ #endif
+ 
++/* AeroSLS E7: pymalloc's arenas come from this static .bss pool instead of
++ * a fresh mmap. The guest cannot back a new map with frames, and the sidecar
++ * gives the child one 15 MiB span for maps. An arena the interpreter frees
++ * goes on a free list and is reused, so the pool holds the peak working set,
++ * not every arena ever taken.
++ *
++ * The default is the GUEST pool, measured on the host: a real start-up
++ * (`-S -c "print(1)"`) ends with 1,064,960 bytes of this pool in use, and
++ * the kernel maps every .bss page to a frame at load. runtime/python/
++ * build.sh compiles the build-time tools with a larger
++ * -DAOSL_ARENA_POOL_BYTES (deepfreeze runs a whole interpreter and needs
++ * about 9 MiB), then relinks the shipped binary with this default. */
++#ifndef AOSL_ARENA_POOL_BYTES
++#define AOSL_ARENA_POOL_BYTES (1280*1024)
++#endif
++static char aosl_arena_pool[AOSL_ARENA_POOL_BYTES] __attribute__((aligned(4096)));
++static size_t aosl_arena_pool_used;
++
++struct aosl_free_arena { struct aosl_free_arena *next; size_t len; };
++static struct aosl_free_arena *aosl_arena_pool_free;
++
++static void *aosl_arena_pool_alloc(size_t n)
++{
++    size_t need = (n + 4095) & ~(size_t)4095;
++    struct aosl_free_arena **pp = &aosl_arena_pool_free;
++    while (*pp) {
++        if ((*pp)->len >= need) {
++            void *p = *pp;
++            *pp = (*pp)->next;
++            return p;
++        }
++        pp = &(*pp)->next;
++    }
++    if (aosl_arena_pool_used > sizeof aosl_arena_pool
++        || need > sizeof aosl_arena_pool - aosl_arena_pool_used)
++        return NULL;
++    void *p = aosl_arena_pool + aosl_arena_pool_used;
++    aosl_arena_pool_used += need;
++    return p;
++}
++
++static void aosl_arena_pool_release(void *p, size_t n)
++{
++    size_t need = (n + 4095) & ~(size_t)4095;
++    struct aosl_free_arena *f;
++    if (!p || need < sizeof *f)
++        return;
++    f = p;
++    f->len = need;
++    f->next = aosl_arena_pool_free;
++    aosl_arena_pool_free = f;
++}
++
+ void *
+ _PyMem_ArenaAlloc(void *Py_UNUSED(ctx), size_t size)
+ {
+@@ -134,12 +187,10 @@
+     return VirtualAlloc(NULL, size,
+                         MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+ #elif defined(ARENAS_USE_MMAP)
+-    void *ptr;
+-    ptr = mmap(NULL, size, PROT_READ|PROT_WRITE,
+-               MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+-    if (ptr == MAP_FAILED)
++    /* AeroSLS E7: .bss pool, not mmap; see aosl_arena_pool above. */
++    void *ptr = aosl_arena_pool_alloc(size);
++    if (ptr == NULL)
+         return NULL;
+-    assert(ptr != NULL);
+     return ptr;
+ #else
+     return malloc(size);
+@@ -158,7 +209,8 @@
+ #ifdef MS_WINDOWS
+     VirtualFree(ptr, 0, MEM_RELEASE);
+ #elif defined(ARENAS_USE_MMAP)
+-    munmap(ptr, size);
++    /* AeroSLS E7: .bss pool; the bytes go back to the pool's free list. */
++    aosl_arena_pool_release(ptr, size);
+ #else
+     free(ptr);
+ #endif

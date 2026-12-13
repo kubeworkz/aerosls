@@ -1,0 +1,101 @@
+--- a/src/malloc/mallocng/malloc.c
++++ b/src/malloc/mallocng/malloc.c
+@@ -39,10 +39,46 @@
+ 
+ struct malloc_context ctx = { 0 };
+ 
++/* AeroSLS E7: mallocng's group spans come from a static .bss arena.
++ * Neither a fresh mmap nor a break change is backed with memory in this
++ * guest; .bss is, because the image loader maps it. A group span is never
++ * handed back to the kernel (free.c is patched to match), so every address
++ * handed out here stays valid for the life of the process. Large blocks
++ * (sizeclass >= 48) keep the kernel map: free and realloc still unmap and
++ * remap those, which is only correct over a real mapping.
++ *
++ * The default below is the GUEST arena. runtime/python/build.sh compiles
++ * musl with a larger -DAOSL_ARENA_BYTES for the build-time tools, because
++ * deepfreeze runs a whole interpreter and a freed span cannot be reused;
++ * it then relinks the shipped binary with this default. 1.25 MiB is the
++ * guest size, measured on the host: a real start-up (`-S -c "print(1)"`)
++ * ends with 1,052,672 bytes of this arena in use, and the kernel maps every
++ * .bss page to a frame at load, so the image's .bss stays as small as it
++ * can. See the pymalloc pool in runtime/python/cpython-obmalloc-aerosls.patch. */
++#ifndef AOSL_ARENA_BYTES
++#define AOSL_ARENA_BYTES (1280*1024)
++#endif
++static unsigned char aosl_arena[AOSL_ARENA_BYTES] __attribute__((aligned(4096)));
++static size_t aosl_arena_used;
++
++static void *aosl_arena_alloc(size_t n)
++{
++	size_t need = (n + 4095) & ~(size_t)4095;
++	void *p;
++	if (aosl_arena_used > AOSL_ARENA_BYTES
++	    || need > AOSL_ARENA_BYTES - aosl_arena_used) return MAP_FAILED;
++	p = aosl_arena + aosl_arena_used;
++	aosl_arena_used += need;
++	return p;
++}
++
+ struct meta *alloc_meta(void)
+ {
+ 	struct meta *m;
+ 	unsigned char *p;
++	/* AeroSLS E7 step 1: the mallocng meta area, in .bss. */
++	static unsigned char aosl_meta_pool[128*1024] __attribute__((aligned(4096)));
++	static size_t aosl_meta_pool_used;
+ 	if (!ctx.init_done) {
+ #ifndef PAGESIZE
+ 		ctx.pagesize = get_page_size();
+@@ -79,12 +115,20 @@
+ 		}
+ 		if (!ctx.avail_meta_area_count) {
+ 			size_t n = 2UL << ctx.meta_alloc_shift;
+-			p = mmap(0, n*pagesize, PROT_NONE,
+-				MAP_PRIVATE|MAP_ANON, -1, 0);
++			/* AeroSLS E7 step 1: the meta area comes from a static
++			 * .bss pool, not a fresh mmap. A new map cannot be
++			 * backed with frames in this guest; .bss pages can,
++			 * because the ELF loader maps them with the image. */
++			size_t aosl_need = n*pagesize;
++			if (aosl_meta_pool_used + aosl_need > sizeof aosl_meta_pool)
++				return 0;
++			p = aosl_meta_pool + aosl_meta_pool_used;
++			aosl_meta_pool_used += aosl_need;
+ 			if (p==MAP_FAILED) return 0;
+ 			ctx.avail_meta_areas = p + pagesize;
+ 			ctx.avail_meta_area_count = (n-1)*(pagesize>>12);
+ 			ctx.meta_alloc_shift++;
++			need_unprotect = 0;
+ 		}
+ 		p = ctx.avail_meta_areas;
+ 		if ((uintptr_t)p & (pagesize-1)) need_unprotect = 0;
+@@ -246,7 +290,7 @@
+ 			}
+ 		}
+ 
+-		p = mmap(0, needed, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
++		p = aosl_arena_alloc(needed);
+ 		if (p==MAP_FAILED) {
+ 			free_meta(m);
+ 			return 0;
+--- a/src/malloc/mallocng/free.c
++++ b/src/malloc/mallocng/free.c
+@@ -21,8 +21,15 @@
+ 	if (g->maplen) {
+ 		step_seq();
+ 		record_seq(sc);
+-		mi.base = g->mem;
+-		mi.len = g->maplen*4096UL;
++		/* AeroSLS E7: only a large block (sizeclass >= 48) is a real
++		 * kernel map. A group span is .bss arena memory, so it is not
++		 * handed back to be unmapped. The arena is a bump allocator: a
++		 * freed group span is not reused (measured: both a free list and
++		 * keeping the group corrupt the heap), it is simply leaked. */
++		if (sc >= 48) {
++			mi.base = g->mem;
++			mi.len = g->maplen*4096UL;
++		}
+ 	} else {
+ 		void *p = g->mem;
+ 		struct meta *m = get_meta(p);
