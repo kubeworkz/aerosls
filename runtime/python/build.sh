@@ -102,26 +102,39 @@ mkdir -p "$W/dl" "$W/src"
 # triplet") — measured, on this host. A musl built from source reports no
 # multiarch at all, which is the condition that check wants.
 MUSL_PREFIX="$W/toolchain"
-if [ ! -x "$MUSL_PREFIX/bin/musl-gcc" ]; then
+MUSL_SRC="$W/src/musl-$MUSL_V"
+# Step 3 rebuilds this same toolchain with the guest arena, so a later run
+# finds a musl that is too small for the build-time tools. The marker names
+# the arena the installed libc.a was built with; a mismatch means step 1
+# must rebuild it, or step 2's tools would run on guest-size memory.
+MUSL_MARK="$MUSL_PREFIX/.aosl-arena-bytes"
+if [ ! -x "$MUSL_PREFIX/bin/musl-gcc" ] \
+    || [ "$(cat "$MUSL_MARK" 2>/dev/null)" != "$BUILD_ARENA" ]; then
     tgz="$W/dl/musl-$MUSL_V.tar.gz"
     [ -f "$tgz" ] || curl -fsSL -o "$tgz" "https://musl.libc.org/releases/musl-$MUSL_V.tar.gz" || {
         echo "FAIL: could not download musl $MUSL_V" >&2; exit 2; }
-    tar xf "$tgz" -C "$W/src"
+    [ -d "$MUSL_SRC" ] || tar xf "$tgz" -C "$W/src"
     # AeroSLS E7 (§5.4): mallocng reserves its meta area with PROT_NONE and
     # then mprotect(RW). The shim's PROT_NONE map backs no frame, so the
     # mprotect is refused (absent page) and the first malloc returns NULL.
     # The patch maps the meta area READ|WRITE up front and skips the
     # mprotect. Reproduced on every rebuild; measured on the boot image.
-    patch -p1 -d "$W/src/musl-$MUSL_V" < runtime/python/musl-mallocng-aerosls.patch || {
-        echo "FAIL: the mallocng patch did not apply" >&2; exit 1; }
+    # A tree that already carries the patch is not patched twice.
+    if ! grep -q 'aosl_arena_alloc' "$MUSL_SRC/src/malloc/mallocng/malloc.c"; then
+        patch -p1 -d "$MUSL_SRC" < runtime/python/musl-mallocng-aerosls.patch || {
+            echo "FAIL: the mallocng patch did not apply" >&2; exit 1; }
+    fi
     (
-        cd "$W/src/musl-$MUSL_V"
+        cd "$MUSL_SRC"
+        make clean > /dev/null 2>&1 || true
         ./configure --prefix="$MUSL_PREFIX" --disable-shared
         # The larger arena is for the tools this script runs in step 2, not
-        # for the guest binary; step 3 rebuilds musl without this override.
+        # for the guest binary; step 3 builds the guest arena in the source
+        # tree without this override.
         make -j"$JOBS" CFLAGS="-DAOSL_ARENA_BYTES=$BUILD_ARENA"
         make install
-    )
+    ) || { echo "FAIL: the musl toolchain build failed" >&2; exit 1; }
+    printf '%s\n' "$BUILD_ARENA" > "$MUSL_MARK"
 fi
 # ─── 1b. A CC wrapper that hides the host's multiarch ──────────────────────
 # CPython's configure takes the platform triplet from its preprocessor check
@@ -181,6 +194,14 @@ export LDFLAGS="-static"
 # supported" from a binary that looked finished (measured). The build type is
 # an environment variable in configure.ac (`MODULE_BUILDTYPE=${MODULE_BUILDTYPE:-
 # shared}`), so it is set here rather than patched into Setup.stdlib.
+# Both guest sizes are compiled into one object or one library, and step 3
+# leaves them in place: the musl arena in the toolchain's libc.a (swapped back
+# after step 3's link) and pymalloc's pool in Objects/obmalloc.o. The tools
+# need the BUILD sizes, so a stale guest pool makes deepfreeze die with
+# MemoryError (measured). Drop the binaries and that one object; make then
+# relinks them and recompiles obmalloc.o with the configure CFLAGS.
+rm -f python Programs/_bootstrap_python Programs/_freeze_module \
+    Objects/obmalloc.o
 PKG_CONFIG=false MODULE_BUILDTYPE=static ./configure \
     --prefix="$W/prefix" \
     --disable-shared \
@@ -190,21 +211,24 @@ PKG_CONFIG=false MODULE_BUILDTYPE=static ./configure \
     --with-system-expat=no \
     > "$W/configure.log" 2>&1 || {
         echo "FAIL: configure failed — see $W/configure.log" >&2; exit 1; }
-make -j"$JOBS" > "$W/make.log" 2>&1 || {
+# SHAREDMODS=: after MODULE_BUILDTYPE=static, the only shared modules in
+# Setup.stdlib are `xxlimited` and `xxlimited_35`, which it marks as "must be
+# built as shared modules", and --disable-test-modules does not drop them.
+# A shared object cannot be made against this static, non-PIC musl libc: the
+# link stops with "relocation R_X86_64_32 against __stack_chk_guard can not be
+# used when making a shared object" (measured, on this tree). Nothing in this
+# ABI can load a .so (D3), so both are left out of the build rather than
+# linked; `make install` then has no missing .so to stat.
+make -j"$JOBS" SHAREDMODS= > "$W/make.log" 2>&1 || {
     echo "FAIL: build failed — see $W/make.log" >&2; exit 1; }
 
 # Install BEFORE the guest relink: `make install` runs the interpreter itself
 # (sysconfig, the shared-module check), and the guest-sized arenas are too
 # small for that work. Step 3 then swaps in the guest arena for the artifact.
-# SHAREDMODS= is empty on purpose. After MODULE_BUILDTYPE=static, the ONLY
-# shared modules left are `xxlimited` and `xxlimited_35` — the limited-API
-# template modules, which Setup.stdlib says "must be built as shared modules"
-# and which --disable-test-modules does not drop. Their .so files are
-# therefore absent from a build that refuses shared objects at the linker,
-# and `make install` stops on the first one it cannot stat (measured).
-# Overriding the variable for this one target is narrower than editing the
-# Makefile: nothing in this tree can import a .so anyway, and the templates
-# test a C API, not a workload.
+# SHAREDMODS= again, for the same two modules: the variable is text in the
+# Makefile, so it is passed to every make call that would build or install
+# them. Nothing in this tree can import a .so anyway, and the templates test
+# a C API, not a workload.
 make install SHAREDMODS= > "$W/install.log" 2>&1 || {
     echo "FAIL: install failed — see $W/install.log" >&2; exit 1; }
 
@@ -256,14 +280,21 @@ done
 # with the patch defaults, and only `python` is relinked. Every other object
 # file stays, so no CPython source is compiled twice and the shipped binary
 # comes from the two patches alone.
+# The guest arena is built into the source tree's libc.a only. The installed
+# toolchain keeps its build-size libc.a, because the build tools need it: a
+# swapped-in guest libc.a made deepfreeze die with MemoryError. So the guest
+# libc.a is put in place for the one relink and taken out again after it. A
+# `make install` here would replace the specs and headers as well; the link
+# needs none of them.
 (
-    cd "$W/src/musl-$MUSL_V"
+    cd "$MUSL_SRC"
     make clean > /dev/null 2>&1 || true
     ./configure --prefix="$MUSL_PREFIX" --disable-shared \
         > "$W/configure-musl-guest.log" 2>&1
-    make -j"$JOBS" >> "$W/make-musl-guest.log" 2>&1
-    make install >> "$W/install-musl-guest.log" 2>&1
+    make -j"$JOBS" > "$W/make-musl-guest.log" 2>&1
 ) || { echo "FAIL: musl rebuild with the guest arena failed" >&2; exit 1; }
+cp "$MUSL_PREFIX/lib/libc.a" "$W/libc-build-arena.a"
+cp "$MUSL_SRC/lib/libc.a" "$MUSL_PREFIX/lib/libc.a"
 # The guest pool size lives in the patch, so read it from there rather than
 # repeating the number: configure baked -DAOSL_ARENA_POOL_BYTES=$BUILD_POOL
 # into the tree's CFLAGS, and the only way to undo that for one object is to
@@ -285,7 +316,9 @@ GUEST_POOL=$((GUEST_POOL))
         CFLAGS="-O2 -fno-PIE -DAOSL_ARENA_POOL_BYTES=$GUEST_POOL" \
         >> "$W/make-guest-pool.log" 2>&1
     sh -c "$link_cmd" >> "$W/link-python.log" 2>&1
-) || { echo "FAIL: could not relink python against the guest arenas" >&2; exit 1; }
+) || { cp "$W/libc-build-arena.a" "$MUSL_PREFIX/lib/libc.a"
+       echo "FAIL: could not relink python against the guest arenas" >&2; exit 1; }
+cp "$W/libc-build-arena.a" "$MUSL_PREFIX/lib/libc.a"
 # A relink that silently kept the build-time arena would look fine and then
 # fail on the guest, so the .bss size is checked here.
 # Both pools are the measured guest sizes here, so the whole .bss is a few
