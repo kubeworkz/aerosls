@@ -1,8 +1,3 @@
-# NOT the active choice -- Dave already runs nginx in front of
-# aerosls.kubeworkz.io, with the domain on Cloudflare (Full strict SSL mode).
-# See deploy/nginx-aerosls.conf instead, which fits that existing setup.
-# Left here only as a reference/alternative if this ever migrates off nginx.
-#
 # AeroSLS — TLS-terminating reverse proxy (Architectural Phase 5)
 # docs/AeroSLS-Architectural-MVP-Roadmap-v0.1.md
 #
@@ -12,9 +7,13 @@
 # `make bundle`) and the /api/* routes from that same port -- see net/http.c's
 # own comment on the GET-route bearer-token gate, which explicitly carves out
 # "everything NOT under /api/ (the compiled-in Navigator SPA bundle...)" as
-# public. So port 3001 is the single real production backend; nothing in the
-# kernel itself needs to change -- it keeps speaking plain HTTP exactly as
-# today, same as every other phase in this roadmap left it doing.
+# public. Port 3001 is node 1, the single default backend.
+#
+# The live cluster also runs nodes 2-4 on localhost:3002-3004. The browser
+# addresses a selected node as /node/<id>/api/... (slsos-sim
+# src/lib/apiFetch.ts); the /node/<id> blocks below strip that prefix and
+# forward to the chosen node's kernel, matching the dev server's node proxy
+# in slsos-sim/server.ts. Requests outside /node/<id>/ keep going to node 1.
 #
 # localhost:3000 (the Node/Express dev proxy, server.ts) is NOT fronted here
 # on purpose: it's a local hot-reload dev convenience against a locally-
@@ -28,7 +27,30 @@
 #   request to the domain below -- no separate certbot step needed.
 
 aerosls.kubeworkz.io {
-	reverse_proxy localhost:3001
+	# Multi-node panel routing: /node/<id>/... -> that node's kernel,
+	# prefix stripped. The trailing /* path matcher also covers the
+	# /node/<id>/api/... and /node/<id>/auth/... routes the panel calls.
+	handle /node/1/* {
+		uri strip_prefix /node/1
+		reverse_proxy localhost:3001
+	}
+	handle /node/2/* {
+		uri strip_prefix /node/2
+		reverse_proxy localhost:3002
+	}
+	handle /node/3/* {
+		uri strip_prefix /node/3
+		reverse_proxy localhost:3003
+	}
+	handle /node/4/* {
+		uri strip_prefix /node/4
+		reverse_proxy localhost:3004
+	}
+
+	# Everything else (SPA bundle and default API calls) stays on node 1.
+	handle {
+		reverse_proxy localhost:3001
+	}
 
 	# Standard security headers a reverse-proxy layer is the natural place
 	# to add, independent of anything in the kernel itself.
