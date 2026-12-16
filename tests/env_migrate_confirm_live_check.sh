@@ -742,7 +742,7 @@ while :; do
         # 'echo' and merely contains the token, so only the shell's own
         # output (possibly carrying the '$ ' prompt on its front) counts --
         # the same whole-line rule env_checkpoint_restore_check.sh pins.
-        if grep -qE "^(${MARKER}|\\\$ ${MARKER})\$" "$CONS_TR" 2>/dev/null; then
+        if grep -qE "^(${MARKER}|\\\$ ${MARKER}|root@aerosls:[^ ]*# ${MARKER})\$" "$CONS_TR" 2>/dev/null; then
             heard=1; break
         fi
     fi

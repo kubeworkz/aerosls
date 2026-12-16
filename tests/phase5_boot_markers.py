@@ -182,6 +182,12 @@ def classify(path):
     # of the log by the guard killing QEMU mid-write.
     prompt = 0
     torn = 0
+    # Linux-style prompt: `root@aerosls:<cwd># ` at the start of a line.
+    for m in re.finditer(rb"(?m)^root@aerosls:[^\n]*", d):
+        prompt = 1
+        if b"# " not in m.group(0)[len(b"root@aerosls:"):]:
+            torn = 1
+    # Legacy '$ ' prompt, kept for older logs and the smoke fixtures.
     for m in re.finditer(rb"\$ ?", d):
         i = m.start()
         if i == 0 or d[i - 1:i] == b"\n":

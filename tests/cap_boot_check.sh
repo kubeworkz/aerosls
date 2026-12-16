@@ -138,7 +138,7 @@ done
     exit 1
 }
 
-# Wait for the Phase-5 POSIX shell prompt ('$ ') before typing.
+# Wait for the Phase-5 POSIX shell prompt ('root@aerosls:<cwd># ') before typing.
 #
 # 900 s, not 300: this boot reaches the prompt at a MEASURED 152 s, 237 s,
 # ~300 s and 430 s on this WSL/KVM host (banner 6-10 s, ~2300-2500 serial
@@ -171,7 +171,7 @@ done
 # window is only justified because the boot was measured finishing inside it.
 saw_prompt=0
 for i in $(seq 1 900); do
-    if [ -f boot_cap.log ] && grep -aqF '$ ' boot_cap.log 2>/dev/null; then
+    if [ -f boot_cap.log ] && grep -aqE 'root@aerosls:[^ ]*# ' boot_cap.log 2>/dev/null; then
         saw_prompt=1
         break
     fi

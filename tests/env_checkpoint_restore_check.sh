@@ -1374,8 +1374,8 @@ contents_write() {  # contents_write <out.json> <transcript> — extract the two
 import json, os, re, sys
 p, tr = sys.argv[1], sys.argv[2]
 txt = open(tr, encoding="utf-8", errors="replace").read() if os.path.isfile(tr) else ""
-m = re.search(r"(?m)^(?:\$ *)*(P1A-FILE-[0-9a-f]+)$", txt)
-n = re.search(r"(?m)^(?:\$ *)*(P1A-VAR-[0-9a-f]+)$", txt)
+m = re.search(r"(?m)^(?:(?:\$ *|root@aerosls:[^ \n]*# *))*(P1A-FILE-[0-9a-f]+)$", txt)
+n = re.search(r"(?m)^(?:(?:\$ *|root@aerosls:[^ \n]*# *))*(P1A-VAR-[0-9a-f]+)$", txt)
 json.dump({"ok": True,
            "file_bytes": m.group(1) if m else "",
            "var_value":  n.group(1) if n else ""},
@@ -1415,7 +1415,7 @@ cons_send "$ENV_ID" "echo $FILE_TOK > /tmp/p1a.txt" || \
 cons_send "$ENV_ID" "cat /tmp/p1a.txt" || boot_fail "cat never queued"
 cons_send "$ENV_ID" 'echo $P1A_VAR'    || boot_fail "echo never queued"
 if ! cons_poll "$ENV_ID" "$WD/console1.txt" 60 \
-        '^(\$ )*'"${FILE_TOK}"'$' '^(\$ )*'"${VAR_TOK}"'$'; then
+        '^((\$ )|(root@aerosls:[^ ]*# ))*'"${FILE_TOK}"'$' '^((\$ )|(root@aerosls:[^ ]*# ))*'"${VAR_TOK}"'$'; then
     boot_fail "the contents did not read back through the console before the checkpoint (tail: $(tail -c 300 "$WD/console1.txt" 2>/dev/null))"
 fi
 contents_write "$WD/contents_pre.json" "$WD/console1.txt"
@@ -1542,7 +1542,7 @@ if [ -n "${NEW_ENV:-}" ] && [ "$NEW_ENV" != "0" ]; then
     # console answers with nothing, and the EMPTY transcript is precisely the
     # evidence B10/B11 turn red on.
     cons_poll "$NEW_ENV" "$WD/console2.txt" 60 \
-        '^(\$ )*'"${FILE_TOK}"'$' '^(\$ )*'"${VAR_TOK}"'$' || \
+        '^((\$ )|(root@aerosls:[^ ]*# ))*'"${FILE_TOK}"'$' '^((\$ )|(root@aerosls:[^ ]*# ))*'"${VAR_TOK}"'$' || \
         note "L11. the contents did not both read back within 60s — the transcript is the evidence B10/B11 will judge"
     api "$WD/repause.json" -X POST -d "{\"partition_id\":$PID}" "$BASE/api/partition/pause" || true
     ok "L11. the file and the variable were read back through env $NEW_ENV's own console (the transcript is the claim)"

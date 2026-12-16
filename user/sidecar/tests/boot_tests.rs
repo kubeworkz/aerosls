@@ -327,7 +327,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ ",
+        b"root@aerosls:/# ",
         "the shell's first prompt"
     );
     assert_eq!(
@@ -351,21 +351,21 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# ",
         "the pipeline's output, then the next prompt"
     );
 
     // `false` exits 1 silently; the shell tracks it as `$?`.
     console.console_io().push_input(b"false\n");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ hello\n$ $ ");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# ");
 
     // `echo $?` expands the last exit status: 1 from the `false`.
     console.console_io().push_input(b"echo $?\n");
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# ",
         "$? carried false's 1 into the next command"
     );
     assert_eq!(
@@ -382,7 +382,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# ",
         "the redirect kept the payload off the console"
     );
     assert_eq!(
@@ -397,7 +397,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# ",
         "the shell's < redirect fed cat from the rootfs"
     );
 
@@ -408,7 +408,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# ",
         "the batch ran line by line with a single prompt around it"
     );
     assert_eq!(
@@ -425,7 +425,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# ",
         "double quotes grouped the two-word argument through the pipeline"
     );
 
@@ -435,7 +435,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# ",
         "single quotes kept the $? token literal"
     );
 
@@ -445,7 +445,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# ",
         "the backslash-escaped space kept the two words as one argument"
     );
 
@@ -456,7 +456,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# ",
         "quoted spacing arrived at the applet exactly as typed"
     );
 
@@ -466,7 +466,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# ",
         "variable expansion reached the applet through the shell"
     );
 
@@ -479,7 +479,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# ",
         "export's variable set was visible to the next command's expansion"
     );
 
@@ -490,7 +490,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# ",
         "setenv's quoted value survived expansion in the next command"
     );
 
@@ -501,7 +501,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# ",
         "the builtin's usage error became the next $?"
     );
 
@@ -511,7 +511,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# ",
         "export listed the mutated environment in region order"
     );
 
@@ -526,7 +526,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# ",
         "bare commands resolved through the exported PATH (usr/bin hit, /bin fallback)"
     );
 
@@ -543,7 +543,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# ",
         "an unresolvable bare command failed 127 and fed $?"
     );
 
@@ -560,7 +560,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# ",
         "unset removed GREETING: empty expansion and no listing entry"
     );
 
@@ -574,7 +574,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# ",
         "a bare assignment persisted for the next command; unsetenv removed it"
     );
 
@@ -587,7 +587,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# ",
         "an assignment scoped PATH to one command; the shell's PATH was untouched"
     );
 
@@ -604,7 +604,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/# ",
         "grep filtered the pipeline: fixed match, no-match exit 1, dot and star wildcards"
     );
 
@@ -621,7 +621,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$       1       2      12\n$       1       2      16\n$       1       1      30 /etc/passwd\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# ",
         "wc counted through closed pipes and named files: 1/2/12, 1/2/16, and the passwd file"
     );
 
@@ -647,7 +647,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$       1       2      12\n$       1       2      16\n$       1       1      30 /etc/passwd\n$ line-000\n$ 0\n$ root:x:0:0:root:/root:/bin/sh\n$ root:x:0:0:root:/root:/bin/sh\n$ line-498\nline-499\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# ",
         "head exited early on the count (cat woke to EPIPE, $? stayed 0) and tail buffered the window to EOF"
     );
 
@@ -670,7 +670,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$       1       2      12\n$       1       2      16\n$       1       1      30 /etc/passwd\n$ line-000\n$ 0\n$ root:x:0:0:root:/root:/bin/sh\n$ root:x:0:0:root:/root:/bin/sh\n$ line-498\nline-499\n$ fig\n$ pear\napple\n$ apple\ndate\nfig\npear\n$ line-000\nline-001\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# ",
         "grep and head handled multi-line chunks, sort ordered the file lines and the three-stage pipeline's buffered output"
     );
 
@@ -692,7 +692,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$       1       2      12\n$       1       2      16\n$       1       1      30 /etc/passwd\n$ line-000\n$ 0\n$ root:x:0:0:root:/root:/bin/sh\n$ root:x:0:0:root:/root:/bin/sh\n$ line-498\nline-499\n$ fig\n$ pear\napple\n$ apple\ndate\nfig\npear\n$ line-000\nline-001\n$ 1\n2\n3\n4\n5\n$ 3\n4\n5\n$ 2\n4\n6\n8\n$ 1\n2\n3\n$   10000   10000   48894\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# ",
         "seq produced the three range forms, parked against head, and streamed all 10000 lines to wc"
     );
 
@@ -803,7 +803,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ hello\n$ $ 1\n$ $ root:x:0:0:root:/root:/bin/sh\n$ one\ntwo\n$ hello world\n$ $?\n$ hello world\n$ a  b\n$ /bin /root\n$ $ bar\n$ $ hi there\n$ $ 2\n$ PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\n$ $ hello\n$ fallback\n$ $ $ 127\n$ $ \n$ PATH=/bin\nHOME=/home/root\nFOO=bar\n$ $ scoped\n$ PATH=/bin\nHOME=/home/root\n$ hi\n$ $ hello\n$ 1\n$ hello\n$ hello\n$       1       2      12\n$       1       2      16\n$       1       1      30 /etc/passwd\n$ line-000\n$ 0\n$ root:x:0:0:root:/root:/bin/sh\n$ root:x:0:0:root:/root:/bin/sh\n$ line-498\nline-499\n$ fig\n$ pear\napple\n$ apple\ndate\nfig\npear\n$ line-000\nline-001\n$ 1\n2\n3\n4\n5\n$ 3\n4\n5\n$ 2\n4\n6\n8\n$ 1\n2\n3\n$   10000   10000   48894\n$ 1\n2\n3\n4\n5\n$ 1\n2\n3\n4\n5\n$ 1\n2\n3\n$ hi\n$ 0\n$ $ 1\n$ $ 0\n$ $ 1\n$ $ 127\n$ Hello\n$ HELLO\n$ heo\n$ X\nY\nZ\n4\n5\n$ root,x,0,0,root,/root,/bin/sh\n$ hel\n$ ello\n$ ace\n$ b\n$ b:c\n$ c\n$ root\n$ root:0:root\n$ root\nbin\ndaemon\n$ r\nb\nd\n$ $ 2\n$ apple\npear\nfig\n$       2 apple\n      3 pear\n      1 fig\n$ apple\npear\n$ fig\n$       3       3      15\n$ a\nb\na\n$ x\n$       2 a\n      1 b\n      1 a\n$ $ 2\n$ ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/# hi\nroot@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# Hello\nroot@aerosls:/# HELLO\nroot@aerosls:/# heo\nroot@aerosls:/# X\nY\nZ\n4\n5\nroot@aerosls:/# root,x,0,0,root,/root,/bin/sh\nroot@aerosls:/# hel\nroot@aerosls:/# ello\nroot@aerosls:/# ace\nroot@aerosls:/# b\nroot@aerosls:/# b:c\nroot@aerosls:/# c\nroot@aerosls:/# root\nroot@aerosls:/# root:0:root\nroot@aerosls:/# root\nbin\ndaemon\nroot@aerosls:/# r\nb\nd\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# apple\npear\nfig\nroot@aerosls:/#       2 apple\n      3 pear\n      1 fig\nroot@aerosls:/# apple\npear\nroot@aerosls:/# fig\nroot@aerosls:/#       3       3      15\nroot@aerosls:/# a\nb\na\nroot@aerosls:/# x\nroot@aerosls:/#       2 a\n      1 b\n      1 a\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# ",
         "tee fanned the stream, $? followed the last stage, tr mapped/deleted per byte, cut extracted fields and byte ranges, and uniq collapsed adjacent duplicate runs"
     );
 
@@ -1607,7 +1607,7 @@ fn cloexec_prevents_pipe_fd_leak_in_pipeline() {
 
     // Boot: init forks the shell, which prints its prompt and parks.
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "shell prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "shell prompt");
 
     // Type a 3-stage pipeline: echo | cat | cat.
     // Without cloexec the middle cat would hold leaked pipe fds open,
@@ -1617,12 +1617,12 @@ fn cloexec_prevents_pipe_fd_leak_in_pipeline() {
 
     let out = console.console_io().output();
     assert!(
-        out.windows(7).any(|w| w == b"hello\n\x24"),
+        out.windows(6).any(|w| w == b"hello\n"),
         "pipeline should output 'hello' and return to prompt, got: {:?}",
         out
     );
     assert!(
-        out.ends_with(b"$ "),
+        out.ends_with(b"root@aerosls:/# "),
         "shell should return to prompt after the pipeline, got: {:?}",
         out
     );
@@ -1692,28 +1692,28 @@ fn sh_cd_pwd_changes_working_directory() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // pwd: should print /
     console.console_io().push_input(b"pwd\n");
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ /\n$ ",
+        b"root@aerosls:/# /\nroot@aerosls:/# ",
         "pwd prints the root"
     );
 
     // cd /tmp
     console.console_io().push_input(b"cd /tmp\n");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ /\n$ $ ");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# /\nroot@aerosls:/# root@aerosls:/tmp# ");
 
     // pwd: should print /tmp
     console.console_io().push_input(b"pwd\n");
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ /\n$ $ /tmp\n$ ",
+        b"root@aerosls:/# /\nroot@aerosls:/# root@aerosls:/tmp# /tmp\nroot@aerosls:/tmp# ",
         "pwd prints /tmp after cd"
     );
 
@@ -1724,7 +1724,7 @@ fn sh_cd_pwd_changes_working_directory() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ /\n$ $ /tmp\n$ $ /\n$ ",
+        b"root@aerosls:/# /\nroot@aerosls:/# root@aerosls:/tmp# /tmp\nroot@aerosls:/tmp# root@aerosls:/# /\nroot@aerosls:/# ",
         "cd .. returns to root"
     );
 
@@ -1748,13 +1748,13 @@ fn sh_export_persists_env_through_pipeline() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     console.console_io().push_input(b"export GREETING=hello\n");
     booted.run(100);
     console.console_io().push_input(b"echo $GREETING\n");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ $ hello\n$ ", "export + echo uses the variable");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# ", "export + echo uses the variable");
 
     console.console_io().push_input(b"export ITEM=widget\n");
     booted.run(100);
@@ -1762,7 +1762,7 @@ fn sh_export_persists_env_through_pipeline() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"$ $ hello\n$ $ widget\n$ ",
+        b"root@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# widget\nroot@aerosls:/# ",
         "env survives into pipeline"
     );
 
@@ -1790,17 +1790,17 @@ fn sh_background_jobs_fg_and_jobs_builtins() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // `echo hello &`: background, shell returns immediately.
-    // After the background command the output is `$ $ hello\n` —
+    // After the background command the output is `root@aerosls:/# root@aerosls:/# hello\n` —
     // the initial prompt, the re-prompt, then the child's output.
     console.console_io().push_input(b"echo hello &\n");
     booted.run(100);
     let out = console.console_io().output();
     assert!(out.windows(5).any(|w| w == b"hello"), "bg echo output, got: {:?}", out);
     // Two prompts: initial + re-prompt after background.
-    assert!(out.windows(2).filter(|w| *w == b"$ ").count() >= 2,
+    assert!(out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count() >= 2,
         "two prompts after bg, got: {:?}", out);
 
     // Push an empty line to trigger the next phase-0 cycle, which reaps
@@ -1809,13 +1809,13 @@ fn sh_background_jobs_fg_and_jobs_builtins() {
     booted.run(100);
     let out = console.console_io().output();
     assert!(out.windows(8).any(|w| w == b"[done] e"), "[done] printed, got: {:?}", out);
-    assert!(out.ends_with(b"$ "), "prompt after done, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "prompt after done, got: {:?}", out);
 
     // `jobs` should now be empty (the done check reaped the child).
     console.console_io().push_input(b"jobs\n");
     booted.run(100);
     let out = console.console_io().output();
-    assert!(out.ends_with(b"$ "), "final prompt, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "final prompt, got: {:?}", out);
 
     client.kill_driver(0);
     t.join().unwrap();
@@ -1837,7 +1837,7 @@ fn sh_multiple_background_jobs() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // Two background jobs on separate lines.
     console.console_io().push_input(b"echo a &\n");
@@ -1858,7 +1858,7 @@ fn sh_multiple_background_jobs() {
     console.console_io().push_input(b"jobs\n");
     booted.run(100);
     let out = console.console_io().output();
-    assert!(out.ends_with(b"$ "), "prompt after jobs, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "prompt after jobs, got: {:?}", out);
 
     client.kill_driver(0);
     t.join().unwrap();
@@ -1887,7 +1887,7 @@ fn sh_sleep_background_does_not_block_foreground() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // Start a background sleep for 2 ticks.
     console.console_io().push_input(b"sleep 2 &\n");
@@ -1906,7 +1906,7 @@ fn sh_sleep_background_does_not_block_foreground() {
     let out = console.console_io().output();
     assert!(out.windows(7).any(|w| w == b"[done] "),
         "[done] appeared after sleep finished, got: {:?}", out);
-    assert!(out.ends_with(b"$ "), "back to prompt, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "back to prompt, got: {:?}", out);
 
     client.kill_driver(0);
     t.join().unwrap();
@@ -1930,7 +1930,7 @@ fn fg_times_out_on_stuck_background_job() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(200);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // Start a background sleep for 999 ticks (way longer than fg's timeout).
     console.console_io().push_input(b"sleep 999 &\n");
@@ -1942,10 +1942,10 @@ fn fg_times_out_on_stuck_background_job() {
 
     // The shell should have re-prompted (fg timed out, killed the child).
     let out = console.console_io().output();
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 3,
         "shell re-prompted after fg timeout ({} prompts), got: {:?}", prompt_count, out);
-    assert!(out.ends_with(b"$ "), "back to prompt, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "back to prompt, got: {:?}", out);
 
     client.kill_driver(0);
     t.join().unwrap();
@@ -1973,7 +1973,7 @@ fn sigint_kills_foreground_not_background() {
     let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
         .expect("boot");
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "first prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
     // Background sleep for 5 ticks.
     console.console_io().push_input(b"sleep 5 &\n");
@@ -1987,9 +1987,9 @@ fn sigint_kills_foreground_not_background() {
     console.console_io().push_input(b"\x03");
     booted.run(50); // shell re-prompts after SIGINT
 
-    // The shell should have re-prompted ($  visible).
+    // The shell should have re-prompted (a fresh prompt is visible).
     let out = console.console_io().output();
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 3,
         "shell re-prompted after Ctrl-C ({} prompts), got: {:?}", prompt_count, out);
 
@@ -2000,7 +2000,7 @@ fn sigint_kills_foreground_not_background() {
         out.windows(7).any(|w| w == b"[done] "),
         "[done] after bg sleep, got: {:?}", out
     );
-    assert!(out.ends_with(b"$ "), "back to prompt, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "back to prompt, got: {:?}", out);
 
     client.kill_driver(0);
     t.join().unwrap();
@@ -2045,7 +2045,7 @@ fn fg_percent_number_targets_specific_job() {
     console.console_io().push_input(b"fg %2\n");
     booted.run(200);
     let out = console.console_io().output();
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 4,
         "fg %2 timed out and re-prompted ({} prompts), got: {:?}", prompt_count, out);
 
@@ -2082,7 +2082,7 @@ fn bg_builtin_lists_background_job() {
         "bg shows job [1], got: {:?}", out);
     assert!(out.windows(5).any(|w| w == b"sleep"),
         "bg shows sleep command, got: {:?}", out);
-    assert!(out.ends_with(b"$ "), "back to prompt, got: {:?}", out);
+    assert!(out.ends_with(b"root@aerosls:/# "), "back to prompt, got: {:?}", out);
 
     // Start a long-running job so the table is non-empty.
     console.console_io().push_input(b"sleep 999 &\n");
@@ -2130,7 +2130,7 @@ fn timeout_kills_long_command_and_returns_124() {
     console.console_io().push_input(b"timeout 5 sleep 999\n");
     booted.run(200);
     let out = console.console_io().output().to_vec();
-    assert!(out.windows(2).any(|w| w == b"$ "),
+    assert!(out.windows(16).any(|w| w == b"root@aerosls:/# "),
         "prompt after timeout, got: {:?}", out);
 
     client.kill_driver(0);
@@ -2161,7 +2161,7 @@ fn timeout_succeeds_when_command_finishes_early() {
     let out = console.console_io().output().to_vec();
     assert!(out.windows(2).any(|w| w == b"lo"),
         "echo output present, got: {:?}", out);
-    assert!(out.windows(2).any(|w| w == b"$ "),
+    assert!(out.windows(16).any(|w| w == b"root@aerosls:/# "),
         "prompt after timeout, got: {:?}", out);
 
     client.kill_driver(0);
@@ -2189,7 +2189,7 @@ fn timeout_no_command_returns_124() {
     console.console_io().push_input(b"timeout 5\n");
     booted.run(200);
     let out = console.console_io().output().to_vec();
-    assert!(out.windows(2).any(|w| w == b"$ "),
+    assert!(out.windows(16).any(|w| w == b"root@aerosls:/# "),
         "prompt after timeout with no cmd, got: {:?}", out);
 
     client.kill_driver(0);
@@ -2223,7 +2223,7 @@ fn ctrlz_suspend_and_fg_bg_resume() {
     console.console_io().push_input(b"\x1a");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-Z, got: {:?}", out);
 
     // jobs should show it as Stopped.
@@ -2237,7 +2237,7 @@ fn ctrlz_suspend_and_fg_bg_resume() {
     console.console_io().push_input(b"fg\n");
     booted.run(200);
     let out = console.console_io().output();
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 3,
         "fg resumed and timed out ({} prompts), got: {:?}", prompt_count, out);
 
@@ -2279,7 +2279,7 @@ fn bg_sends_sigcont_to_stopped_job() {
     booted.run(200);
     let out = console.console_io().output();
     assert!(
-        out.windows(7).any(|w| w == b"[done] ") || out.windows(2).any(|w| w == b"$ "),
+        out.windows(7).any(|w| w == b"[done] ") || out.windows(16).any(|w| w == b"root@aerosls:/# "),
         "background job completed, got: {:?}", out
     );
 
@@ -2314,7 +2314,7 @@ fn ctrlz_then_bg_resumes_foreground_job() {
     console.console_io().push_input(b"\x1a");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-Z, got: {:?}", out);
 
     // jobs shows Stopped.
@@ -2329,7 +2329,7 @@ fn ctrlz_then_bg_resumes_foreground_job() {
     booted.run(200);
     let out = console.console_io().output();
     // bg prints the job banner: [1] sleep  (or similar).
-    assert!(out.windows(2).any(|w| w == b"$ "),
+    assert!(out.windows(16).any(|w| w == b"root@aerosls:/# "),
         "shell re-prompts after bg, got: {:?}", out);
 
     // Verify the stopped job was resumed: the sleep finishes almost
@@ -2341,7 +2341,7 @@ fn ctrlz_then_bg_resumes_foreground_job() {
     // returned without a Stopped entry.  The key assertion is that
     // bg successfully sent SIGCONT and the child ran to completion.
     assert!(
-        out.windows(7).any(|w| w == b"[done] ") || out.windows(2).filter(|w| *w == b"$ ").count() >= 4,
+        out.windows(7).any(|w| w == b"[done] ") || out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count() >= 4,
         "bg resumed sleep, which completed: {:?}", out
     );
     // A second jobs check should show no Stopped jobs.
@@ -2383,7 +2383,7 @@ fn timeout_kills_long_sleep() {
     booted.run(200);
     let out = console.console_io().output().to_vec();
     // The shell should have re-prompts after the timeout expired.
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 2,
         "timeout killed sleep and shell re-prompts ({} prompts), got: {:?}",
         prompt_count, out);
@@ -2421,7 +2421,7 @@ fn timeout_expiry_during_stopped_job() {
     console.console_io().push_input(b"\x1a");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-Z on timeout, got: {:?}", out);
 
     // fg resumes the stopped timeout.  The WaitChildTimeout timer
@@ -2429,7 +2429,7 @@ fn timeout_expiry_during_stopped_job() {
     console.console_io().push_input(b"fg\n");
     booted.run(200);
     let out = console.console_io().output();
-    let prompt_count = out.windows(2).filter(|w| *w == b"$ ").count();
+    let prompt_count = out.windows(16).filter(|w| *w == b"root@aerosls:/# ").count();
     assert!(prompt_count >= 3,
         "fg + timeout expiry ({} prompts), got: {:?}",
         prompt_count, out);
@@ -2464,7 +2464,7 @@ fn ctrlquit_kills_foreground_pipeline() {
     console.console_io().push_input(b"\x1c");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-\\, got: {:?}", out);
 
     // Verify the sleep was killed (not still running).
@@ -2511,7 +2511,7 @@ fn sigquit_kills_writer_reader_sees_eof() {
     console.console_io().push_input(b"\x1c");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-\\ on pipeline, got: {:?}", out);
 
     // A second command should execute cleanly — both stages are dead.
@@ -2559,7 +2559,7 @@ fn ctrl_c_kills_three_stage_pipeline() {
     console.console_io().push_input(b"\x03");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-C on 3-stage pipeline, got: {:?}", out);
 
     // A follow-up command succeeds — all three stages are dead.
@@ -2609,7 +2609,7 @@ fn background_job_survives_ctrl_c() {
     console.console_io().push_input(b"\x03");
     booted.run(50);
     let out = console.console_io().output().to_vec();
-    assert!(out.ends_with(b"$ "),
+    assert!(out.ends_with(b"root@aerosls:/# "),
         "shell re-prompts after Ctrl-C, got: {:?}", out);
 
     // jobs should still list the background job (not killed by Ctrl-C).
@@ -2731,7 +2731,7 @@ fn shell_works_after_pty_addition() {
         .expect("boot");
 
     booted.run(100);
-    assert_eq!(console.console_io().output(), b"$ ", "shell prompt");
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "shell prompt");
 
     // Run echo through the shell
     console.console_io().push_input(b"echo pty-ok\n");

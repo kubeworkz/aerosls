@@ -2335,6 +2335,18 @@ fn jobs_add(data: &mut alloc::vec::Vec<u8>, child_id: u32, cmd: &str) -> u8 {
     num
 }
 
+/// The shell's prompt: `root@aerosls:<cwd># `, with `/root` shown as `~`.
+fn sh_prompt<K: Kernel, A: BufferAlloc>(ctx: &Ctx<'_, K, A>) -> String {
+    let cwd = ctx.getcwd().unwrap_or("/");
+    if cwd == "/root" {
+        return String::from("root@aerosls:~# ");
+    }
+    if let Some(rest) = cwd.strip_prefix("/root/") {
+        return alloc::format!("root@aerosls:~/{}# ", rest);
+    }
+    alloc::format!("root@aerosls:{}# ", cwd)
+}
+
 pub fn sh<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let task = ctx.task;
     if ctx.data.is_empty() {
@@ -2434,7 +2446,8 @@ pub fn sh<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                 let msg = alloc::format!("[done] {}\n", cmd);
                 ctx.vfs().write(task, 1, msg.as_bytes()).ok();
             }
-            if ctx.vfs().write(task, 1, b"$ ").is_err() {
+            let prompt = sh_prompt(ctx);
+            if ctx.vfs().write(task, 1, prompt.as_bytes()).is_err() {
                 return Step::Exit(2);
             }
             ctx.data[0] = 1;
