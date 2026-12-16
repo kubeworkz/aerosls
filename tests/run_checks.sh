@@ -56,6 +56,11 @@
 # a build host, a release gate, deploy.sh -- to turn every skip into a
 # failure. There, "I could not check" and "it is fine" must not look alike.
 #
+# GUARD_EXCLUDE names guards (space-separated script basenames) to skip visibly.
+# deploy.sh sets it only for webapp_served_check.sh at the pre-restart gate:
+# the still-running kernel serves the previous bundle during a webapp advance,
+# and deploy.sh calls the guard itself after the restart, against the new one.
+#
 # REQUIRE_RUNTIME names runtime guards (space-separated script basenames)
 # whose prerequisite is a BUILD ARTIFACT rather than a live cluster. On a job
 # that built that artifact, an abort must fail instead of being reported as an
@@ -89,6 +94,7 @@ cd "$(dirname "$0")/.."   # repo root, so each guard's own relative paths resolv
 
 REQUIRE_ALL="${REQUIRE_ALL:-0}"
 REQUIRE_RUNTIME="${REQUIRE_RUNTIME:-}"
+GUARD_EXCLUDE="${GUARD_EXCLUDE:-}"
 for arg in "$@"; do
     case "$arg" in
         --require-all) REQUIRE_ALL=1 ;;
@@ -111,6 +117,7 @@ fail=0
 skip=0
 skipped_names=""
 runtime_skipped=""
+excluded_names=""
 
 echo "run_checks"
 echo "=========="
@@ -142,6 +149,14 @@ done
 
 for g in "${guards[@]}"; do
     name="$(basename "$g")"
+    case " $GUARD_EXCLUDE " in
+        *" $name "*)
+            echo "SKIP  $name (excluded by GUARD_EXCLUDE)"
+            skip=$((skip + 1))
+            excluded_names="$excluded_names $name"
+            continue
+            ;;
+    esac
     # Print the name BEFORE running so a hung guard is never silent: the
     # terminal always shows which guard is currently executing.
     if [ "$HAVE_TIMEOUT" = "1" ] && [ "$GUARD_TIMEOUT" -gt 0 ] 2>/dev/null; then
@@ -263,6 +278,12 @@ if [ "$skip" -gt 0 ]; then
         echo "    tests/env_catalog_live_check.sh"
         echo "    tests/partition_ownedset_gc_live_check.sh"
     fi
+fi
+
+if [ -n "$excluded_names" ]; then
+    echo
+    echo "Excluded guards NOT RUN here:$excluded_names"
+    echo "The caller that set GUARD_EXCLUDE must run them itself."
 fi
 
 [ "$fail" -eq 0 ]

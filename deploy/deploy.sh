@@ -254,8 +254,12 @@ echo "[deploy] OK: $CHECKED source file(s) all older than $KERNEL_BIN."
 # carries the 100755 bit (the repo-wide +x sweep), but calling through bash
 # keeps the gate portable across checkouts and filesystems, and CI calls
 # run_all.sh the same way.
-echo "[deploy] Running guard scripts (tests/run_checks.sh --require-all)..."
-if ! bash tests/run_checks.sh --require-all; then
+# webapp_served_check.sh is excluded here and run after the restart below:
+# before the restart the live kernel is still the PREVIOUS process, which
+# serves the previous bundle whenever the webapp advances. The post-restart
+# call is authoritative for the new build.
+echo "[deploy] Running guard scripts (tests/run_checks.sh --require-all, excluding webapp_served_check.sh)..."
+if ! GUARD_EXCLUDE=webapp_served_check.sh bash tests/run_checks.sh --require-all; then
     echo "[deploy] FAILED: a guard script failed against the build just produced."
     echo "         Aborting -- kernel NOT restarted, still running the previous build."
     echo "         These are not style checks. Each one exists because the property"
@@ -371,8 +375,9 @@ rm -f "$health_tmp"
 # regenerating the file) -- the 2026-08-18 failure mode, on the served side.
 # tests/webapp_served_check.sh fetches every asset the bundle table names
 # and asserts body, Content-Type, and Content-Length all match the committed
-# file; its GUARD-KIND: runtime marker makes it an owed skip in the
-# pre-restart gate, and THIS call is where it is authoritative -- the
+# file; it is excluded from the pre-restart gate (GUARD_EXCLUDE in
+# tests/run_checks.sh) because the old process still serves the old bundle
+# during a webapp advance, and THIS call is where it is authoritative -- the
 # instance being verified is the one this deploy just started.
 SERVED_BASE="${SERVED_BASE:-$(printf '%s' "$HEALTH_URL" | sed -E 's#/api/health/?$##')}"
 [ -n "$SERVED_BASE" ] || SERVED_BASE="http://localhost:3001"
