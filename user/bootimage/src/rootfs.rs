@@ -13,6 +13,7 @@ use aerosls_vfs::aerofs::ImageBuilder;
 /// - `/etc/init.rc` — boot script (run by the `init` applet)
 /// - `/bin/` directory (for future applets)
 /// - `/tmp` directory (mounted as ramfs by the sidecar)
+/// - `/root` directory (the shell's HOME)
 ///
 /// `quiet` selects the gate image's script: the demo applets' IRQ storm
 /// owns the serial port and starves the E7 gate tenant's own evidence, so
@@ -26,6 +27,7 @@ pub fn build_rootfs(quiet: bool) -> Vec<u8> {
     b.add_dir("/bin", 0o755);
     b.add_dir("/tmp", 0o755);
     b.add_dir("/dev", 0o755);
+    b.add_dir("/root", 0o755);
 
     // Boot script — the `init` applet reads this and forks one child per line.
     // The gate profile's line set stops at `caps`: no netcheck/nettest/irqtest/

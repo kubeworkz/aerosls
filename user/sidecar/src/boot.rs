@@ -273,7 +273,13 @@ pub fn boot<K: Kernel, A: BufferAlloc>(
         //    will surface it); the E3 boot check proves isolation from the
         //    kernel's per-name sidecar registrations at distinct storage
         //    addresses instead.
-        let _formatted = vfs.mount_aerofs_or_format("/", cache).map_err(BootErr::Mount)?;
+        let formatted = vfs.mount_aerofs_or_format("/", cache).map_err(BootErr::Mount)?;
+        if formatted {
+            // A new environment's rootfs gets /root by default: the shell's
+            // HOME is /root, so `cd /root` must work and show the ~ prompt
+            // without a prior `mkdir`.
+            vfs.mkdir(0, "/root", 0o755).map_err(BootErr::Mount)?;
+        }
     }
     vfs.mount_devfs("/dev", console.clone())
         .map_err(BootErr::Mount)?;
