@@ -284,7 +284,10 @@ pub fn cat<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         let src = match arg {
             Some(p) => match ctx.vfs().open(task, &p, O_RDONLY, 0) {
                 Ok(fd) => fd,
-                Err(_) => return Step::Exit(2),
+                Err(e) => {
+                    report_err(ctx, "cat", &p, e);
+                    return Step::Exit(2);
+                }
             },
             None => 0, // stdin
         };
@@ -410,7 +413,10 @@ pub fn grep<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                     };
                     match ctx.vfs().open(task, &path, O_RDONLY, 0) {
                         Ok(fd) => fd,
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "grep", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 };
                 ctx.data[0] = 1;
@@ -802,7 +808,10 @@ pub fn wc<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                     };
                     match ctx.vfs().open(task, &path, O_RDONLY, 0) {
                         Ok(fd) => fd,
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "wc", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 };
                 ctx.data[13] = 1;
@@ -902,7 +911,10 @@ pub fn head<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                     };
                     match ctx.vfs().open(task, &path, O_RDONLY, 0) {
                         Ok(fd) => fd,
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "head", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 };
                 ctx.data[0] = 1;
@@ -1015,7 +1027,10 @@ pub fn tail<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                     };
                     match ctx.vfs().open(task, &path, O_RDONLY, 0) {
                         Ok(fd) => fd,
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "tail", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 };
                 ctx.data[0] = 1;
@@ -1110,7 +1125,10 @@ pub fn sort<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                     };
                     match ctx.vfs().open(task, &path, O_RDONLY, 0) {
                         Ok(fd) => fd,
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "sort", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 };
                 ctx.data[0] = 1;
@@ -1307,7 +1325,10 @@ pub fn tee<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         for p in &paths {
             match ctx.vfs().open(task, p, O_CREAT | O_WRONLY | O_TRUNC, 0o644) {
                 Ok(fd) => ctx.data.push(fd as u8),
-                Err(_) => return Step::Exit(2),
+                Err(e) => {
+                    report_err(ctx, "tee", p, e);
+                    return Step::Exit(2);
+                }
             }
         }
     }
@@ -1623,7 +1644,10 @@ pub fn cut<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                             ctx.data[3] = fd as u8;
                             ctx.data[0] = 1;
                         }
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "cut", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 }
             }
@@ -1836,7 +1860,10 @@ pub fn uniq<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
                             ctx.data[3] = fd as u8;
                             ctx.data[0] = 1;
                         }
-                        Err(_) => return Step::Exit(2),
+                        Err(e) => {
+                            report_err(ctx, "uniq", &path, e);
+                            return Step::Exit(2);
+                        }
                     }
                 }
             }
@@ -3118,6 +3145,36 @@ fn do_kill<K: Kernel, A: BufferAlloc>(
     if ok { 0 } else { 1 }
 }
 
+/// Write a short error line to stderr (fd 2). Used by the shell builtins
+/// and applets so a failed command does not fail silently.
+fn report_line<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>, msg: &str) {
+    let task = ctx.task;
+    let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+}
+
+/// Write `<name>: <arg>: <reason>\n` to stderr for a failed operation.
+fn report_err<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    name: &str,
+    arg: &str,
+    e: Errno,
+) {
+    let reason = match e {
+        Errno::ENoent => "No such file or directory",
+        Errno::ENotdir => "Not a directory",
+        Errno::EAcces => "Permission denied",
+        Errno::EExist => "File exists",
+        Errno::EIsdir => "Is a directory",
+        Errno::ENotempty => "Directory not empty",
+        Errno::ERofs => "Read-only file system",
+        Errno::ENospc => "No space left on device",
+        Errno::EDquot => "Disk quota exceeded",
+        _ => "Error",
+    };
+    let msg = alloc::format!("{}: {}: {}\n", name, arg, reason);
+    report_line(ctx, &msg);
+}
+
 /// `cd` builtin: `cd [DIR]` changes the working directory. With no
 /// arguments, changes to `$HOME` (default `/`). Returns 0 on success, 1
 /// on failure, and prints the reason to stderr when the change fails.
@@ -3133,15 +3190,7 @@ fn do_cd<K: Kernel, A: BufferAlloc>(
     match ctx.chdir(&dir) {
         Ok(()) => 0,
         Err(e) => {
-            let reason = match e {
-                Errno::ENoent => "No such file or directory",
-                Errno::ENotdir => "Not a directory",
-                Errno::EAcces => "Permission denied",
-                _ => "Error",
-            };
-            let msg = alloc::format!("cd: {}: {}\n", dir, reason);
-            let task = ctx.task;
-            let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+            report_err(ctx, "cd", &dir, e);
             1
         }
     }
@@ -4781,7 +4830,10 @@ pub fn ls<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let path = ctx.argv().get(1).cloned().unwrap_or_else(|| ".".to_string());
     let entries = match ctx.vfs().read_dir(task, &path) {
         Ok(e) => e,
-        Err(_) => return Step::Exit(1),
+        Err(e) => {
+            report_err(ctx, "ls", &path, e);
+            return Step::Exit(1);
+        }
     };
     for ent in &entries {
         let line = alloc::format!("  {}\n", ent.name);
@@ -4795,11 +4847,17 @@ pub fn mkdir_applet<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step 
     let task = ctx.task;
     let path = match ctx.argv().get(1) {
         Some(p) => p.clone(),
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "mkdir: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     match ctx.vfs().mkdir(task, &path, 0o755) {
         Ok(()) => Step::Done,
-        Err(_) => Step::Exit(1),
+        Err(e) => {
+            report_err(ctx, "mkdir", &path, e);
+            Step::Exit(1)
+        }
     }
 }
 
@@ -4808,11 +4866,15 @@ pub fn rm<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let task = ctx.task;
     let path = match ctx.argv().get(1) {
         Some(p) => p.clone(),
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "rm: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     // Try unlink first; if it's a directory, try rmdir.
     if ctx.vfs().unlink(task, &path).is_err() {
-        if ctx.vfs().rmdir(task, &path).is_err() {
+        if let Err(e) = ctx.vfs().rmdir(task, &path) {
+            report_err(ctx, "rm", &path, e);
             return Step::Exit(1);
         }
     }
@@ -4824,15 +4886,24 @@ pub fn mv<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let task = ctx.task;
     let src = match ctx.argv().get(1) {
         Some(p) => p.clone(),
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "mv: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     let dst = match ctx.argv().get(2) {
         Some(p) => p.clone(),
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "mv: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     match ctx.vfs().rename(task, &src, &dst) {
         Ok(()) => Step::Done,
-        Err(_) => Step::Exit(1),
+        Err(e) => {
+            report_err(ctx, "mv", &src, e);
+            Step::Exit(1)
+        }
     }
 }
 
@@ -4843,20 +4914,30 @@ pub fn cp<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let dst_path = ctx.argv().get(2).cloned();
     let src_path = match src_path {
         Some(p) => p,
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "cp: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     let dst_path = match dst_path {
         Some(p) => p,
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "cp: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     let src_fd = match ctx.vfs().open(task, &src_path, O_RDONLY, 0) {
         Ok(f) => f,
-        Err(_) => return Step::Exit(1),
+        Err(e) => {
+            report_err(ctx, "cp", &src_path, e);
+            return Step::Exit(1);
+        }
     };
     let dst_fd = match ctx.vfs().open(task, &dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0o644) {
         Ok(f) => f,
-        Err(_) => {
+        Err(e) => {
             let _ = ctx.vfs().close(task, src_fd);
+            report_err(ctx, "cp", &dst_path, e);
             return Step::Exit(1);
         }
     };
@@ -4865,9 +4946,10 @@ pub fn cp<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         let n = match ctx.vfs().read(task, src_fd, &mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => {
+            Err(e) => {
                 let _ = ctx.vfs().close(task, src_fd);
                 let _ = ctx.vfs().close(task, dst_fd);
+                report_err(ctx, "cp", &src_path, e);
                 return Step::Exit(1);
             }
         };
@@ -4875,9 +4957,10 @@ pub fn cp<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         while written < n {
             match ctx.vfs().write(task, dst_fd, &buf[written..n]) {
                 Ok(k) => written += k,
-                Err(_) => {
+                Err(e) => {
                     let _ = ctx.vfs().close(task, src_fd);
                     let _ = ctx.vfs().close(task, dst_fd);
+                    report_err(ctx, "cp", &dst_path, e);
                     return Step::Exit(1);
                 }
             }
@@ -4894,14 +4977,20 @@ pub fn touch<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     let task = ctx.task;
     let path = match ctx.argv().get(1) {
         Some(p) => p.clone(),
-        None => return Step::Exit(1),
+        None => {
+            report_line(ctx, "touch: missing operand\n");
+            return Step::Exit(1);
+        }
     };
     match ctx.vfs().open(task, &path, O_WRONLY | O_CREAT, 0o644) {
         Ok(fd) => {
             let _ = ctx.vfs().close(task, fd);
             Step::Done
         }
-        Err(_) => Step::Exit(1),
+        Err(e) => {
+            report_err(ctx, "touch", &path, e);
+            Step::Exit(1)
+        }
     }
 }
 

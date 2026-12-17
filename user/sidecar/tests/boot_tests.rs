@@ -1786,6 +1786,57 @@ fn sh_cd_missing_directory_prints_error_and_keeps_cwd() {
 }
 
 #[test]
+fn file_applets_print_errors_when_they_fail() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/bin/ls", b"ls\n", 0o755);
+    b.add_file("/bin/mkdir", b"mkdir\n", 0o755);
+    b.add_file("/bin/rm", b"rm\n", 0o755);
+    b.add_dir("/tmp", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    // ls on a missing directory.
+    console.console_io().push_input(b"ls /missing\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# ls: /missing: No such file or directory\nroot@aerosls:/# ",
+        "ls prints the missing directory error"
+    );
+
+    // mkdir on an existing directory.
+    console.console_io().push_input(b"mkdir /tmp\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# ls: /missing: No such file or directory\nroot@aerosls:/# mkdir: /tmp: File exists\nroot@aerosls:/# ",
+        "mkdir prints the file exists error"
+    );
+
+    // rm on a missing path.
+    console.console_io().push_input(b"rm /missing\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# ls: /missing: No such file or directory\nroot@aerosls:/# mkdir: /tmp: File exists\nroot@aerosls:/# rm: /missing: Read-only file system\nroot@aerosls:/# ",
+        "rm prints the error from the read-only test filesystem"
+    );
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
+#[test]
 fn sh_export_persists_env_through_pipeline() {
     let mut b = ImageBuilder::new();
     b.add_dir("/etc", 0o755);
