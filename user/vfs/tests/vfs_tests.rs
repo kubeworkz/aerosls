@@ -324,6 +324,26 @@ fn ramfs_writes_and_mutations() {
 }
 
 #[test]
+fn rename_existing_file_across_mounts_returns_exdev() {
+    let (fake, client, t) = boot(sample_image());
+    let mut vfs = mount_root(&client);
+
+    // Create a real file on the ramfs mount, then rename it to the aerofs mount.
+    let fd = vfs.open(0, "/tmp/f", O_CREAT | O_RDWR, 0o644).unwrap();
+    vfs.write(0, fd, b"hello").unwrap();
+    assert_eq!(vfs.rename(0, "/tmp/f", "/moved"), Err(Errno::EXDev));
+    // The source is still there after the failed rename.
+    assert_eq!(vfs.open(0, "/tmp/f", O_RDONLY, 0).is_ok(), true);
+
+    // The other direction also returns EXDev when the source exists.
+    assert_eq!(vfs.rename(0, "/etc/passwd", "/tmp/passwd"), Err(Errno::EXDev));
+
+    client.kill_driver(0);
+    t.join().unwrap();
+    let _ = fake;
+}
+
+#[test]
 fn aerofs_is_read_only() {
     let (fake, client, t) = boot(sample_image());
     let mut vfs = mount_root(&client);
