@@ -1794,6 +1794,7 @@ fn file_applets_print_errors_when_they_fail() {
     b.add_file("/bin/ls", b"ls\n", 0o755);
     b.add_file("/bin/mkdir", b"mkdir\n", 0o755);
     b.add_file("/bin/rm", b"rm\n", 0o755);
+    b.add_file("/bin/mv", b"mv\n", 0o755);
     b.add_dir("/tmp", 0o755);
     b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
     let (fake, client) = FakeKernel::new(b.build(), 1);
@@ -1830,6 +1831,15 @@ fn file_applets_print_errors_when_they_fail() {
         console.console_io().output(),
         b"root@aerosls:/# ls: /missing: No such file or directory\nroot@aerosls:/# mkdir: /tmp: File exists\nroot@aerosls:/# rm: /missing: Read-only file system\nroot@aerosls:/# ",
         "rm prints the error from the read-only test filesystem"
+    );
+
+    // mv with a missing source: the source is checked before the mount.
+    console.console_io().push_input(b"mv /missing /tmp/x\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# ls: /missing: No such file or directory\nroot@aerosls:/# mkdir: /tmp: File exists\nroot@aerosls:/# rm: /missing: Read-only file system\nroot@aerosls:/# mv: /missing: No such file or directory\nroot@aerosls:/# ",
+        "mv prints the missing source error"
     );
 
     client.kill_driver(0);

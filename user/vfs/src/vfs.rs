@@ -3223,12 +3223,19 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
     pub fn rename(&mut self, task: u32, old_path: &str, new_path: &str) -> Result<(), Errno> {
         let old_full = self.full_path(task, old_path)?;
         let (old_fs, old_rel) = self.resolve(&old_full)?;
+        if old_rel.is_empty() {
+            return Err(Errno::EBusy);
+        }
+        // Check that the source exists before the cross-device check, so a
+        // missing source reports ENOENT even when the destination is on a
+        // different mount.
+        self.fs_mut(old_fs)?.lookup(&old_rel)?;
         let new_full = self.full_path(task, new_path)?;
         let (new_fs, new_rel) = self.resolve(&new_full)?;
         if old_fs != new_fs {
             return Err(Errno::EXDev); // cross-device rename
         }
-        if old_rel.is_empty() || new_rel.is_empty() {
+        if new_rel.is_empty() {
             return Err(Errno::EBusy);
         }
         let fs = self.fs_mut(old_fs)?;
