@@ -1733,6 +1733,59 @@ fn sh_cd_pwd_changes_working_directory() {
 }
 
 #[test]
+fn sh_cd_missing_directory_prints_error_and_keeps_cwd() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/bin/pwd", b"pwd\n", 0o755);
+    b.add_dir("/tmp", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    // Move to /tmp first, so a failed cd from a non-root directory is checked.
+    console.console_io().push_input(b"cd /tmp\n");
+    booted.run(100);
+
+    // cd to a missing directory: error message, prompt still says /tmp.
+    console.console_io().push_input(b"cd /no-such-dir\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# root@aerosls:/tmp# cd: /no-such-dir: No such file or directory\nroot@aerosls:/tmp# ",
+        "failed cd prints the error and keeps the /tmp prompt"
+    );
+
+    // Status is 1.
+    console.console_io().push_input(b"echo $?\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# root@aerosls:/tmp# cd: /no-such-dir: No such file or directory\nroot@aerosls:/tmp# 1\nroot@aerosls:/tmp# ",
+        "failed cd returns status 1"
+    );
+
+    // Working directory is unchanged.
+    console.console_io().push_input(b"pwd\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# root@aerosls:/tmp# cd: /no-such-dir: No such file or directory\nroot@aerosls:/tmp# 1\nroot@aerosls:/tmp# /tmp\nroot@aerosls:/tmp# ",
+        "pwd still prints /tmp after the failed cd"
+    );
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
+#[test]
 fn sh_export_persists_env_through_pipeline() {
     let mut b = ImageBuilder::new();
     b.add_dir("/etc", 0o755);
