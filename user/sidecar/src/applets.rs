@@ -3120,7 +3120,7 @@ fn do_kill<K: Kernel, A: BufferAlloc>(
 
 /// `cd` builtin: `cd [DIR]` changes the working directory. With no
 /// arguments, changes to `$HOME` (default `/`). Returns 0 on success, 1
-/// on failure.
+/// on failure, and prints the reason to stderr when the change fails.
 fn do_cd<K: Kernel, A: BufferAlloc>(
     ctx: &mut Ctx<'_, K, A>,
     args: &[String],
@@ -3132,7 +3132,18 @@ fn do_cd<K: Kernel, A: BufferAlloc>(
     };
     match ctx.chdir(&dir) {
         Ok(()) => 0,
-        Err(_) => 1,
+        Err(e) => {
+            let reason = match e {
+                Errno::ENoent => "No such file or directory",
+                Errno::ENotdir => "Not a directory",
+                Errno::EAcces => "Permission denied",
+                _ => "Error",
+            };
+            let msg = alloc::format!("cd: {}: {}\n", dir, reason);
+            let task = ctx.task;
+            let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+            1
+        }
     }
 }
 
