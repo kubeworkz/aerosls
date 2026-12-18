@@ -42,7 +42,7 @@ use crate::aerofs::{
     bitmap_clear, bitmap_find_clear, bitmap_set, encode_dirent, encode_inode_v2, parse_dirent,
     parse_inode, parse_inode_v2, parse_superblock, path_comps, v2_block_bitmap_len, DirEntry,
     FileType, Inode, Superblock, SuperblockRecord, DIRENT_SIZE, MAX_BLOCKS_V2, MAX_FILE_BYTES_V2,
-    NAME_MAX, NDIRECT, NDIRECT_V2, NINDIRECT, S_IFDIR, S_IFREG,
+    NAME_MAX, NDIRECT, NDIRECT_V2, NINDIRECT, S_IFDIR, S_IFMT, S_IFREG,
 };
 use crate::errno::{DirEnt, Errno, Stat};
 use crate::fileobj::{CharNode, FileObj, PipeNode, PtyState, PIPE_CAP};
@@ -363,6 +363,20 @@ impl<K: Kernel, A: BufferAlloc> Fs<K, A> {
         match self {
             Fs::Aerofs(f) => f.rename(old_parent, old_name, new_parent, new_name),
             Fs::Ram(f) => f.rename(old_parent, old_name, new_parent, new_name),
+            Fs::Dev(_) => Err(Errno::ERofs),
+        }
+    }
+    fn link(&mut self, old_parent: u64, old_name: &str, new_parent: u64, new_name: &str) -> Result<(), Errno> {
+        match self {
+            Fs::Aerofs(f) => f.link(old_parent, old_name, new_parent, new_name),
+            Fs::Ram(f) => f.link(old_parent, old_name, new_parent, new_name),
+            Fs::Dev(_) => Err(Errno::ERofs),
+        }
+    }
+    fn chmod(&mut self, ino: u64, mode: u16) -> Result<(), Errno> {
+        match self {
+            Fs::Aerofs(f) => f.chmod(ino, mode),
+            Fs::Ram(f) => f.chmod(ino, mode),
             Fs::Dev(_) => Err(Errno::ERofs),
         }
     }
@@ -1513,6 +1527,34 @@ impl<K: Kernel, A: BufferAlloc> AerofsFs<K, A> {
         self.free_inode(ino)?;
         // As in unlink: the map writes above share this operation's flush.
         self.cache.flush().map_err(map_cache_err)
+    }
+
+    /// Change the permission bits of an inode; the file-type bits stay.
+    /// A v1 store is read-only, so it answers `ERofs`.
+    pub fn chmod(&mut self, ino: u64, mode: u16) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::ERofs);
+        }
+        self.op_guard()?;
+        let mut inode = self.inode(ino)?;
+        inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
+        self.write_inode(ino, &inode)?;
+        self.cache.flush().map_err(map_cache_err)
+    }
+
+    /// Hard links are supported on ramfs only; a v2 store would need a link
+    /// count in the on-disk inode to keep unlink from freeing a shared inode.
+    pub fn link(
+        &mut self,
+        _old_parent: u64,
+        _old_name: &str,
+        _new_parent: u64,
+        _new_name: &str,
+    ) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::ERofs);
+        }
+        Err(Errno::ENosys)
     }
 
     /// `rename(2)` within a v2 store. An existing destination is refused
@@ -3242,6 +3284,49 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
         let old_parent = fs.lookup(&old_rel[..old_rel.len() - 1])?;
         let new_parent = fs.lookup(&new_rel[..new_rel.len() - 1])?;
         fs.rename(old_parent.0, old_rel.last().unwrap(), new_parent.0, new_rel.last().unwrap())
+    }
+
+    /// Change permission bits by path. The file-type bits are kept.
+    pub fn chmod(&mut self, task: u32, path: &str, mode: u16) -> Result<(), Errno> {
+        let full = self.full_path(task, path)?;
+        let (fs_idx, rel) = self.resolve(&full)?;
+        if rel.is_empty() {
+            return Err(Errno::EBusy);
+        }
+        let fs = self.fs_mut(fs_idx)?;
+        let (ino, _) = fs.lookup(&rel)?;
+        fs.chmod(ino, mode)
+    }
+
+    /// Create a hard link `new_path` to the existing file `old_path`.
+    pub fn link(&mut self, task: u32, old_path: &str, new_path: &str) -> Result<(), Errno> {
+        let old_full = self.full_path(task, old_path)?;
+        let (old_fs, old_rel) = self.resolve(&old_full)?;
+        if old_rel.is_empty() {
+            return Err(Errno::EBusy);
+        }
+        let fs = self.fs_mut(old_fs)?;
+        let (_, ty) = fs.lookup(&old_rel)?;
+        if ty == FileType::Dir {
+            return Err(Errno::EAcces);
+        }
+        let new_full = self.full_path(task, new_path)?;
+        let (new_fs, new_rel) = self.resolve(&new_full)?;
+        if old_fs != new_fs {
+            return Err(Errno::EXDev);
+        }
+        if new_rel.is_empty() {
+            return Err(Errno::EExist);
+        }
+        let fs = self.fs_mut(old_fs)?;
+        let old_parent = fs.lookup(&old_rel[..old_rel.len() - 1])?;
+        let new_parent = fs.lookup(&new_rel[..new_rel.len() - 1])?;
+        fs.link(
+            old_parent.0,
+            old_rel.last().unwrap(),
+            new_parent.0,
+            new_rel.last().unwrap(),
+        )
     }
 
     /// Check file accessibility (POSIX `access(2)`).  In v1 this

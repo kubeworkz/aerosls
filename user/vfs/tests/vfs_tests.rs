@@ -17,7 +17,7 @@ use aerosls_proto::*;
 use aerosls_ramdisk::endpoints::EndpointSet;
 use aerosls_ramdisk::server::{self, Device};
 use aerosls_vfs::{
-    Errno, ImageBuilder, MountState, Vfs, O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR,
+    Errno, FileType, ImageBuilder, MountState, Vfs, O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR,
     O_WRONLY, SEEK_SET,
 };
 use std::thread::JoinHandle;
@@ -1020,4 +1020,44 @@ fn v1_image_mounts_read_only_through_the_formatting_mount() {
     assert_eq!(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 1);
     client.kill_driver(0);
     t.join().unwrap();
+}
+
+#[test]
+fn ramfs_chmod_and_hard_link_semantics() {
+    let (fake, client, t) = boot(sample_image());
+    let mut vfs = mount_root(&client);
+
+    let fd = vfs.open(0, "/tmp/a", O_CREAT | O_WRONLY, 0o644).unwrap();
+    vfs.write(0, fd, b"one\n").unwrap();
+    vfs.close(0, fd).unwrap();
+
+    // chmod changes only the permission bits and reports through stat.
+    vfs.chmod(0, "/tmp/a", 0o755).unwrap();
+    let st = vfs.stat(0, "/tmp/a").unwrap();
+    assert_eq!(st.mode & 0o7777, 0o755);
+    assert_eq!(st.ty, FileType::File);
+
+    // A hard link shares the inode: chmod through one name is visible
+    // through the other, and unlinking one name keeps the data alive.
+    vfs.link(0, "/tmp/a", "/tmp/b").unwrap();
+    assert_eq!(vfs.link(0, "/tmp/a", "/tmp/b"), Err(Errno::EExist));
+    vfs.chmod(0, "/tmp/b", 0o600).unwrap();
+    assert_eq!(vfs.stat(0, "/tmp/a").unwrap().mode & 0o7777, 0o600);
+    vfs.unlink(0, "/tmp/a").unwrap();
+    let fd = vfs.open(0, "/tmp/b", O_RDONLY, 0).unwrap();
+    let mut buf = [0u8; 8];
+    let n = vfs.read(0, fd, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"one\n");
+    vfs.close(0, fd).unwrap();
+
+    // Cross-mount links are EXDEV, directory links are refused, and the
+    // read-only aerofs root refuses chmod with ERofs.
+    assert_eq!(vfs.link(0, "/tmp/b", "/x"), Err(Errno::EXDev));
+    vfs.mkdir(0, "/tmp/d", 0o755).unwrap();
+    assert_eq!(vfs.link(0, "/tmp/d", "/tmp/d2"), Err(Errno::EAcces));
+    assert_eq!(vfs.chmod(0, "/etc/passwd", 0o600), Err(Errno::ERofs));
+
+    client.kill_driver(0);
+    t.join().unwrap();
+    let _ = fake;
 }

@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::aerofs::{FileType, S_IFDIR, S_IFREG};
+use crate::aerofs::{FileType, S_IFDIR, S_IFMT, S_IFREG};
 use crate::errno::{DirEnt, Errno, Stat};
 
 /// Inode 1 is the ramfs root (a separate namespace from aerofs-lite).
@@ -31,6 +31,8 @@ struct RamNode {
     data: Vec<u8>,
     children: BTreeMap<String, u64>,
     parent: u64,
+    /// Number of directory entries naming this inode (hard links).
+    links: u32,
 }
 
 impl RamFs {
@@ -46,6 +48,7 @@ impl RamFs {
                 data: Vec::new(),
                 children: BTreeMap::new(),
                 parent: ROOT_INO,
+                links: 1,
             },
         );
         RamFs {
@@ -189,6 +192,7 @@ impl RamFs {
                 data: Vec::new(),
                 children: BTreeMap::new(),
                 parent,
+                links: 1,
             },
         );
         self.nodes
@@ -227,6 +231,7 @@ impl RamFs {
                 data: Vec::new(),
                 children: BTreeMap::new(),
                 parent,
+                links: 1,
             },
         );
         self.nodes
@@ -250,12 +255,20 @@ impl RamFs {
         if ty == FileType::Dir {
             return Err(Errno::EIsdir);
         }
-        self.nodes.remove(&ino);
         self.nodes
             .get_mut(&parent)
             .unwrap()
             .children
             .remove(name);
+        // A hard-linked file keeps its inode until its last name is removed.
+        let remaining = {
+            let node = self.nodes.get_mut(&ino).ok_or(Errno::EInval)?;
+            node.links = node.links.saturating_sub(1);
+            node.links
+        };
+        if remaining == 0 {
+            self.nodes.remove(&ino);
+        }
         Ok(())
     }
 
@@ -299,13 +312,66 @@ impl RamFs {
             .ok_or(Errno::ENoent)?;
         // Remove from old parent.
         self.nodes.get_mut(&old_parent).unwrap().children.remove(old_name);
-        // If the target already exists, remove it first (POSIX overwrite).
+        // If the target already exists, drop its link first (POSIX overwrite);
+        // a hard-linked target keeps its inode while another name remains.
         if let Some(&target_ino) = self.nodes.get(&new_parent).and_then(|n| n.children.get(new_name)) {
-            self.nodes.remove(&target_ino);
+            if target_ino != ino {
+                let free = {
+                    let node = self.nodes.get_mut(&target_ino).ok_or(Errno::EInval)?;
+                    node.links = node.links.saturating_sub(1);
+                    node.links == 0
+                };
+                if free {
+                    self.nodes.remove(&target_ino);
+                }
+            }
         }
         // Insert into new parent.
         self.nodes.get_mut(&new_parent).ok_or(Errno::ENoent)?
             .children.insert(new_name.to_string(), ino);
+        Ok(())
+    }
+
+    /// Create a hard link: a second directory entry naming the same inode.
+    /// Directories cannot be hard-linked (POSIX rule).
+    pub fn link(
+        &mut self,
+        old_parent: u64,
+        old_name: &str,
+        new_parent: u64,
+        new_name: &str,
+    ) -> Result<(), Errno> {
+        self.check_name(new_name)?;
+        let ino = *self
+            .nodes
+            .get(&old_parent)
+            .ok_or(Errno::ENoent)?
+            .children
+            .get(old_name)
+            .ok_or(Errno::ENoent)?;
+        if self.nodes.get(&ino).ok_or(Errno::EInval)?.ty()? == FileType::Dir {
+            return Err(Errno::EAcces);
+        }
+        let pnode = self.nodes.get(&new_parent).ok_or(Errno::ENoent)?;
+        if pnode.ty()? != FileType::Dir {
+            return Err(Errno::ENotdir);
+        }
+        if pnode.children.contains_key(new_name) {
+            return Err(Errno::EExist);
+        }
+        self.nodes
+            .get_mut(&new_parent)
+            .unwrap()
+            .children
+            .insert(new_name.to_string(), ino);
+        self.nodes.get_mut(&ino).unwrap().links += 1;
+        Ok(())
+    }
+
+    /// Change the permission bits of an inode; the file-type bits stay.
+    pub fn chmod(&mut self, ino: u64, mode: u16) -> Result<(), Errno> {
+        let node = self.nodes.get_mut(&ino).ok_or(Errno::ENoent)?;
+        node.mode = (node.mode & S_IFMT) | (mode & 0o7777);
         Ok(())
     }
 

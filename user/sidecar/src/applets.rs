@@ -98,7 +98,7 @@ use aerosls_procmgr::{is_child, signal_exit_code, BlockReason, Ctx, ProcManager,
 use aerosls_proto::kabi::Kernel;
 use aerosls_proto::catalops::{CatalogOps, CatRefusal};
 use aerosls_proto::{CAT_ERR_UNKNOWN, CAT_LIST_PAGE_MAX, CAT_MAX_KEY, CAT_MAX_NAME, CAT_QUERY_ROWS_MAX, CAT_SQL_MAX};
-use aerosls_vfs::{BufferAlloc, Errno, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, Vfs};
+use aerosls_vfs::{BufferAlloc, Errno, FileType, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, Vfs};
 
 /// The boot script every POSIX sidecar init runs.
 pub const INIT_RC: &str = "/etc/init.rc";
@@ -5011,6 +5011,522 @@ pub fn touch<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     }
 }
 
+/// Write all of `bytes` to fd 1; returns false on a write error.
+fn write_stdout<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>, bytes: &[u8]) -> bool {
+    let task = ctx.task;
+    let mut off = 0usize;
+    while off < bytes.len() {
+        match ctx.vfs().write(task, 1, &bytes[off..]) {
+            Ok(0) => return false,
+            Ok(n) => off += n,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// `printf FORMAT [ARG...]`: format bytes to stdout.
+/// Supports %s %d %i %u %o %x %X %c %%, flags - 0 +, width, and the
+/// escapes \n \t \r \\ \" \a \b \f \v and \xHH / \0NNN. The format is
+/// reused while arguments remain.
+pub fn printf<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let args: Vec<String> = ctx.argv().to_vec();
+    let fmt = match args.get(1) {
+        Some(f) => f.clone(),
+        None => {
+            report_line(ctx, "printf: missing operand\n");
+            return Step::Exit(1);
+        }
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut argi = 2usize;
+    loop {
+        let start_argi = argi;
+        let fb = fmt.as_bytes();
+        let mut i = 0usize;
+        while i < fb.len() {
+            match fb[i] {
+                b'\\' => {
+                    i += 1;
+                    if i >= fb.len() {
+                        out.push(b'\\');
+                        break;
+                    }
+                    match fb[i] {
+                        b'n' => { out.push(b'\n'); i += 1; }
+                        b't' => { out.push(b'\t'); i += 1; }
+                        b'r' => { out.push(b'\r'); i += 1; }
+                        b'a' => { out.push(7); i += 1; }
+                        b'b' => { out.push(8); i += 1; }
+                        b'f' => { out.push(12); i += 1; }
+                        b'v' => { out.push(11); i += 1; }
+                        b'\\' => { out.push(b'\\'); i += 1; }
+                        b'"' => { out.push(b'"'); i += 1; }
+                        b'x' => {
+                            i += 1;
+                            let mut v = 0u8;
+                            let mut n = 0;
+                            while i < fb.len() && n < 2 {
+                                if let Some(d) = (fb[i] as char).to_digit(16) {
+                                    v = v * 16 + d as u8;
+                                    i += 1;
+                                    n += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            out.push(v);
+                        }
+                        b'0'..=b'7' => {
+                            let mut v = 0u8;
+                            let mut n = 0;
+                            while i < fb.len() && n < 3 && (b'0'..=b'7').contains(&fb[i]) {
+                                v = v * 8 + (fb[i] - b'0');
+                                i += 1;
+                                n += 1;
+                            }
+                            out.push(v);
+                        }
+                        other => { out.push(other); i += 1; }
+                    }
+                }
+                b'%' => {
+                    i += 1;
+                    if i >= fb.len() {
+                        out.push(b'%');
+                        break;
+                    }
+                    if fb[i] == b'%' {
+                        out.push(b'%');
+                        i += 1;
+                        continue;
+                    }
+                    let mut left = false;
+                    let mut zero = false;
+                    let mut plus = false;
+                    while i < fb.len() {
+                        match fb[i] {
+                            b'-' => { left = true; i += 1; }
+                            b'0' => { zero = true; i += 1; }
+                            b'+' => { plus = true; i += 1; }
+                            b' ' => { i += 1; }
+                            _ => break,
+                        }
+                    }
+                    let mut width = 0usize;
+                    while i < fb.len() && fb[i].is_ascii_digit() {
+                        width = width * 10 + (fb[i] - b'0') as usize;
+                        i += 1;
+                    }
+                    let mut prec: Option<usize> = None;
+                    if i < fb.len() && fb[i] == b'.' {
+                        i += 1;
+                        let mut p = 0usize;
+                        while i < fb.len() && fb[i].is_ascii_digit() {
+                            p = p * 10 + (fb[i] - b'0') as usize;
+                            i += 1;
+                        }
+                        prec = Some(p);
+                    }
+                    if i >= fb.len() {
+                        out.push(b'%');
+                        break;
+                    }
+                    let conv = fb[i];
+                    i += 1;
+                    let arg = if argi < args.len() {
+                        let a = args[argi].clone();
+                        argi += 1;
+                        a
+                    } else {
+                        String::new()
+                    };
+                    let mut s = match conv {
+                        b'c' => {
+                            let mut v = Vec::new();
+                            v.push(arg.as_bytes().first().copied().unwrap_or(0));
+                            v
+                        }
+                        b's' => {
+                            let mut v = arg.as_bytes().to_vec();
+                            if let Some(p) = prec {
+                                if v.len() > p {
+                                    v.truncate(p);
+                                }
+                            }
+                            v
+                        }
+                        b'd' | b'i' => {
+                            let v: i64 = arg.trim().parse().unwrap_or(0);
+                            let mut t = alloc::format!("{}", v.unsigned_abs()).into_bytes();
+                            if v < 0 {
+                                t.insert(0, b'-');
+                            } else if plus {
+                                t.insert(0, b'+');
+                            }
+                            t
+                        }
+                        b'u' => {
+                            let v: u64 = arg.trim().parse().unwrap_or(0);
+                            alloc::format!("{}", v).into_bytes()
+                        }
+                        b'o' => {
+                            let v: u64 = arg.trim().parse().unwrap_or(0);
+                            alloc::format!("{:o}", v).into_bytes()
+                        }
+                        b'x' => {
+                            let v: u64 = arg.trim().parse().unwrap_or(0);
+                            alloc::format!("{:x}", v).into_bytes()
+                        }
+                        b'X' => {
+                            let v: u64 = arg.trim().parse().unwrap_or(0);
+                            alloc::format!("{:X}", v).into_bytes()
+                        }
+                        other => {
+                            let mut t = Vec::new();
+                            t.push(b'%');
+                            t.push(other);
+                            t
+                        }
+                    };
+                    let is_num = matches!(conv, b'd' | b'i' | b'u' | b'o' | b'x' | b'X');
+                    if is_num {
+                        if let Some(p) = prec {
+                            let digits_start = if s.first() == Some(&b'-') || s.first() == Some(&b'+') { 1 } else { 0 };
+                            let cur = s.len() - digits_start;
+                            if cur < p {
+                                let pad: Vec<u8> = core::iter::repeat(b'0').take(p - cur).collect();
+                                s.splice(digits_start..digits_start, pad);
+                            }
+                        }
+                    }
+                    if width > s.len() {
+                        let padn = width - s.len();
+                        if left {
+                            s.extend(core::iter::repeat(b' ').take(padn));
+                        } else if zero && is_num {
+                            let at = if s.first() == Some(&b'-') || s.first() == Some(&b'+') { 1 } else { 0 };
+                            let pad: Vec<u8> = core::iter::repeat(b'0').take(padn).collect();
+                            s.splice(at..at, pad);
+                        } else {
+                            let mut padded: Vec<u8> = core::iter::repeat(b' ').take(padn).collect();
+                            padded.extend_from_slice(&s);
+                            s = padded;
+                        }
+                    }
+                    out.extend_from_slice(&s);
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        // Stop when the format consumed no argument (no conversions or no
+        // more arguments), otherwise repeat it for the remaining arguments.
+        if argi == start_argi || argi >= args.len() {
+            break;
+        }
+    }
+    if !write_stdout(ctx, &out) {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `test EXPR` / `[ EXPR ]`: evaluate a condition and exit 0 (true), 1
+/// (false) or 2 (error). Supports !, -a, -o, parentheses, file tests
+/// (-e -f -d -s -r -w -x), string ops (= != -z -n) and integer ops.
+pub fn test_applet<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let args: Vec<String> = ctx.argv().to_vec();
+    let is_bracket = args.first().map(|s| s.as_str()) == Some("[");
+    let end = if is_bracket {
+        if args.last().map(|s| s.as_str()) != Some("]") {
+            report_line(ctx, "[: missing ]\n");
+            return Step::Exit(2);
+        }
+        args.len() - 1
+    } else {
+        args.len()
+    };
+    let expr = &args[1..end];
+    let mut i = 0usize;
+    match test_or(ctx, expr, &mut i) {
+        Ok(v) if i == expr.len() => Step::Exit(if v { 0 } else { 1 }),
+        _ => {
+            report_line(ctx, "test: invalid expression\n");
+            Step::Exit(2)
+        }
+    }
+}
+
+fn test_or<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    a: &[String],
+    i: &mut usize,
+) -> Result<bool, ()> {
+    let mut v = test_and(ctx, a, i)?;
+    while *i < a.len() && a[*i] == "-o" {
+        *i += 1;
+        let r = test_and(ctx, a, i)?;
+        v = v || r;
+    }
+    Ok(v)
+}
+
+fn test_and<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    a: &[String],
+    i: &mut usize,
+) -> Result<bool, ()> {
+    let mut v = test_not(ctx, a, i)?;
+    while *i < a.len() && a[*i] == "-a" {
+        *i += 1;
+        let r = test_not(ctx, a, i)?;
+        v = v && r;
+    }
+    Ok(v)
+}
+
+fn test_not<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    a: &[String],
+    i: &mut usize,
+) -> Result<bool, ()> {
+    if *i < a.len() && a[*i] == "!" {
+        *i += 1;
+        return Ok(!test_not(ctx, a, i)?);
+    }
+    test_primary(ctx, a, i)
+}
+
+fn test_primary<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    a: &[String],
+    i: &mut usize,
+) -> Result<bool, ()> {
+    if *i >= a.len() {
+        return Err(());
+    }
+    if a[*i] == "(" {
+        *i += 1;
+        let v = test_or(ctx, a, i)?;
+        if *i >= a.len() || a[*i] != ")" {
+            return Err(());
+        }
+        *i += 1;
+        return Ok(v);
+    }
+    let tok = a[*i].as_str();
+    // Unary file and string operators.
+    if matches!(tok, "-e" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-z" | "-n") {
+        if *i + 1 >= a.len() {
+            return Err(());
+        }
+        let arg = a[*i + 1].as_str();
+        *i += 2;
+        return match tok {
+            "-z" => Ok(arg.is_empty()),
+            "-n" => Ok(!arg.is_empty()),
+            _ => {
+                let task = ctx.task;
+                let st = ctx.vfs().stat(task, arg);
+                match tok {
+                    "-e" => Ok(st.is_ok()),
+                    "-f" => Ok(st.map(|s| s.ty == FileType::File).unwrap_or(false)),
+                    "-d" => Ok(st.map(|s| s.ty == FileType::Dir).unwrap_or(false)),
+                    "-s" => Ok(st.map(|s| s.size > 0).unwrap_or(false)),
+                    _ => Ok(st.is_ok()),
+                }
+            }
+        };
+    }
+    // Binary operator: lhs op rhs.
+    if *i + 2 < a.len() {
+        let op = a[*i + 1].as_str();
+        if matches!(op, "=" | "==" | "!=" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge") {
+            let lhs = a[*i].as_str();
+            let rhs = a[*i + 2].as_str();
+            *i += 3;
+            return match op {
+                "=" | "==" => Ok(lhs == rhs),
+                "!=" => Ok(lhs != rhs),
+                _ => {
+                    let l: i64 = lhs.trim().parse().map_err(|_| ())?;
+                    let r: i64 = rhs.trim().parse().map_err(|_| ())?;
+                    Ok(match op {
+                        "-eq" => l == r,
+                        "-ne" => l != r,
+                        "-lt" => l < r,
+                        "-le" => l <= r,
+                        "-gt" => l > r,
+                        _ => l >= r,
+                    })
+                }
+            };
+        }
+    }
+    // One argument: true when non-empty.
+    *i += 1;
+    Ok(!tok.is_empty())
+}
+
+/// `rmdir DIR`: remove an empty directory.
+pub fn rmdir<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let path = match ctx.argv().get(1) {
+        Some(p) => p.clone(),
+        None => {
+            report_line(ctx, "rmdir: missing operand\n");
+            return Step::Exit(1);
+        }
+    };
+    match ctx.vfs().rmdir(task, &path) {
+        Ok(()) => Step::Done,
+        Err(e) => {
+            report_err(ctx, "rmdir", &path, e);
+            Step::Exit(1)
+        }
+    }
+}
+
+/// `ln TARGET LINKNAME`: create a hard link to a file.
+pub fn ln<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let args: Vec<String> = ctx.argv().to_vec();
+    let mut i = 1usize;
+    while i < args.len() && args[i].starts_with('-') && args[i] != "-" {
+        if args[i] == "-s" {
+            report_line(ctx, "ln: -s: Operation not supported\n");
+            return Step::Exit(1);
+        }
+        if args[i] == "--" {
+            i += 1;
+            break;
+        }
+        let bad = args[i].clone();
+        let msg = alloc::format!("ln: invalid option: {}\n", bad);
+        report_line(ctx, &msg);
+        return Step::Exit(1);
+    }
+    if args.len() - i < 2 {
+        report_line(ctx, "ln: missing operand\n");
+        return Step::Exit(1);
+    }
+    let target = args[i].clone();
+    let link = args[i + 1].clone();
+    let task = ctx.task;
+    match ctx.vfs().link(task, &target, &link) {
+        Ok(()) => Step::Done,
+        Err(e) => {
+            report_err(ctx, "ln", &target, e);
+            Step::Exit(1)
+        }
+    }
+}
+
+/// Parse an octal mode (e.g. 755, 0644); None when the spec is symbolic.
+fn parse_octal_mode(spec: &str) -> Option<u16> {
+    if spec.is_empty() || !spec.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return None;
+    }
+    u16::from_str_radix(spec, 8).ok().filter(|m| *m <= 0o7777)
+}
+
+/// Apply a symbolic mode clause list (u+x, go-w, a=rx) to `cur`.
+fn apply_symbolic_mode(cur: u16, spec: &str) -> Option<u16> {
+    let mut mode = cur & 0o7777;
+    let mut any = false;
+    for clause in spec.split(',') {
+        let b = clause.as_bytes();
+        let mut i = 0usize;
+        let mut who = 0u16;
+        while i < b.len() {
+            match b[i] {
+                b'u' => who |= 0o700,
+                b'g' => who |= 0o070,
+                b'o' => who |= 0o007,
+                b'a' => who |= 0o777,
+                _ => break,
+            }
+            i += 1;
+        }
+        if who == 0 {
+            who = 0o777;
+        }
+        if i >= b.len() || !matches!(b[i], b'+' | b'-' | b'=') {
+            return None;
+        }
+        let op = b[i];
+        i += 1;
+        let mut perms = 0u16;
+        while i < b.len() {
+            match b[i] {
+                b'r' => perms |= 0o444,
+                b'w' => perms |= 0o222,
+                b'x' | b'X' => perms |= 0o111,
+                b's' | b't' => {}
+                _ => return None,
+            }
+            i += 1;
+        }
+        let bits = perms & who;
+        match op {
+            b'+' => mode |= bits,
+            b'-' => mode &= !bits,
+            _ => {
+                mode &= !who;
+                mode |= bits;
+            }
+        }
+        any = true;
+    }
+    if any { Some(mode) } else { None }
+}
+
+/// `chmod MODE FILE...`: numeric octal or symbolic mode changes.
+pub fn chmod<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let args: Vec<String> = ctx.argv().to_vec();
+    if args.len() < 2 {
+        report_line(ctx, "chmod: missing operand\n");
+        return Step::Exit(1);
+    }
+    if args.len() < 3 {
+        report_line(ctx, "chmod: missing operand\n");
+        return Step::Exit(1);
+    }
+    let spec = args[1].clone();
+    let task = ctx.task;
+    let octal = parse_octal_mode(&spec);
+    let mut ok = true;
+    for path in &args[2..] {
+        let mode = if let Some(m) = octal {
+            Some(m)
+        } else {
+            match ctx.vfs().stat(task, path) {
+                Ok(st) => match apply_symbolic_mode(st.mode, &spec) {
+                    Some(m) => Some(m),
+                    None => {
+                        report_line(ctx, "chmod: invalid mode\n");
+                        return Step::Exit(1);
+                    }
+                },
+                Err(e) => {
+                    report_err(ctx, "chmod", path, e);
+                    ok = false;
+                    continue;
+                }
+            }
+        };
+        if let Some(m) = mode {
+            if let Err(e) = ctx.vfs().chmod(task, path, m) {
+                report_err(ctx, "chmod", path, e);
+                ok = false;
+            }
+        }
+    }
+    if ok { Step::Done } else { Step::Exit(1) }
+}
+
 /// `nettest`: exercises the POSIX→network RPC path by creating a TCP
 /// socket, binding, listening, and polling to verify the full NET_*
 /// protocol round-trip.  Uses ctx.net() (installed by boot via
@@ -6360,6 +6876,12 @@ pub fn register_default_applets<K: Kernel, A: BufferAlloc>(pm: &mut ProcManager<
     pm.register_applet("mv", mv);
     pm.register_applet("cp", cp);
     pm.register_applet("touch", touch);
+    pm.register_applet("printf", printf);
+    pm.register_applet("test", test_applet);
+    pm.register_applet("[", test_applet);
+    pm.register_applet("rmdir", rmdir);
+    pm.register_applet("ln", ln);
+    pm.register_applet("chmod", chmod);
     pm.register_applet("sshd", sshd);
 }
 

@@ -1847,6 +1847,71 @@ fn file_applets_print_errors_when_they_fail() {
 }
 
 #[test]
+fn new_coreutils_work_in_shell() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_dir("/tmp", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    // printf formats and the format repeats for the remaining arguments.
+    console.console_io().push_input(b"printf '%s=%d|' x 42 y 7\n");
+    booted.run(100);
+    assert!(console.console_io().output().windows(9).any(|w| w == b"x=42|y=7|"),
+        "printf formatted the arguments: {:?}", console.console_io().output());
+
+    // mkdir then rmdir an empty directory; rmdir refuses a non-empty one.
+    console.console_io().push_input(b"mkdir /tmp/d\n");
+    booted.run(100);
+    console.console_io().push_input(b"rmdir /tmp/d\n");
+    booted.run(100);
+    console.console_io().push_input(b"mkdir /tmp/d\n");
+    booted.run(100);
+    console.console_io().push_input(b"touch /tmp/d/f\n");
+    booted.run(100);
+    console.console_io().push_input(b"rmdir /tmp/d\n");
+    booted.run(100);
+    let out = console.console_io().output().to_vec();
+    assert!(out.windows(40).any(|w| String::from_utf8_lossy(w).contains("rmdir: /tmp/d: Directory not empty")),
+        "rmdir refuses a non-empty directory: {:?}", out);
+
+    // ln shares the file; removing one name keeps the other. chmod changes
+    // the mode; test returns the right status in $?.
+    console.console_io().push_input(b"touch /tmp/f\n");
+    booted.run(100);
+    console.console_io().push_input(b"ln /tmp/f /tmp/g\n");
+    booted.run(100);
+    console.console_io().push_input(b"chmod 600 /tmp/f\n");
+    booted.run(100);
+    console.console_io().push_input(b"rm /tmp/f\n");
+    booted.run(100);
+    console.console_io().push_input(b"test -f /tmp/g\n");
+    booted.run(100);
+    console.console_io().push_input(b"echo $?\n");
+    booted.run(100);
+    console.console_io().push_input(b"test ! -e /tmp/f\n");
+    booted.run(100);
+    console.console_io().push_input(b"echo $?\n");
+    booted.run(100);
+    let out = console.console_io().output();
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.contains("root@aerosls:/# 0\nroot@aerosls:/# "),
+        "test returned 0: {:?}", text);
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
+#[test]
 fn sh_export_persists_env_through_pipeline() {
     let mut b = ImageBuilder::new();
     b.add_dir("/etc", 0o755);
