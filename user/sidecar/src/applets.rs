@@ -2609,26 +2609,41 @@ fn run_line<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         Ok(s) => s.trim(),
         Err(_) => "", // garbage: drop the line like a comment
     };
-    // Split on the first unquoted `&`: `echo a & echo b &` becomes
-    // command `echo a &` (background) with remainder `echo b &`.
-    let (line, bg_remainder, has_amp) = match find_unquoted_amp(line_raw) {
-        Some(pos) => (&line_raw[..pos], line_raw[pos + 1..].trim_start(), true),
-        None => (line_raw, "", false),
-    };
     let mut remainder: Vec<u8> = remainder;
-    if !bg_remainder.is_empty() {
-        // Prepend the remainder after `&` to the existing queue,
-        // terminated by a newline so the shell sees a complete line.
-        let mut new_remainder = Vec::with_capacity(bg_remainder.len() + 1 + remainder.len());
-        new_remainder.extend_from_slice(bg_remainder.as_bytes());
+    // A continuation line queued after `&&` or `||` carries a guard
+    // prefix. Run it only if the previous command's status matches.
+    let (guard, body) = if let Some(r) = line_raw.strip_prefix("\u{1}&&") {
+        (Some(CtrlOp::And), r.trim_start())
+    } else if let Some(r) = line_raw.strip_prefix("\u{1}||") {
+        (Some(CtrlOp::Or), r.trim_start())
+    } else {
+        (None, line_raw)
+    };
+    let skip = match guard {
+        Some(CtrlOp::And) => status != 0,
+        Some(CtrlOp::Or) => status == 0,
+        _ => false,
+    };
+    // Split on the first unquoted control operator (`;`, `&&`, `||`, or
+    // a single `&`). The rest becomes the next queued line, guarded for
+    // `&&` / `||`, or plain for `;` / `&`.
+    let (cmd_line, op, cont) = split_ctrl_line(body);
+    if let Some(c) = cont {
+        let mut new_remainder = Vec::with_capacity(c.len() + 1 + remainder.len());
+        new_remainder.extend_from_slice(c.as_bytes());
         new_remainder.push(b'\n');
         new_remainder.extend_from_slice(&remainder);
         remainder = new_remainder;
     }
+    let has_amp = op == Some(CtrlOp::Bg) && !skip;
     let env = env_pairs(&ctx.data, 2);
-    let mut stages = parse_line(line, status, &env);
-    // `find_unquoted_amp` stripped the `&` before parse_line, so the
-    // stage wasn't marked as background.  Fix that now.
+    let mut stages: Vec<Stage> = if skip {
+        Vec::new()
+    } else {
+        parse_line(&cmd_line, status, &env)
+    };
+    // The control splitter stripped the `&` before parse_line, so the
+    // stage wasn't marked as background. Fix that now.
     if has_amp {
         if let Some(last) = stages.last_mut() {
             last.background = true;
@@ -3581,10 +3596,20 @@ fn expand_var(
     }
 }
 
-/// Find the byte offset of the first unquoted ampersand in the line.
-/// Returns None if there is no unquoted ampersand. Quoted regions
-/// (single or double) and backslash escapes are respected.
-fn find_unquoted_amp(line: &str) -> Option<usize> {
+/// A shell control operator that chains commands on one line.
+#[derive(Clone, Copy, PartialEq)]
+enum CtrlOp {
+    Seq, // ;
+    And, // &&
+    Or,  // ||
+    Bg,  // &
+}
+
+/// Find the first unquoted control operator in the line. Returns its byte
+/// offset, byte length and kind. Quoted regions (single or double) and
+/// backslash escapes are respected; a single `|` is a pipe, not an
+/// operator here.
+fn find_control_op(line: &str) -> Option<(usize, usize, CtrlOp)> {
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     let mut in_dq = false;
@@ -3599,6 +3624,8 @@ fn find_unquoted_amp(line: &str) -> Option<usize> {
                 byte += c.len_utf8();
                 i += 1;
                 byte += chars[i].len_utf8();
+                i += 1;
+                continue;
             }
         } else if in_sq {
             if c == '\'' {
@@ -3606,7 +3633,18 @@ fn find_unquoted_amp(line: &str) -> Option<usize> {
             }
         } else {
             match c {
-                '&' => return Some(byte),
+                '&' => {
+                    if chars.get(i + 1) == Some(&'&') {
+                        return Some((byte, 2, CtrlOp::And));
+                    }
+                    return Some((byte, 1, CtrlOp::Bg));
+                }
+                '|' => {
+                    if chars.get(i + 1) == Some(&'|') {
+                        return Some((byte, 2, CtrlOp::Or));
+                    }
+                }
+                ';' => return Some((byte, 1, CtrlOp::Seq)),
                 '"' => in_dq = true,
                 '\'' => in_sq = true,
                 '\\' => {
@@ -3625,6 +3663,30 @@ fn find_unquoted_amp(line: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// Split one shell line at its first unquoted control operator. Returns
+/// the command text before it, the operator, and the next queued line for
+/// the remainder. A `&&` / `||` remainder gets a guard prefix so run_line
+/// can decide from the current status whether to run it.
+fn split_ctrl_line(line: &str) -> (String, Option<CtrlOp>, Option<String>) {
+    match find_control_op(line) {
+        Some((pos, len, op)) => {
+            let left = line[..pos].trim().to_string();
+            let right = line[pos + len..].trim();
+            let cont = if right.is_empty() {
+                None
+            } else {
+                match op {
+                    CtrlOp::And => Some(alloc::format!("\u{1}&& {}", right)),
+                    CtrlOp::Or => Some(alloc::format!("\u{1}|| {}", right)),
+                    _ => Some(right.to_string()),
+                }
+            };
+            (left, Some(op), cont)
+        }
+        None => (line.trim().to_string(), None, None),
+    }
 }
 
 

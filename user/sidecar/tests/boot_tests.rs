@@ -1911,6 +1911,75 @@ fn new_coreutils_work_in_shell() {
     t.join().unwrap();
 }
 
+/// Control operators: `;` runs the next command always, `&&` runs it on
+/// status 0, and `||` runs it on a nonzero status. Quoted operators stay
+/// literal. Chains made with test/true/false work on the live shell.
+#[test]
+fn shell_control_operators_chain_commands() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_dir("/tmp", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/bin/echo", b"echo\n", 0o755);
+    b.add_file("/bin/true", b"true\n", 0o755);
+    b.add_file("/bin/false", b"false\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    let mut transcript = Vec::new();
+    macro_rules! run {
+        ($cmd:expr) => {{
+            console.console_io().push_input($cmd);
+            booted.run(100);
+            transcript.extend_from_slice(&console.console_io().output());
+        }};
+    }
+
+    // Semicolon runs both commands in order.
+    run!(b"echo one; echo two\n");
+    let text = String::from_utf8_lossy(&transcript);
+    assert!(text.contains("one\ntwo\n"), "; ran both commands: {:?}", text);
+
+    // && skips the right side after a failure; || runs it.
+    transcript.clear();
+    run!(b"false && echo bad\nfalse || echo recovered\ntrue && echo yes\n");
+    let text = String::from_utf8_lossy(&transcript);
+    assert!(!text.contains("bad"), "&& skipped after false: {:?}", text);
+    assert!(text.contains("recovered\n"), "|| ran after false: {:?}", text);
+    assert!(text.contains("yes\n"), "&& ran after true: {:?}", text);
+
+    // Mixed chain: ; continues after a skipped && command; quotes hide
+    // operators inside words.
+    transcript.clear();
+    run!(b"echo a; false || echo b; echo c\n");
+    run!(b"echo start && false && echo skip; echo end\n");
+    run!(b"echo 'a;b' \"x && y\"\n");
+    let text = String::from_utf8_lossy(&transcript);
+    assert!(text.contains("a\nb\nc\n"), "mixed ; and || chain: {:?}", text);
+    assert!(text.contains("start\nend\n"), "&& chain skipped the middle: {:?}", text);
+    assert!(!text.contains("skip"), "skipped && command did not run: {:?}", text);
+    assert!(text.contains("a;b x && y\n"), "quoted operators stayed literal: {:?}", text);
+
+    // The new test applet chains with the operators: a failed file test
+    // falls through to ||, and a passed -d test runs the && side.
+    transcript.clear();
+    run!(b"test -f /missing || echo fallback\ntest -d /tmp && echo isdir\n");
+    let text = String::from_utf8_lossy(&transcript);
+    assert!(text.contains("fallback\n"), "failed test ran || branch: {:?}", text);
+    assert!(text.contains("isdir\n"), "passed test ran && branch: {:?}", text);
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
 #[test]
 fn sh_export_persists_env_through_pipeline() {
     let mut b = ImageBuilder::new();
