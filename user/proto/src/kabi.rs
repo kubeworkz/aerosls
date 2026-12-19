@@ -190,6 +190,14 @@ pub trait Kernel {
         0
     }
 
+    /// Wall-clock Unix seconds from the kernel's RTC (`SYS_SLS_WALL_SECS`).
+    /// 0 means the kernel has no trusted clock — rtc.h's refuse-never-guess
+    /// rule; 0 is below the RTC build-epoch floor so it cannot be a real
+    /// reading. Fakes default to 0 and may supply a value.
+    fn wall_secs(&self) -> u64 {
+        0
+    }
+
     /// Non-blocking peek: is a message or control event already queued on
     /// `chan`? Returns the head's kind (`CH_KIND_*`, or `CH_KIND_NONE`).
     /// Peeks only — the event is consumed by the next `recv`. This is how
@@ -452,6 +460,7 @@ mod abi {
     // E7 (Linux ABI Shim Design §3.3): the LINUX-personality create.
     const SYS_LINUX_SPAWN: u64 = 328;
     const SYS_NOW_NS: u64 = 329;
+    const SYS_WALL_SECS: u64 = 330;
     const SYS_SIDECAR_PID: u64 = 322;
     const SYS_ENV_STORAGE_ATTACH: u64 = 323;
     const SYS_ENV_STORAGE_RESTORE: u64 = 324;
@@ -959,6 +968,13 @@ mod abi {
         unsafe { sls_syscall(SYS_NOW_NS, 0) }
     }
 
+    /// `k_wall_secs`: syscall 330 — trusted Unix seconds, or 0 when the
+    /// kernel has no trusted clock.
+    #[no_mangle]
+    pub extern "C" fn k_wall_secs() -> u64 {
+        unsafe { sls_syscall(SYS_WALL_SECS, 0) }
+    }
+
     #[no_mangle]
     pub extern "C" fn k_yield() {
         unsafe {
@@ -1287,6 +1303,10 @@ mod abi {
     impl Kernel for RealKernel {
         fn now_ns(&self) -> u64 {
             k_now_ns()
+        }
+
+        fn wall_secs(&self) -> u64 {
+            k_wall_secs()
         }
 
         fn wait(&self, chans: &[u32], timeout_ns: u64) -> Result<(usize, u16), i32> {

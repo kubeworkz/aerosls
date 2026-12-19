@@ -349,6 +349,10 @@ pub struct ProcManager<K: Kernel, A: BufferAlloc> {
     /// same reason `net` is one: this crate must not depend on the crate
     /// that implements the wire.
     pub catalog: Option<Box<dyn CatalogOps>>,
+    /// Kernel handle for the wall clock (`Kernel::wall_secs`), installed at
+    /// boot. `None` before installation, and then `wall_secs()` answers 0
+    /// (no trusted clock).
+    wall_k: Option<alloc::sync::Arc<K>>,
 }
 
 /// The execution context handed to a program's step: the manager, the
@@ -370,7 +374,19 @@ impl<K: Kernel, A: BufferAlloc> ProcManager<K, A> {
             applets: BTreeMap::new(),
             net: None,
             catalog: None,
+            wall_k: None,
         }
+    }
+
+    /// Install the kernel handle the wall clock is read from.
+    pub fn set_wall_clock(&mut self, k: alloc::sync::Arc<K>) {
+        self.wall_k = Some(k);
+    }
+
+    /// Wall-clock Unix seconds from the kernel, or 0 when no trusted clock
+    /// was installed or the kernel reports none.
+    pub fn wall_secs(&self) -> u64 {
+        self.wall_k.as_ref().map(|k| k.wall_secs()).unwrap_or(0)
     }
 
     /// Install a network driver client after boot.

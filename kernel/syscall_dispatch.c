@@ -40,6 +40,7 @@
 #include "linux_abi.h"      // E7 increment 2 -- the Linux-personality branch (§3.3)
 #include "env_ckpt.h"       // E7 TG-2a -- the clone's group-thread record stamp
 #include "timer.h"         // E7 increment 24 -- SYS_SLS_NOW_NS
+#include "rtc.h"           // SYS_SLS_WALL_SECS -- trusted wall clock for the sidecar
 #include "../arch/x86/user_paging.h"  // E7 §5.3 (the plan's inc 4) -- user_write_fs_base,
                                       // the MSR write of a granted ARCH_SET_FS
 
@@ -2271,6 +2272,14 @@ uint64_t do_syscall(uint64_t num, void* arg) {
     /* E7 increment 24: a monotonic clock for the sidecar's timed poll. */
     case SYS_SLS_NOW_NS:
         return (uint64_t)kernel_tick_counter * (uint64_t)KERNEL_TICK_NS;
+
+    /* Wall clock for the sidecar (SYS_SLS_WALL_SECS): trusted Unix seconds,
+     * or 0 when the node has no trusted clock. rtc.h's contract is refuse,
+     * never guess, so an untrusted clock reads as 0, not a fake epoch. */
+    case SYS_SLS_WALL_SECS: {
+        uint64_t t = 0;
+        return rtc_get_unix(&t) == RTC_OK ? t : 0;
+    }
 
     // ─── POSIX-Environments E3: allocate a contiguous physical region (320)
     // charged to the caller's partition, for a POSIX environment's private

@@ -111,6 +111,8 @@ struct State {
     storage_len: u64,
     /// MSG deliveries to the driver (assertion helper: cache-hit tests).
     requests: u64,
+    /// Wall-clock seconds the fake kernel reports (0 = untrusted clock).
+    wall_secs: u64,
 }
 
 impl State {
@@ -270,6 +272,7 @@ impl FakeKernel {
             storage_base: 0,
             storage_len: 0,
             requests: 0,
+            wall_secs: 0,
         };
 
         // budget MEM (rw)
@@ -381,6 +384,10 @@ impl FakeKernel {
 }
 
 impl Kernel for FakeKernel {
+    fn wall_secs(&self) -> u64 {
+        self.state.lock().unwrap().wall_secs
+    }
+
     fn wait(&self, chans: &[u32], timeout_ns: u64) -> Result<(usize, u16), i32> {
         let mut st = self.state.lock().unwrap();
         loop {
@@ -629,6 +636,11 @@ impl Kernel for FakeKernel {
 }
 
 impl FakeClient {
+    /// Set the wall-clock seconds the fake kernel reports (0 = untrusted).
+    pub fn set_wall_secs(&self, t: u64) {
+        self.state.lock().unwrap().wall_secs = t;
+    }
+
     /// Allocate a fresh MEM region in the client's table (the memory is
     /// stable for the fake's lifetime). Client handles are always the next
     /// free client-table index.
@@ -964,6 +976,10 @@ impl FakeClient {
 /// trait method adds the transport-spec timeout, which the fake honors by
 /// ignoring (nothing in the sim ever blocks a send).
 impl Kernel for FakeClient {
+    fn wall_secs(&self) -> u64 {
+        self.state.lock().unwrap().wall_secs
+    }
+
     fn wait(&self, chans: &[u32], timeout_ns: u64) -> Result<(usize, u16), i32> {
         let mut st = self.state.lock().unwrap();
         loop {

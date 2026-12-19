@@ -2264,6 +2264,164 @@ pub fn dirname<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     }
 }
 
+// ─── date: real wall clock from the kernel's RTC ───────────────────────
+
+const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAYS_LONG: [&str; 7] = [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+const MONTHS_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTHS_LONG: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December",
+];
+
+fn is_leap_year(y: i64) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+/// Days since 1970-01-01 to (year, month, day). Howard Hinnant's
+/// civil_from_days — the same arithmetic as kernel/rtc.c's.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}
+
+/// Day of the year (1..=366) for a civil date.
+fn day_of_year(y: i64, m: u32, d: u32) -> u32 {
+    const CUM: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let mut n = CUM[(m - 1) as usize] + d;
+    if m > 2 && is_leap_year(y) {
+        n += 1;
+    }
+    n
+}
+
+/// `date [-u] [+FORMAT]`: prints the wall-clock time in UTC, read from the
+/// kernel's RTC through `SYS_SLS_WALL_SECS`. A kernel with no trusted clock
+/// reports 0 and `date` refuses (exit 1) rather than print a fake time.
+/// With no format the POSIX default `%a %b %e %H:%M:%S UTC %Y` is printed.
+/// The FORMAT subset: %Y %y %C %m %d %e %H %I %k %l %M %S %s %a %A %b %B
+/// %p %j %u %w %F %T %R %Z %% %n %t.
+pub fn date<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    let mut format: Option<String> = None;
+    for arg in &args[1..] {
+        if arg == "-u" || arg == "--utc" || arg == "--universal" {
+            // UTC is the only zone this shell carries, so -u is a no-op.
+        } else if let Some(f) = arg.strip_prefix('+') {
+            if format.is_some() {
+                let _ = ctx.vfs().write(task, 2, b"date: extra operand\n");
+                return Step::Exit(2);
+            }
+            format = Some(String::from(f));
+        } else if arg.starts_with('-') && arg != "-" {
+            let msg = alloc::format!("date: invalid option -- '{}'\n", arg);
+            let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+            return Step::Exit(2);
+        } else {
+            let msg = alloc::format!("date: setting the date is not supported: '{}'\n", arg);
+            let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+            return Step::Exit(2);
+        }
+    }
+    let now = ctx.pm.wall_secs();
+    if now == 0 {
+        let _ = ctx.vfs().write(task, 2, b"date: no trusted clock\n");
+        return Step::Exit(1);
+    }
+    let fmt = format.unwrap_or_else(|| String::from("%a %b %e %H:%M:%S UTC %Y"));
+    let out = format_date(now, &fmt);
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// Expand a strftime-style format for `secs` Unix seconds in UTC. Unknown
+/// conversions are emitted literally (the '%' and the character after it).
+fn format_date(secs: u64, fmt: &str) -> String {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let (y, m, d) = civil_from_days(days);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    let wday = ((days + 4).rem_euclid(7)) as usize; // 1970-01-01 was Thursday
+    let yday = day_of_year(y, m, d);
+    let mut out = String::new();
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(k) = chars.next() else {
+            out.push('%');
+            break;
+        };
+        match k {
+            'Y' => out.push_str(&alloc::format!("{:04}", y)),
+            'y' => out.push_str(&alloc::format!("{:02}", y.rem_euclid(100))),
+            'C' => out.push_str(&alloc::format!("{:02}", y.div_euclid(100))),
+            'm' => out.push_str(&alloc::format!("{:02}", m)),
+            'd' => out.push_str(&alloc::format!("{:02}", d)),
+            'e' => out.push_str(&alloc::format!("{:2}", d)),
+            'H' => out.push_str(&alloc::format!("{:02}", hour)),
+            'k' => out.push_str(&alloc::format!("{:2}", hour)),
+            'I' => {
+                let h12 = match hour % 12 {
+                    0 => 12,
+                    h => h,
+                };
+                out.push_str(&alloc::format!("{:02}", h12));
+            }
+            'l' => {
+                let h12 = match hour % 12 {
+                    0 => 12,
+                    h => h,
+                };
+                out.push_str(&alloc::format!("{:2}", h12));
+            }
+            'M' => out.push_str(&alloc::format!("{:02}", min)),
+            'S' => out.push_str(&alloc::format!("{:02}", sec)),
+            's' => out.push_str(&alloc::format!("{}", secs)),
+            'a' => out.push_str(WEEKDAYS_SHORT[wday]),
+            'A' => out.push_str(WEEKDAYS_LONG[wday]),
+            'b' | 'h' => out.push_str(MONTHS_SHORT[(m - 1) as usize]),
+            'B' => out.push_str(MONTHS_LONG[(m - 1) as usize]),
+            'p' => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+            'j' => out.push_str(&alloc::format!("{:03}", yday)),
+            'u' => out.push_str(&alloc::format!("{}", if wday == 0 { 7 } else { wday })),
+            'w' => out.push_str(&alloc::format!("{}", wday)),
+            'F' => out.push_str(&alloc::format!("{:04}-{:02}-{:02}", y, m, d)),
+            'T' => out.push_str(&alloc::format!("{:02}:{:02}:{:02}", hour, min, sec)),
+            'R' => out.push_str(&alloc::format!("{:02}:{:02}", hour, min)),
+            'Z' => out.push_str("UTC"),
+            '%' => out.push('%'),
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            other => {
+                out.push('%');
+                out.push(other);
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
 /// `which NAME...`: prints how each NAME would run. A name with a slash is
 /// printed when that file is readable; a bare name is looked up through
 /// PATH first and then the registered applet table (applets like `ls` have
@@ -7269,6 +7427,7 @@ pub fn register_default_applets<K: Kernel, A: BufferAlloc>(pm: &mut ProcManager<
     pm.register_applet("basename", basename);
     pm.register_applet("dirname", dirname);
     pm.register_applet("which", which);
+    pm.register_applet("date", date);
     pm.register_applet("nc", nc);
     pm.register_applet("sh", sh);
     pm.register_applet("true", do_true);

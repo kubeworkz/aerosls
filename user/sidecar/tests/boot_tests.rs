@@ -967,6 +967,71 @@ fn identity_and_path_applets_work_in_shell() {
     t.join().unwrap();
 }
 
+/// `date` reads the kernel wall clock (SYS_SLS_WALL_SECS): the test sets the
+/// fake kernel's reading to 2026-12-19 12:34:56 UTC and checks the default
+/// output and a few formats, then clears the clock to check that `date`
+/// refuses with "no trusted clock" (exit 1) instead of printing a fake time.
+#[test]
+fn date_applet_prints_kernel_wall_clock() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    client.set_wall_secs(1_797_683_696); // 2026-12-19T12:34:56Z, a Saturday
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    macro_rules! run {
+        ($input:expr, $want:expr) => {{
+            let before = console.console_io().output().len();
+            console.console_io().push_input($input);
+            booted.run(100);
+            let out = console.console_io().output();
+            assert_eq!(
+                String::from_utf8_lossy(&out[before..]),
+                $want,
+                "command: {}",
+                String::from_utf8_lossy($input).trim_end()
+            );
+        }};
+    }
+
+    run!(b"date\n", "Sat Dec 19 12:34:56 UTC 2026\nroot@aerosls:/# ");
+    run!(b"date -u\n", "Sat Dec 19 12:34:56 UTC 2026\nroot@aerosls:/# ");
+    run!(
+        b"date +%Y-%m-%dT%H:%M:%SZ\n",
+        "2026-12-19T12:34:56Z\nroot@aerosls:/# "
+    );
+    run!(b"date +%s\n", "1797683696\nroot@aerosls:/# ");
+    run!(b"date +%A\n", "Saturday\nroot@aerosls:/# ");
+    run!(b"date +%F\n", "2026-12-19\nroot@aerosls:/# ");
+    run!(b"date +%T\n", "12:34:56\nroot@aerosls:/# ");
+    run!(b"date +%j\n", "353\nroot@aerosls:/# ");
+    run!(b"date +%u\n", "6\nroot@aerosls:/# ");
+    run!(
+        b"date -x\n",
+        "date: invalid option -- '-x'\nroot@aerosls:/# "
+    );
+
+    // No trusted clock: 0 from the kernel, so date refuses and exits 1.
+    client.set_wall_secs(0);
+    run!(
+        b"date\n",
+        "date: no trusted clock\nroot@aerosls:/# "
+    );
+    run!(b"echo $?\n", "1\nroot@aerosls:/# ");
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
 #[test]
 fn from_bib_resolves_initial_caps() {
     // The kernel creates both CHAN_R and CHAN_W BIB entries per wired channel.

@@ -287,6 +287,9 @@ pub fn boot<K: Kernel, A: BufferAlloc>(
 
     // 4. System applets, with console stdio on fds 0,1,2.
     let mut proc = ProcManager::new(vfs);
+    // The wall clock (`date`) reads the kernel's RTC through this handle;
+    // a kernel with no trusted clock answers 0 and `date` says so.
+    proc.set_wall_clock(k_arc.clone());
     applets::register_default_applets(&mut proc);
     if caps.ramdisk_chan_w.is_some() {
         // Full mode: init reads /etc/init.rc and spawns children.

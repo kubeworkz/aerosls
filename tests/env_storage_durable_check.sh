@@ -433,11 +433,15 @@ source_clauses() {
     # 329 = E7 increment 24's monotonic clock (SYS_SLS_NOW_NS):
     # syscall_dispatch.h's define, syscall_dispatch.c's case, and kabi's
     # SYS_NOW_NS are present (S10j-S10l assert the wiring).
+    #
+    # 330 = the wall clock (SYS_SLS_WALL_SECS), for the shell's `date`: the
+    # define, the rtc_get_unix() case, and kabi's SYS_WALL_SECS are present
+    # (S10m-S10o assert the wiring).
     local highest
     highest=$(grep -rhoE '#define SYS_SLS_[A-Z_]+ +[0-9]+' "$ROOT/kernel"/*.h "$ROOT/net"/*.h 2>/dev/null \
               | awk '{print $3}' | sort -n | tail -1)
-    [ "${highest:-0}" -eq 329 ] || \
-        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 329 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329) — a collision or an unwired define"
+    [ "${highest:-0}" -eq 330 ] || \
+        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 330 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, wall clock 330) — a collision or an unwired define"
     has "$DISP" "case SYS_SLS_ENV_STORAGE_WRITE:" || \
         bad "S10b. syscall_dispatch has no SYS_SLS_ENV_STORAGE_WRITE case — the server's write-through would never reach the kernel"
     has "$CAP" "only PARTITION_SYSTEM creates environments" || \
@@ -460,6 +464,12 @@ source_clauses() {
         bad "S10k. syscall_dispatch has no SYS_SLS_NOW_NS case — 329 would fall into default and the sidecar's timed poll would have no clock"
     has "$K" "const SYS_NOW_NS: u64 = 329;" || \
         bad "S10l. kabi's SYS_NOW_NS is not 329 — the Rust side would call a different number than the kernel dispatches"
+    has "$ROOT/kernel/syscall_dispatch.h" "#define SYS_SLS_WALL_SECS 330" || \
+        bad "S10m. syscall_dispatch.h does not define SYS_SLS_WALL_SECS as 330 — the ceiling above names a number the kernel no longer publishes"
+    has "$DISP" "case SYS_SLS_WALL_SECS:" || \
+        bad "S10n. syscall_dispatch has no SYS_SLS_WALL_SECS case — 330 would fall into default and the shell's date would have no wall clock"
+    has "$K" "const SYS_WALL_SECS: u64 = 330;" || \
+        bad "S10o. kabi's SYS_WALL_SECS is not 330 — the Rust side would call a different number than the kernel dispatches"
 
     # ── S11. the real kernel module, executed here ─────────────────────────
     local HT="$ROOT/tests/env_storage_host_test.c"
