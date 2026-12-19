@@ -855,12 +855,12 @@ fn sh_unknown_command_prints_not_found_and_exits_127() {
     booted.run(100);
     assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
 
-    // A bare name that is neither a builtin nor an applet: `uname -a`.
-    console.console_io().push_input(b"uname -a\n");
+    // A bare name that is neither a builtin nor an applet: `nosuchcmd`.
+    console.console_io().push_input(b"nosuchcmd -a\n");
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# ",
+        b"root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# ",
         "unknown command prints a clear not-found message and returns to the prompt"
     );
 
@@ -869,7 +869,7 @@ fn sh_unknown_command_prints_not_found_and_exits_127() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# 127\nroot@aerosls:/# ",
+        b"root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# ",
         "unknown command exits 127"
     );
 
@@ -878,9 +878,90 @@ fn sh_unknown_command_prints_not_found_and_exits_127() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# 127\nroot@aerosls:/# sh: /bin/nope: not found\nroot@aerosls:/# ",
+        b"root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# sh: /bin/nope: not found\nroot@aerosls:/# ",
         "a missing slash-qualified path is reported with its typed name"
     );
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
+/// The identity and path applets: uname, hostname, whoami, id, env,
+/// basename, dirname, and which. Each is checked through the real shell
+/// and console, in slices of the growing transcript.
+#[test]
+fn identity_and_path_applets_work_in_shell() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/bin/cat", b"cat\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    macro_rules! run {
+        ($input:expr, $want:expr) => {{
+            let before = console.console_io().output().len();
+            console.console_io().push_input($input);
+            booted.run(100);
+            let out = console.console_io().output();
+            assert_eq!(
+                String::from_utf8_lossy(&out[before..]),
+                $want,
+                "command: {}",
+                String::from_utf8_lossy($input).trim_end()
+            );
+        }};
+    }
+
+    run!(b"uname\n", "Linux\nroot@aerosls:/# ");
+    run!(
+        b"uname -a\n",
+        "Linux aerosls 4.0.0 #1 SMP AeroSLS 4.0 x86_64 AeroSLS\nroot@aerosls:/# "
+    );
+    run!(b"uname -srm\n", "Linux 4.0.0 x86_64\nroot@aerosls:/# ");
+    run!(
+        b"uname -z\n",
+        "uname: invalid option -- 'z'\nroot@aerosls:/# "
+    );
+    run!(b"echo $?\n", "2\nroot@aerosls:/# ");
+
+    run!(b"hostname\n", "aerosls\nroot@aerosls:/# ");
+    run!(b"hostname -s\n", "aerosls\nroot@aerosls:/# ");
+    run!(
+        b"hostname other\n",
+        "hostname: setting the host name is not supported\nroot@aerosls:/# "
+    );
+
+    run!(b"whoami\n", "root\nroot@aerosls:/# ");
+    run!(
+        b"id\n",
+        "uid=0(root) gid=0(root) groups=0(root)\nroot@aerosls:/# "
+    );
+    run!(b"id -u\n", "0\nroot@aerosls:/# ");
+    run!(b"id -gn\n", "root\nroot@aerosls:/# ");
+
+    run!(b"env\n", "PATH=/bin\nHOME=/root\nroot@aerosls:/# ");
+    run!(b"FOO=bar\nenv\n", "PATH=/bin\nHOME=/root\nFOO=bar\nroot@aerosls:/# ");
+
+    run!(b"basename /etc/passwd\n", "passwd\nroot@aerosls:/# ");
+    run!(b"basename /a/b/c.txt .txt\n", "c\nroot@aerosls:/# ");
+    run!(b"basename /a/b/\n", "b\nroot@aerosls:/# ");
+    run!(b"dirname /a/b/c\n", "/a/b\nroot@aerosls:/# ");
+    run!(b"dirname /etc/passwd\n", "/etc\nroot@aerosls:/# ");
+    run!(b"dirname foo\n", ".\nroot@aerosls:/# ");
+
+    run!(b"which cat\n", "/bin/cat\nroot@aerosls:/# ");
+    run!(b"which ls\n", "ls\nroot@aerosls:/# ");
+    run!(b"which nosuchcmd\n", "root@aerosls:/# ");
+    run!(b"echo $?\n", "1\nroot@aerosls:/# ");
 
     client.kill_driver(0);
     t.join().unwrap();

@@ -443,6 +443,13 @@ impl<K: Kernel, A: BufferAlloc> ProcManager<K, A> {
         self.applets.insert(name.to_string(), step);
     }
 
+    /// True when `name` is a registered applet (not a file on the rootfs).
+    /// `which` uses this to report commands the shell can run without a
+    /// script file under PATH.
+    pub fn has_applet(&self, name: &str) -> bool {
+        self.applets.contains_key(name)
+    }
+
     /// `fork`: the child is a new task whose fd table is a *copy* of the
     /// parent's (shared `FileNode`s → shared offsets), cwd/cred copied, and
     /// whose program state is the parent's snapshot plus the fork marker.

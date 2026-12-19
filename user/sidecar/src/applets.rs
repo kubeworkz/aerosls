@@ -1984,6 +1984,342 @@ pub fn do_false<K: Kernel, A: BufferAlloc>(_ctx: &mut Ctx<'_, K, A>) -> Step {
     Step::Exit(1)
 }
 
+// ─── Identity and path applets: uname, hostname, whoami, id, env,
+// basename, dirname, which ──────────────────────────────────────────────
+
+/// Host facts the guest reports through `uname` and `hostname`. The
+/// sidecar has no utsname syscall of its own, so these are the fixed
+/// facts of the Linux-personality environment (x86-64 build).
+const GUEST_HOSTNAME: &str = "aerosls";
+const GUEST_RELEASE: &str = "4.0.0";
+const GUEST_VERSION: &str = "#1 SMP AeroSLS 4.0";
+const GUEST_OS: &str = "AeroSLS";
+
+fn guest_machine() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    { "x86_64" }
+    #[cfg(target_arch = "aarch64")]
+    { "aarch64" }
+    #[cfg(target_arch = "riscv64")]
+    { "riscv64" }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
+    { "unknown" }
+}
+
+/// The name `id`/`whoami` print for a uid: root for 0, the number otherwise.
+fn uid_name(uid: u16) -> String {
+    if uid == 0 {
+        String::from("root")
+    } else {
+        alloc::format!("{}", uid)
+    }
+}
+
+/// `uname [-snrvmoa]`: prints the guest identity. With no option it prints
+/// the system name (Linux). Selected fields appear in the canonical order
+/// (system, node, release, version, machine, OS), whatever the option order.
+/// An unknown option or an extra operand is a usage error (exit 2).
+pub fn uname<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    let mut want = [false; 6];
+    let mut any_opt = false;
+    for arg in &args[1..] {
+        if !arg.starts_with('-') || arg == "-" {
+            let msg = alloc::format!("uname: extra operand '{}'\n", arg);
+            let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+            return Step::Exit(2);
+        }
+        any_opt = true;
+        for ch in arg[1..].chars() {
+            match ch {
+                'a' => want = [true; 6],
+                's' => want[0] = true,
+                'n' => want[1] = true,
+                'r' => want[2] = true,
+                'v' => want[3] = true,
+                'm' => want[4] = true,
+                'o' => want[5] = true,
+                _ => {
+                    let msg = alloc::format!("uname: invalid option -- '{}'\n", ch);
+                    let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+                    return Step::Exit(2);
+                }
+            }
+        }
+    }
+    if !any_opt {
+        want[0] = true;
+    }
+    let fields: [&str; 6] = [
+        "Linux", GUEST_HOSTNAME, GUEST_RELEASE, GUEST_VERSION, guest_machine(), GUEST_OS,
+    ];
+    let mut out = String::new();
+    for (i, field) in fields.iter().enumerate() {
+        if want[i] {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(field);
+        }
+    }
+    out.push('\n');
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `hostname [-s]`: prints the guest host name. Setting a new name is not
+/// supported (the ramfs name is fixed), so an operand fails with exit 1.
+pub fn hostname<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    let msg = match args.len() {
+        1 => alloc::format!("{}\n", GUEST_HOSTNAME),
+        2 if args[1] == "-s" || args[1] == "--short" => alloc::format!("{}\n", GUEST_HOSTNAME),
+        2 if args[1].starts_with('-') && args[1] != "-" => {
+            let m = alloc::format!("hostname: invalid option -- '{}'\n", args[1]);
+            let _ = ctx.vfs().write(task, 2, m.as_bytes());
+            return Step::Exit(2);
+        }
+        2 => {
+            let _ = ctx.vfs().write(task, 2, b"hostname: setting the host name is not supported\n");
+            return Step::Exit(1);
+        }
+        _ => {
+            let _ = ctx.vfs().write(task, 2, b"hostname: too many arguments\n");
+            return Step::Exit(2);
+        }
+    };
+    if ctx.vfs().write(task, 1, msg.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `whoami`: prints the effective user name (v1: always root).
+pub fn whoami<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let uid = ctx.getuid();
+    let msg = alloc::format!("{}\n", uid_name(uid));
+    if ctx.vfs().write(task, 1, msg.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `id [-u|-g|-un|-gn]`: prints the effective uid/gid. With no option it
+/// prints the POSIX form `uid=0(root) gid=0(root) groups=0(root)`.
+/// `-u`/`-g` print the number, `-un`/`-gn` (or `-nu`/`-ng`) the name.
+pub fn id<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    let uid = ctx.getuid();
+    let gid = ctx.getgid();
+    if args.len() > 2 {
+        let _ = ctx.vfs().write(task, 2, b"id: too many arguments\n");
+        return Step::Exit(2);
+    }
+    let out = if args.len() == 1 {
+        alloc::format!(
+            "uid={}({}) gid={}({}) groups={}({})\n",
+            uid, uid_name(uid), gid, uid_name(gid), gid, uid_name(gid)
+        )
+    } else {
+        match args[1].as_str() {
+            "-u" => alloc::format!("{}\n", uid),
+            "-g" => alloc::format!("{}\n", gid),
+            "-un" | "-nu" => alloc::format!("{}\n", uid_name(uid)),
+            "-gn" | "-ng" => alloc::format!("{}\n", uid_name(gid)),
+            other => {
+                let msg = alloc::format!("id: invalid option -- '{}'\n", other);
+                let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+                return Step::Exit(2);
+            }
+        }
+    };
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `env`: prints the task's environment as NAME=value lines. Running a
+/// command with a modified environment is not supported yet (exit 2).
+pub fn env<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    if ctx.argv().len() > 1 {
+        let _ = ctx.vfs().write(task, 2, b"env: running a command is not supported\n");
+        return Step::Exit(2);
+    }
+    let env = ctx.get_env().to_vec();
+    let mut out = String::new();
+    for (k, v) in &env {
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v);
+        out.push('\n');
+    }
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// Last path component, shared by `basename`. Trailing slashes are
+/// stripped (except for the root `/`); an optional suffix is removed from
+/// the result when the result is longer than the suffix.
+fn base_name(p: &str, suffix: Option<&str>) -> String {
+    let mut s = p;
+    while s.len() > 1 && s.ends_with('/') {
+        s = &s[..s.len() - 1];
+    }
+    let mut b = match s.rfind('/') {
+        Some(i) => &s[i + 1..],
+        None => s,
+    };
+    if b.is_empty() {
+        b = "/";
+    }
+    if let Some(suf) = suffix {
+        if !suf.is_empty() && b.len() > suf.len() && b.ends_with(suf) {
+            b = &b[..b.len() - suf.len()];
+        }
+    }
+    String::from(b)
+}
+
+/// Directory part of a path, shared by `dirname`: trailing slashes are
+/// stripped, the last component is removed, and a path with no slash is
+/// `.` (while `/foo` has `/`).
+fn dir_name(p: &str) -> String {
+    let mut s = p;
+    while s.len() > 1 && s.ends_with('/') {
+        s = &s[..s.len() - 1];
+    }
+    match s.rfind('/') {
+        None => String::from("."),
+        Some(i) => {
+            let mut d = &s[..i];
+            while d.len() > 1 && d.ends_with('/') {
+                d = &d[..d.len() - 1];
+            }
+            if d.is_empty() {
+                String::from("/")
+            } else {
+                String::from(d)
+            }
+        }
+    }
+}
+
+/// `basename NAME [SUFFIX]`: prints the last component of NAME, with an
+/// optional trailing SUFFIX removed.
+pub fn basename<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    match args.len() {
+        1 => {
+            let _ = ctx.vfs().write(task, 2, b"basename: missing operand\n");
+            Step::Exit(1)
+        }
+        2 | 3 => {
+            let out = alloc::format!(
+                "{}\n",
+                base_name(&args[1], args.get(2).map(|s| s.as_str()))
+            );
+            if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+                return Step::Exit(1);
+            }
+            Step::Exit(0)
+        }
+        _ => {
+            let _ = ctx.vfs().write(task, 2, b"basename: extra operand\n");
+            Step::Exit(1)
+        }
+    }
+}
+
+/// `dirname NAME`: prints every path component of NAME except the last.
+pub fn dirname<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    match args.len() {
+        1 => {
+            let _ = ctx.vfs().write(task, 2, b"dirname: missing operand\n");
+            Step::Exit(1)
+        }
+        2 => {
+            let out = alloc::format!("{}\n", dir_name(&args[1]));
+            if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+                return Step::Exit(1);
+            }
+            Step::Exit(0)
+        }
+        _ => {
+            let _ = ctx.vfs().write(task, 2, b"dirname: extra operand\n");
+            Step::Exit(1)
+        }
+    }
+}
+
+/// `which NAME...`: prints how each NAME would run. A name with a slash is
+/// printed when that file is readable; a bare name is looked up through
+/// PATH first and then the registered applet table (applets like `ls` have
+/// no script file on the rootfs, so their name is the answer). Exit 0 if
+/// every NAME was found, 1 if any was not (nothing is printed for a miss).
+pub fn which<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    if args.len() < 2 {
+        let _ = ctx.vfs().write(task, 2, b"which: missing operand\n");
+        return Step::Exit(1);
+    }
+    let path = ctx
+        .get_env()
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| String::from("/bin"));
+    let mut all_found = true;
+    let mut lines = String::new();
+    for name in &args[1..] {
+        if name.contains('/') {
+            if let Ok(fd) = ctx.vfs().open(task, name, O_RDONLY, 0) {
+                ctx.vfs().close(task, fd).ok();
+                lines.push_str(name);
+                lines.push('\n');
+            } else {
+                all_found = false;
+            }
+            continue;
+        }
+        let mut hit: Option<String> = None;
+        for candidate in path_candidates(name, &path) {
+            if let Ok(fd) = ctx.vfs().open(task, &candidate, O_RDONLY, 0) {
+                ctx.vfs().close(task, fd).ok();
+                hit = Some(candidate);
+                break;
+            }
+        }
+        if hit.is_none() && ctx.pm.has_applet(name) {
+            hit = Some(name.clone());
+        }
+        match hit {
+            Some(p) => {
+                lines.push_str(&p);
+                lines.push('\n');
+            }
+            None => all_found = false,
+        }
+    }
+    if !lines.is_empty() && ctx.vfs().write(task, 1, lines.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(if all_found { 0 } else { 1 })
+}
+
 /// `caps`: kernel cap-table introspection (SYS_SLS_CAP_LIST = 297). The
 /// kernel prints the live cap tables straight to serial; we note the
 /// invocation on stdout so an interactive shell session shows it ran.
@@ -6925,6 +7261,14 @@ pub fn register_default_applets<K: Kernel, A: BufferAlloc>(pm: &mut ProcManager<
     pm.register_applet("cut", cut);
     pm.register_applet("uniq", uniq);
     pm.register_applet("echo", echo);
+    pm.register_applet("uname", uname);
+    pm.register_applet("hostname", hostname);
+    pm.register_applet("whoami", whoami);
+    pm.register_applet("id", id);
+    pm.register_applet("env", env);
+    pm.register_applet("basename", basename);
+    pm.register_applet("dirname", dirname);
+    pm.register_applet("which", which);
     pm.register_applet("nc", nc);
     pm.register_applet("sh", sh);
     pm.register_applet("true", do_true);
