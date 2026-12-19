@@ -543,7 +543,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# ",
         "an unresolvable bare command failed 127 and fed $?"
     );
 
@@ -560,7 +560,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# ",
         "unset removed GREETING: empty expansion and no listing entry"
     );
 
@@ -574,7 +574,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# ",
         "a bare assignment persisted for the next command; unsetenv removed it"
     );
 
@@ -587,7 +587,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# ",
         "an assignment scoped PATH to one command; the shell's PATH was untouched"
     );
 
@@ -604,7 +604,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/# ",
         "grep filtered the pipeline: fixed match, no-match exit 1, dot and star wildcards"
     );
 
@@ -621,7 +621,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# ",
         "wc counted through closed pipes and named files: 1/2/12, 1/2/16, and the passwd file"
     );
 
@@ -647,7 +647,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# ",
         "head exited early on the count (cat woke to EPIPE, $? stayed 0) and tail buffered the window to EOF"
     );
 
@@ -670,7 +670,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# ",
         "grep and head handled multi-line chunks, sort ordered the file lines and the three-stage pipeline's buffered output"
     );
 
@@ -692,7 +692,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# ",
         "seq produced the three range forms, parked against head, and streamed all 10000 lines to wc"
     );
 
@@ -803,7 +803,7 @@ fn boot_runs_an_interactive_shell() {
     booted.run(100);
     assert_eq!(
         console.console_io().output(),
-        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/# hi\nroot@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# 127\nroot@aerosls:/# Hello\nroot@aerosls:/# HELLO\nroot@aerosls:/# heo\nroot@aerosls:/# X\nY\nZ\n4\n5\nroot@aerosls:/# root,x,0,0,root,/root,/bin/sh\nroot@aerosls:/# hel\nroot@aerosls:/# ello\nroot@aerosls:/# ace\nroot@aerosls:/# b\nroot@aerosls:/# b:c\nroot@aerosls:/# c\nroot@aerosls:/# root\nroot@aerosls:/# root:0:root\nroot@aerosls:/# root\nbin\ndaemon\nroot@aerosls:/# r\nb\nd\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# apple\npear\nfig\nroot@aerosls:/#       2 apple\n      3 pear\n      1 fig\nroot@aerosls:/# apple\npear\nroot@aerosls:/# fig\nroot@aerosls:/#       3       3      15\nroot@aerosls:/# a\nb\na\nroot@aerosls:/# x\nroot@aerosls:/#       2 a\n      1 b\n      1 a\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# ",
+        b"root@aerosls:/# hello\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# one\ntwo\nroot@aerosls:/# hello world\nroot@aerosls:/# $?\nroot@aerosls:/# hello world\nroot@aerosls:/# a  b\nroot@aerosls:/# /bin /root\nroot@aerosls:/# root@aerosls:/# bar\nroot@aerosls:/# root@aerosls:/# hi there\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nGREETING=hi there\nroot@aerosls:/# root@aerosls:/# hello\nroot@aerosls:/# fallback\nroot@aerosls:/# root@aerosls:/# sh: nosuchcmd: not found\nroot@aerosls:/# 127\nroot@aerosls:/# root@aerosls:/# \nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nFOO=bar\nroot@aerosls:/# root@aerosls:/# scoped\nroot@aerosls:/# PATH=/bin\nHOME=/home/root\nroot@aerosls:/# hi\nroot@aerosls:/# sh: greet: not found\nroot@aerosls:/# hello\nroot@aerosls:/# 1\nroot@aerosls:/# hello\nroot@aerosls:/# hello\nroot@aerosls:/#       1       2      12\nroot@aerosls:/#       1       2      16\nroot@aerosls:/#       1       1      30 /etc/passwd\nroot@aerosls:/# line-000\nroot@aerosls:/# 0\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# root:x:0:0:root:/root:/bin/sh\nroot@aerosls:/# line-498\nline-499\nroot@aerosls:/# fig\nroot@aerosls:/# pear\napple\nroot@aerosls:/# apple\ndate\nfig\npear\nroot@aerosls:/# line-000\nline-001\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 3\n4\n5\nroot@aerosls:/# 2\n4\n6\n8\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/#   10000   10000   48894\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\n4\n5\nroot@aerosls:/# 1\n2\n3\nroot@aerosls:/# hi\nroot@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# root@aerosls:/# 0\nroot@aerosls:/# root@aerosls:/# 1\nroot@aerosls:/# sh: nope: not found\nroot@aerosls:/# 127\nroot@aerosls:/# Hello\nroot@aerosls:/# HELLO\nroot@aerosls:/# heo\nroot@aerosls:/# X\nY\nZ\n4\n5\nroot@aerosls:/# root,x,0,0,root,/root,/bin/sh\nroot@aerosls:/# hel\nroot@aerosls:/# ello\nroot@aerosls:/# ace\nroot@aerosls:/# b\nroot@aerosls:/# b:c\nroot@aerosls:/# c\nroot@aerosls:/# root\nroot@aerosls:/# root:0:root\nroot@aerosls:/# root\nbin\ndaemon\nroot@aerosls:/# r\nb\nd\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# apple\npear\nfig\nroot@aerosls:/#       2 apple\n      3 pear\n      1 fig\nroot@aerosls:/# apple\npear\nroot@aerosls:/# fig\nroot@aerosls:/#       3       3      15\nroot@aerosls:/# a\nb\na\nroot@aerosls:/# x\nroot@aerosls:/#       2 a\n      1 b\n      1 a\nroot@aerosls:/# root@aerosls:/# 2\nroot@aerosls:/# ",
         "tee fanned the stream, $? followed the last stage, tr mapped/deleted per byte, cut extracted fields and byte ranges, and uniq collapsed adjacent duplicate runs"
     );
 
@@ -835,6 +835,57 @@ fn boot_runs_an_interactive_shell() {
 
 /// `BootCaps::from_bib` resolves the initial caps by manifest name from a
 /// kernel-filled Boot Info Block.
+/// An unknown command prints `sh: <name>: not found` on stderr and exits
+/// 127, instead of failing silently. Without the message a missing command
+/// (like `uname`, which the sidecar does not provide) looks like the
+/// console dropped the input.
+#[test]
+fn sh_unknown_command_prints_not_found_and_exits_127() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    // A bare name that is neither a builtin nor an applet: `uname -a`.
+    console.console_io().push_input(b"uname -a\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# ",
+        "unknown command prints a clear not-found message and returns to the prompt"
+    );
+
+    // Its exit status is 127.
+    console.console_io().push_input(b"echo $?\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# 127\nroot@aerosls:/# ",
+        "unknown command exits 127"
+    );
+
+    // A slash-qualified missing path reports the typed name the same way.
+    console.console_io().push_input(b"/bin/nope\n");
+    booted.run(100);
+    assert_eq!(
+        console.console_io().output(),
+        b"root@aerosls:/# sh: uname: not found\nroot@aerosls:/# 127\nroot@aerosls:/# sh: /bin/nope: not found\nroot@aerosls:/# ",
+        "a missing slash-qualified path is reported with its typed name"
+    );
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
 #[test]
 fn from_bib_resolves_initial_caps() {
     // The kernel creates both CHAN_R and CHAN_W BIB entries per wired channel.

@@ -3468,7 +3468,13 @@ fn sh_child<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
     // in the parent (run_line), which holds the shell's environment.
     match ctx.exec(&prog, &argv) {
         Ok(()) => Step::Yield,
-        Err(_) => Step::Exit(127),
+        Err(_) => {
+            // Unknown command or a program that cannot be started: say so on
+            // stderr before exiting 127, so a missing command (for example
+            // `uname`) is not mistaken for a console that dropped the input.
+            report_line(ctx, &alloc::format!("sh: {}: not found\n", tokens[0]));
+            Step::Exit(127)
+        }
     }
 }
 
