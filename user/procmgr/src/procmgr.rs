@@ -1074,6 +1074,11 @@ impl<K: Kernel, A: BufferAlloc> ProcManager<K, A> {
         self.tasks.len()
     }
 
+    /// All task ids in ascending order (`ps` lists tasks through this).
+    pub fn task_ids(&self) -> Vec<u32> {
+        self.tasks.keys().copied().collect()
+    }
+
     pub fn runnable(&self) -> usize {
         self.run.len()
     }

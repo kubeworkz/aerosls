@@ -1032,6 +1032,105 @@ fn date_applet_prints_kernel_wall_clock() {
     t.join().unwrap();
 }
 
+/// ps, stat, realpath, mktemp, yes, cmp and clear, each run through the
+/// real shell and console.
+#[test]
+fn more_shell_applets_work_in_shell() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/etc/a", b"alpha\nbeta\n", 0o644);
+    b.add_file("/etc/b", b"alpha\ngamma\n", 0o644);
+    b.add_file("/etc/same", b"alpha\nbeta\n", 0o644);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    macro_rules! run {
+        ($input:expr, $want:expr) => {{
+            let before = console.console_io().output().len();
+            console.console_io().push_input($input);
+            booted.run(600);
+            let out = console.console_io().output();
+            assert_eq!(
+                String::from_utf8_lossy(&out[before..]),
+                $want,
+                "command: {}",
+                String::from_utf8_lossy($input).trim_end()
+            );
+        }};
+    }
+
+    run!(
+        b"stat /etc/a\n",
+        "  File: /etc/a\n  Size: 11  Type: file  Mode: 0644  Uid: 0  Gid: 0  Mtime: 1\nroot@aerosls:/# "
+    );
+    run!(
+        b"stat /nope\n",
+        "stat: /nope: No such file or directory\nroot@aerosls:/# "
+    );
+
+    run!(
+        b"realpath /etc/../etc/./a\n",
+        "/etc/a\nroot@aerosls:/# "
+    );
+    run!(b"realpath etc/a\n", "/etc/a\nroot@aerosls:/# ");
+    run!(b"realpath ..\n", "/\nroot@aerosls:/# ");
+
+    run!(b"clear\n", "\x1b[2J\x1b[Hroot@aerosls:/# ");
+
+    // mktemp: the printed name is new and is a real file.
+    let before = console.console_io().output().len();
+    console.console_io().push_input(b"mktemp /tmp/xXXXXXX\n");
+    booted.run(200);
+    let out = String::from_utf8_lossy(&console.console_io().output()[before..]).to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    let created = lines.first().copied().unwrap_or("");
+    assert!(
+        created.starts_with("/tmp/x") && created.len() == "/tmp/x".len() + 6,
+        "mktemp printed a name from the template: {out:?}"
+    );
+    assert_eq!(lines.get(1).copied(), Some("root@aerosls:/# "), "prompt: {out:?}");
+    let test_cmd = format!("test -f {}\n", created);
+    run!(test_cmd.as_bytes(), "root@aerosls:/# ");
+    run!(b"echo $?\n", "0\nroot@aerosls:/# ");
+    run!(
+        b"mktemp /tmp/noXs\n",
+        "mktemp: too few X's in template '/tmp/noXs'\nroot@aerosls:/# "
+    );
+
+    run!(b"cmp /etc/a /etc/same\n", "root@aerosls:/# ");
+    run!(b"echo $?\n", "0\nroot@aerosls:/# ");
+    run!(
+        b"cmp /etc/a /etc/b\n",
+        "/etc/a /etc/b differ: byte 7, line 2\nroot@aerosls:/# "
+    );
+    run!(b"echo $?\n", "1\nroot@aerosls:/# ");
+
+    run!(b"seq 1 1000 | head -n 3\n", "1\n2\n3\nroot@aerosls:/# ");
+    run!(b"yes hi | head -n 3\n", "hi\nhi\nhi\nroot@aerosls:/# ");
+    run!(b"echo $?\n", "0\nroot@aerosls:/# ");
+    run!(b"yes | head -n 2\n", "y\ny\nroot@aerosls:/# ");
+
+    // ps: the header is fixed and the shell task appears in the table.
+    let before = console.console_io().output().len();
+    console.console_io().push_input(b"ps\n");
+    booted.run(200);
+    let out = String::from_utf8_lossy(&console.console_io().output()[before..]).to_string();
+    assert!(out.starts_with("  PID STATE COMMAND\n"), "ps header: {out:?}");
+    assert!(out.lines().any(|l| l.trim_end().ends_with(" sh")), "ps lists sh: {out:?}");
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
 #[test]
 fn from_bib_resolves_initial_caps() {
     // The kernel creates both CHAN_R and CHAN_W BIB entries per wired channel.

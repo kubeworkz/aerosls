@@ -94,11 +94,11 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use aerosls_procmgr::{is_child, signal_exit_code, BlockReason, Ctx, ProcManager, ReadBlock, SIGCONT, SIGINT, SIGTSTP, Step, WaitOutcome, WriteBlock};
+use aerosls_procmgr::{is_child, signal_exit_code, BlockReason, Ctx, ProcManager, ReadBlock, TaskState, SIGCONT, SIGINT, SIGTSTP, Step, WaitOutcome, WriteBlock};
 use aerosls_proto::kabi::Kernel;
 use aerosls_proto::catalops::{CatalogOps, CatRefusal};
 use aerosls_proto::{CAT_ERR_UNKNOWN, CAT_LIST_PAGE_MAX, CAT_MAX_KEY, CAT_MAX_NAME, CAT_QUERY_ROWS_MAX, CAT_SQL_MAX};
-use aerosls_vfs::{BufferAlloc, Errno, FileType, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, Vfs};
+use aerosls_vfs::{BufferAlloc, Errno, FileType, O_CREAT, O_EXCL, O_RDONLY, O_TRUNC, O_WRONLY, Vfs};
 
 /// The boot script every POSIX sidecar init runs.
 pub const INIT_RC: &str = "/etc/init.rc";
@@ -2420,6 +2420,281 @@ fn format_date(secs: u64, fmt: &str) -> String {
     }
     out.push('\n');
     out
+}
+
+// ─── ps, stat, realpath, mktemp, yes, cmp, clear ───────────────────────
+
+/// `ps`: one row per task: pid, state letter (R runnable, S blocked,
+/// Z zombie), and the task name. Order is task id, so the output is stable.
+pub fn ps<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let mut out = String::from("  PID STATE COMMAND\n");
+    for id in ctx.pm.task_ids() {
+        let st = match ctx.pm.state(id) {
+            Some(TaskState::Runnable) => "R",
+            Some(TaskState::Blocked(_)) => "S",
+            Some(TaskState::Exited(_)) => "Z",
+            None => "?",
+        };
+        let name = ctx.pm.task_name(id);
+        out.push_str(&alloc::format!("{:>5} {:<5} {}\n", id, st, name));
+    }
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `stat FILE...`: prints size, type, mode, owner and mtime for each file.
+pub fn stat_applet<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    if args.len() < 2 {
+        let _ = ctx.vfs().write(task, 2, b"stat: missing operand\n");
+        return Step::Exit(1);
+    }
+    let mut status = 0;
+    for path in &args[1..] {
+        match ctx.vfs().stat(task, path) {
+            Ok(st) => {
+                let kind = match st.ty {
+                    FileType::File => "file",
+                    FileType::Dir => "dir",
+                    FileType::Fifo => "fifo",
+                    FileType::Char => "char",
+                };
+                let line = alloc::format!(
+                    "  File: {}\n  Size: {}  Type: {}  Mode: {:04o}  Uid: {}  Gid: {}  Mtime: {}\n",
+                    path, st.size, kind, st.mode & 0o7777, st.uid, st.gid, st.mtime
+                );
+                if ctx.vfs().write(task, 1, line.as_bytes()).is_err() {
+                    return Step::Exit(1);
+                }
+            }
+            Err(e) => {
+                report_err(ctx, "stat", path, e);
+                status = 1;
+            }
+        }
+    }
+    Step::Exit(status)
+}
+
+/// Lexical path normalisation for `realpath`: join with cwd when relative,
+/// drop `.` and empty parts, and let `..` pop the previous part.
+fn normalize_path(cwd: &str, p: &str) -> String {
+    let full = if p.starts_with('/') {
+        String::from(p)
+    } else {
+        alloc::format!("{}/{}", cwd, p)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in full.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    let mut out = String::new();
+    for s in parts {
+        out.push('/');
+        out.push_str(s);
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+/// `realpath PATH...`: prints the absolute, normalised form of each path.
+/// This is lexical: it does not check that the path exists.
+pub fn realpath<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    if args.len() < 2 {
+        let _ = ctx.vfs().write(task, 2, b"realpath: missing operand\n");
+        return Step::Exit(1);
+    }
+    let cwd = ctx.getcwd().unwrap_or("/").to_string();
+    let mut out = String::new();
+    for p in &args[1..] {
+        out.push_str(&normalize_path(&cwd, p));
+        out.push('\n');
+    }
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
+}
+
+/// `mktemp [TEMPLATE]`: creates a new empty file and prints its name. The
+/// TEMPLATE must end in at least three X's (default /tmp/tmp.XXXXXX); the
+/// trailing X run is replaced with hex digits from the pid and attempt, and
+/// the file is created with O_EXCL so an existing name is never reused.
+pub fn mktemp<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    if args.len() > 2 {
+        let _ = ctx.vfs().write(task, 2, b"mktemp: too many arguments\n");
+        return Step::Exit(1);
+    }
+    let tmpl = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| String::from("/tmp/tmp.XXXXXX"));
+    let xs = tmpl.chars().rev().take_while(|&c| c == 'X').count();
+    if xs < 3 {
+        let msg = alloc::format!("mktemp: too few X's in template '{}'\n", tmpl);
+        let _ = ctx.vfs().write(task, 2, msg.as_bytes());
+        return Step::Exit(1);
+    }
+    let prefix = &tmpl[..tmpl.len() - xs];
+    let pid = ctx.getpid() as u64;
+    for attempt in 0..100u64 {
+        let mut suffix = alloc::format!("{:0width$x}", (pid << 16) | attempt, width = xs);
+        if suffix.len() > xs {
+            suffix = suffix[suffix.len() - xs..].to_string();
+        }
+        let candidate = alloc::format!("{}{}", prefix, suffix);
+        match ctx.vfs().open(task, &candidate, O_CREAT | O_EXCL | O_WRONLY, 0o600) {
+            Ok(fd) => {
+                ctx.vfs().close(task, fd).ok();
+                let line = alloc::format!("{}\n", candidate);
+                if ctx.vfs().write(task, 1, line.as_bytes()).is_err() {
+                    return Step::Exit(1);
+                }
+                return Step::Exit(0);
+            }
+            Err(Errno::EExist) => continue,
+            Err(e) => {
+                report_err(ctx, "mktemp", &candidate, e);
+                return Step::Exit(1);
+            }
+        }
+    }
+    let _ = ctx.vfs().write(task, 2, b"mktemp: failed to create file\n");
+    Step::Exit(1)
+}
+
+/// `yes [STRING]`: writes STRING (default `y`) in lines forever, parking
+/// when the output blocks. In a pipeline the reader closes its end and this
+/// exits with status 1 on the write error.
+pub fn yes<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    loop {
+        if ctx.data.is_empty() {
+            let mut line = ctx
+                .argv()
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| String::from("y"));
+            line.push('\n');
+            ctx.data.extend_from_slice(line.as_bytes());
+        }
+        let pending = ctx.data.clone();
+        match ctx.write_blocking(1, &pending) {
+            WriteBlock::Data(k) => {
+                if k == 0 {
+                    return Step::Exit(1);
+                }
+                ctx.data.drain(..k);
+            }
+            // write_blocking registers the writable wait before answering
+            // WouldBlock, so parking here is always woken when space frees
+            // or the reader closes (the next write then fails EPIPE).
+            WriteBlock::WouldBlock => return Step::Blocked(BlockReason::Writable(1)),
+            WriteBlock::Err(_) => return Step::Exit(1),
+        }
+    }
+}
+
+/// Read a whole file through the VFS (used by `cmp`).
+fn read_whole_file<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+    task: u32,
+    path: &str,
+) -> Result<Vec<u8>, Errno> {
+    let fd = ctx.vfs().open(task, path, O_RDONLY, 0)?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        match ctx.vfs().read(task, fd, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) => {
+                ctx.vfs().close(task, fd).ok();
+                return Err(e);
+            }
+        }
+    }
+    ctx.vfs().close(task, fd).ok();
+    Ok(out)
+}
+
+/// `cmp FILE1 FILE2`: compares two files byte by byte. Prints nothing and
+/// exits 0 when they are equal; on a difference prints the first differing
+/// byte and line and exits 1. A missing operand or unreadable file exits 2.
+pub fn cmp<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    let args = ctx.argv().to_vec();
+    if args.len() < 3 {
+        let _ = ctx.vfs().write(task, 2, b"cmp: missing operand\n");
+        return Step::Exit(2);
+    }
+    if args.len() > 3 {
+        let _ = ctx.vfs().write(task, 2, b"cmp: extra operand\n");
+        return Step::Exit(2);
+    }
+    let a = match read_whole_file(ctx, task, &args[1]) {
+        Ok(v) => v,
+        Err(e) => {
+            report_err(ctx, "cmp", &args[1], e);
+            return Step::Exit(2);
+        }
+    };
+    let b = match read_whole_file(ctx, task, &args[2]) {
+        Ok(v) => v,
+        Err(e) => {
+            report_err(ctx, "cmp", &args[2], e);
+            return Step::Exit(2);
+        }
+    };
+    let n = a.len().min(b.len());
+    let mut diff = None;
+    for i in 0..n {
+        if a[i] != b[i] {
+            diff = Some(i);
+            break;
+        }
+    }
+    if diff.is_none() && a.len() != b.len() {
+        diff = Some(n);
+    }
+    match diff {
+        None => Step::Exit(0),
+        Some(i) => {
+            let line = a[..i.min(a.len())].iter().filter(|&&c| c == b'\n').count() + 1;
+            let msg = alloc::format!(
+                "{} {} differ: byte {}, line {}\n",
+                args[1], args[2], i + 1, line
+            );
+            if ctx.vfs().write(task, 1, msg.as_bytes()).is_err() {
+                return Step::Exit(2);
+            }
+            Step::Exit(1)
+        }
+    }
+}
+
+/// `clear`: asks the terminal to clear the screen and home the cursor.
+pub fn clear<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
+    let task = ctx.task;
+    if ctx.vfs().write(task, 1, b"\x1b[2J\x1b[H").is_err() {
+        return Step::Exit(1);
+    }
+    Step::Exit(0)
 }
 
 /// `which NAME...`: prints how each NAME would run. A name with a slash is
@@ -7428,6 +7703,13 @@ pub fn register_default_applets<K: Kernel, A: BufferAlloc>(pm: &mut ProcManager<
     pm.register_applet("dirname", dirname);
     pm.register_applet("which", which);
     pm.register_applet("date", date);
+    pm.register_applet("ps", ps);
+    pm.register_applet("stat", stat_applet);
+    pm.register_applet("realpath", realpath);
+    pm.register_applet("mktemp", mktemp);
+    pm.register_applet("yes", yes);
+    pm.register_applet("cmp", cmp);
+    pm.register_applet("clear", clear);
     pm.register_applet("nc", nc);
     pm.register_applet("sh", sh);
     pm.register_applet("true", do_true);
