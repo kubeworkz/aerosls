@@ -103,12 +103,32 @@ static int env_service_take_reply(uint8_t* out, uint32_t out_cap,
     return 1;
 }
 
+/* Set while a round trip is in flight. The env-control channel is
+ * single-flight (one request, one reply), so a second caller — the console
+ * tick ending an environment whose peer closed — must wait for a later tick
+ * instead of racing the HTTP destroy/create path for the reply. */
+static volatile int g_env_rpc_active = 0;
+
+int env_service_rpc_active(void) { return g_env_rpc_active; }
+
+static int env_service_rpc_raw_inner(uint16_t ty, const uint8_t* body, uint32_t body_len,
+                               uint8_t* out, uint32_t out_cap, uint32_t* out_len);
+
+static int env_service_rpc_raw(uint16_t ty, const uint8_t* body, uint32_t body_len,
+                               uint8_t* out, uint32_t out_cap, uint32_t* out_len) {
+    if (g_env_rpc_active) return -1;
+    g_env_rpc_active = 1;
+    int r = env_service_rpc_raw_inner(ty, body, body_len, out, out_cap, out_len);
+    g_env_rpc_active = 0;
+    return r;
+}
+
 /* One ENV round trip, the raw form: send `ty` with `body`, wait for the reply,
  * and hand the caller the reply's bytes (frame included). Create, destroy and
  * register differ only in the opcode, the body they carry and how the reply is
  * read, so the stale-reply drain and the bounded wait whose yield is what lets
  * init run at all (E4; see env_service.h) live here once. */
-static int env_service_rpc_raw(uint16_t ty, const uint8_t* body, uint32_t body_len,
+static int env_service_rpc_raw_inner(uint16_t ty, const uint8_t* body, uint32_t body_len,
                                uint8_t* out, uint32_t out_cap, uint32_t* out_len) {
     if (out_len) *out_len = 0;
     if (!g_env_ready || !out || out_cap < ENV_FRAME_SIZE) return -1;

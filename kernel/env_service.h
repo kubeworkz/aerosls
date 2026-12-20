@@ -52,6 +52,9 @@ int env_service_destroy(uint32_t env_id, uint32_t partition,
                         uint16_t* out_status, uint32_t* out_env_id,
                         uint32_t* out_partition);
 
+/* 1 while an ENV round trip is in flight (single-flight channel). */
+int env_service_rpc_active(void);
+
 /* POSIX-Environments v0.2 P1a: have the environment manager hand over its half
  * of the environment's checkpoint record.
  *

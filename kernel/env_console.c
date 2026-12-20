@@ -29,6 +29,12 @@ struct EnvConsole {
 };
 
 static struct EnvConsole env_consoles[ENV_CONSOLE_MAX];
+
+/* Environments whose console peer closed and that still owe an ENV_DESTROY.
+ * Drained from env_console_tick when no other round trip is in flight. */
+static uint32_t pending_destroy_env[ENV_CONSOLE_MAX];
+static uint32_t pending_destroy_part[ENV_CONSOLE_MAX];
+static uint32_t pending_destroy_n = 0;
 /* Shared drain buffer. Single static like the console service's, and for the
  * same reason: this tick runs in one non-IRQ kernel context at a time. Sized
  * to a channel's maximum payload, so a message is never silently truncated. */
@@ -302,15 +308,31 @@ void env_console_tick(void) {
              * control plane uses: init kills both sidecars and returns the
              * regions, so the environment leaves the list and frees its
              * resources instead of waiting for an operator's destroy. */
-            if (ended_env != 0) {
-                uint16_t st = 0;
-                uint32_t id = 0, part = 0;
+            if (ended_env != 0 && pending_destroy_n < ENV_CONSOLE_MAX) {
                 kernel_serial_printf(
                     "[ENV-CONSOLE] env %u (partition %u) console closed by its sidecar; ending the environment\n",
                     (unsigned)ended_env, (unsigned)ended_part);
-                (void)env_service_destroy(ended_env, ended_part, &st, &id, &part);
+                pending_destroy_env[pending_destroy_n] = ended_env;
+                pending_destroy_part[pending_destroy_n] = ended_part;
+                pending_destroy_n++;
             }
         }
+    }
+    /* Drain one pending end per tick, and only when the single-flight
+     * env-control channel is idle (an HTTP create/destroy may hold it). The
+     * environment manager's ENV_DESTROY kills both sidecars and returns the
+     * regions, so the environment leaves the list and frees its resources. */
+    if (pending_destroy_n > 0 && !env_service_rpc_active()) {
+        uint32_t eid = pending_destroy_env[0];
+        uint32_t ep = pending_destroy_part[0];
+        for (uint32_t k = 1; k < pending_destroy_n; k++) {
+            pending_destroy_env[k - 1] = pending_destroy_env[k];
+            pending_destroy_part[k - 1] = pending_destroy_part[k];
+        }
+        pending_destroy_n--;
+        uint16_t st = 0;
+        uint32_t id = 0, part = 0;
+        (void)env_service_destroy(eid, ep, &st, &id, &part);
     }
 }
 
