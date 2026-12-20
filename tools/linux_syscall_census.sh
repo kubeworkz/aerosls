@@ -302,7 +302,7 @@ check_artifact() {
     if [ "$verified" = 1 ]; then
         echo "census: ok — $rows syscalls + $n_vdso vdso-backstopped, candidate $CANDIDATE_NAME, sha256 re-verified against $CANDIDATE_BIN"
     else
-        echo "census: ok — $rows syscalls + $n_vdso vdso-backstopped recorded for $CANDIDATE_NAME"
+        echo "census: ok — $rows syscalls + $n_vdso vdso-backstopped recorded, candidate $CANDIDATE_NAME"
         echo "        (note: $CANDIDATE_BIN is not built here, so the sha256 was not re-verified)"
     fi
 }
