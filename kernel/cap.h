@@ -111,7 +111,7 @@
 #define CAP_NONE 0xFFFF   /* "no capability" sentinel (slot index / syscall result) */
 
 /* ─── Limits ──────────────────────────────────────────────────────────────── */
-#define CAP_TABLE_MAX        16    /* == PROC_MAX; one table per process + kernel ctx */
+#define CAP_TABLE_MAX        33    /* == PROC_MAX + kernel ctx table (index 0) */
 #define CAP_TABLE_ENTRIES    512   /* fd-like index space per process */
 #define CAP_MAP_MAX          64    /* map records per process */
 #define CAP_OBJECT_MAX       1024  /* object table; monotonic, never recycled (Phase 1) */

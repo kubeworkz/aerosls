@@ -91,7 +91,7 @@ static inline const char* proc_priority_name(ProcPriority p) {
 }
 
 // ─── Process descriptor ───────────────────────────────────────────────────────
-#define PROC_MAX       16
+#define PROC_MAX       32    // room for the boot's sidecar probes + their threads + the E7 arms + the watchdog respawn
 #define PROC_NAME_LEN  64
 #define PROC_USER_STACK_PAGES  8    // 32 KiB ring-3 stack per process
                                       // (16 KiB could not hold SLSUploadRequest,
