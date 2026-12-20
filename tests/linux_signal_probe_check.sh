@@ -222,16 +222,23 @@ fi
 # FAULT-delivered frame whose return its own check owns — so a bare count is
 # now bounded by that arm's markers: restores inside its window are its own,
 # and everything outside it must still be this one.)
+# Every restore must belong to a handler that returned: the tkill handler
+# (witnessed by the bare SIGRET-OK line it writes after the resume) and the
+# fault-return arm's handler (witnessed by E7FR-OK). The probe is a boot probe
+# and the sidecar's watchdog respawn runs it again, and the fault-return arm
+# may be in flight at the same time, so neither a fixed "one per boot" count
+# nor an E7FR-ARM..E7FR-OK window separates their restores. Tying the total to
+# the witnessed returns does: a refused 15 restored by mistake adds a restore
+# with no returning handler behind it, and still goes red.
 nrest="$(grep -acE '\[E7\] rt_sigreturn: restored rip ' "$LOG" 2>/dev/null)"
-outside="$(awk '
-    /E7FR-ARM/ { win = 1 }
-    /E7FR-OK/  { win = 0 }
-    /\[E7\] rt_sigreturn: restored rip / { if (!win) n++ }
-    END { print n + 0 }' "$LOG" 2>/dev/null)"
-if [ "${outside:-0}" -eq 1 ]; then
-    ok "exactly ONE [E7] rt_sigreturn: restored line outside the fault-return arm's own flow (${nrest:-0} in the whole boot, the rest its handler's) — the tkill handler's return; the refused 15 restored nothing"
+sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$LOG" 2>/dev/null)"
+fr_ok="$(grep -acE '^E7FR-OK\r?$' "$LOG" 2>/dev/null)"
+nrest="${nrest:-0}"; sigret_ok="${sigret_ok:-0}"; fr_ok="${fr_ok:-0}"
+expected=$((sigret_ok + fr_ok))
+if [ "$sigret_ok" -ge 1 ] && [ "$fr_ok" -ge 1 ] && [ "$nrest" -eq "$expected" ]; then
+    ok "one [E7] rt_sigreturn: restored line per returned handler ($nrest restore(s): $sigret_ok tkill-handler return(s) marked SIGRET-OK + $fr_ok fault-return arm return(s) marked E7FR-OK) — the refused 15 restored nothing"
 else
-    bad "the log carries ${outside:-0} [E7] rt_sigreturn: restored lines outside the fault-return arm's flow (${nrest:-0} in the whole boot): the only restore in this flow is the handler's return, so a second one is the refusal being restored anyway"
+    bad "the log carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK): an extra restore is the refused 15 being restored anyway"
 fi
 
 # …and the refusal came FIRST: the marker was written before the return trip's
