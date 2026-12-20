@@ -59,13 +59,13 @@ ISO="${E5_SMOKE_ISO:-sls_operating_system.iso}"
 GUARD=tests/env_recycle_boot_check.sh
 # Two cycle counts, both deliberate. The TOOTH arm shortens the loop: with
 # every destroy withheld the smallest fixed table an environment occupies (the
-# kernel's 16-slot process table, shared with the boot's own five processes)
-# is exhausted at the sixth environment, so nine cycles is enough to see it and
-# the guard must still name that cycle. The RESTORE arm runs the guard's OWN
-# DEFAULT — no E5_CYCLES override at all — because that is what CI runs: the
-# property is that N exceeds PROC_MAX and SIDECAR_REGISTRY_MAX (16), and a
-# restore arm at nine cycles would pass on a guard whose default had been
-# quietly lowered below the number that makes it mean something.
+# init environment table, MAX_ENVIRONMENTS 8) is exhausted at the ninth
+# environment, so nine cycles is enough to see it and the guard must still
+# name that cycle. The RESTORE arm runs the guard's OWN DEFAULT — no
+# E5_CYCLES override at all — because that is what CI runs: the property is
+# that N exceeds PROC_MAX (32) and SIDECAR_REGISTRY_MAX (16), and a restore
+# arm at nine cycles would pass on a guard whose default had been quietly
+# lowered below the number that makes it mean something.
 TOOTH_CYCLES="${E5_SMOKE_TOOTH_CYCLES:-9}"
 
 [ -f "$GUARD" ] || { echo "ABORT: $GUARD missing" >&2; exit 2; }

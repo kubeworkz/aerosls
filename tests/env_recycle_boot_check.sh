@@ -32,20 +32,17 @@
 #   3. N cycles of POST /api/partition/{id}/env {index:i} followed by
 #      POST /api/partition/{id}/env/destroy {env_id} all succeed, with the
 #      environment's two sidecars live in the target partition after each
-#      create. N exceeds PROC_MAX (16) and SIDECAR_REGISTRY_MAX (16), and the
+#      create. N exceeds PROC_MAX (32) and SIDECAR_REGISTRY_MAX (16), and the
 #      environment table holds ONE environment at a time, so every cycle after
 #      the first succeeds ONLY if the previous destroy really released the
 #      slots it took: the environment table (MAX_ENVIRONMENTS 8 in init), the
 #      sidecar registry (SIDECAR_REGISTRY_MAX 16), the process table (PROC_MAX
-#      16, two slots per environment) and the environment id counter. The
+#      32, two slots per environment) and the environment id counter. The
 #      tooth input measures those ceilings from the other side: with every
 #      destroy withheld the loop dies on whichever runs out first, and the
-#      guard must name that cycle. Measured on the tooth input — the process
-#      table is smallest, because the boot's own five processes share it: the
-#      sixth environment's SECOND sidecar cannot get a slot (5 + 12 = 17 > 16,
-#      which is why the log shows 'drv.ramdisk.6' created and the POSIX create
-#      failing after it, and why the API answers ENV_ERR_PART: the kernel's
-#      process allocator returns an error with no line of its own).
+#      guard must name that cycle. Measured on the tooth input — init's
+#      environment table (MAX_ENVIRONMENTS 8) is smallest: the ninth
+#      environment cannot be created at all.
 #   4. The NAME is reusable after a destroy. The final cycle creates index 1
 #      again in the same partition — the name cycle 1 registered,
 #      `drv.ramdisk.1`/`aerosls.posix.1`. The kernel refuses a duplicate
@@ -110,8 +107,8 @@
 #   E5_ISO          path to the ISO to boot             (default sls_operating_system.iso)
 #   E5_BOOT_ENTRY   1-based grub MENU POSITION          (default 3 = the unified entry)
 #   E5_WINDOW_S     seconds to wait for the boot markers (default 180)
-#   E5_CYCLES       create->destroy cycles              (default 18; must exceed
-#                   PROC_MAX and SIDECAR_REGISTRY_MAX, both 16)
+#   E5_CYCLES       create->destroy cycles              (default 34; must exceed
+#                   PROC_MAX 32 and SIDECAR_REGISTRY_MAX 16)
 #   E5_TOOTH        smokes only: `skip-destroy` withholds every destroy, so the
 #                   loop cannot recycle and its stability assertions MUST fail
 #
@@ -128,7 +125,7 @@ ENTRY="${E5_BOOT_ENTRY:-3}"     # 1 = Phase-5 initrd boot, 2 = kernel-only,
                                 # tests/grub_select_kernel_only.sh boots by
                                 # sending ENTRY-1 Down keys)
 WINDOW_S="${E5_WINDOW_S:-180}"
-CYCLES="${E5_CYCLES:-18}"
+CYCLES="${E5_CYCLES:-34}"
 TOOTH="${E5_TOOTH:-}"
 
 # The API's own token/role model: DB_ADMIN, which is what partition create,
@@ -396,12 +393,12 @@ sys_procs_before="$(proc_count "$W/procs.json" 0)"
 [ -n "$part_before" ] || part_before=0
 
 # ── Phase 4: the recycle loop ──────────────────────────────────────────────
-# N cycles, N > PROC_MAX (16) and > SIDECAR_REGISTRY_MAX (16). One environment
+# N cycles, N > PROC_MAX (32) and > SIDECAR_REGISTRY_MAX (16). One environment
 # at a time: cycle i creates index i, asserts the environment is REALLY up (its
 # two sidecars live in the target partition), then destroys it. Every cycle
 # after the first therefore depends on the previous destroy having released
 # every slot it took.
-echo "note: $CYCLES cycles (> PROC_MAX and SIDECAR_REGISTRY_MAX, both 16), one environment live at a time"
+echo "note: $CYCLES cycles (> PROC_MAX 32 and SIDECAR_REGISTRY_MAX 16), one environment live at a time"
 if [ "$TOOTH" = "skip-destroy" ]; then
     echo "note: E5_TOOTH=skip-destroy — withhold each destroy, so the loop CANNOT recycle (this run must fail)"
 fi
