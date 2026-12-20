@@ -40,9 +40,10 @@
 #      32, two slots per environment) and the environment id counter. The
 #      tooth input measures those ceilings from the other side: with every
 #      destroy withheld the loop dies on whichever runs out first, and the
-#      guard must name that cycle. Measured on the tooth input — init's
-#      environment table (MAX_ENVIRONMENTS 8) is smallest: the ninth
-#      environment cannot be created at all.
+#      guard must name that cycle. Measured on the tooth input with PROC_MAX
+#      32: nine live environments still fit, and the tenth create is refused
+#      with 'frame pool exhausted' (ten environments' regions plus the boot's
+#      own frames exceed the pool).
 #   4. The NAME is reusable after a destroy. The final cycle creates index 1
 #      again in the same partition — the name cycle 1 registered,
 #      `drv.ramdisk.1`/`aerosls.posix.1`. The kernel refuses a duplicate

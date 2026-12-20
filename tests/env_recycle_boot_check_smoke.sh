@@ -58,15 +58,16 @@ cd "$(dirname "$0")/.."   # repo root
 ISO="${E5_SMOKE_ISO:-sls_operating_system.iso}"
 GUARD=tests/env_recycle_boot_check.sh
 # Two cycle counts, both deliberate. The TOOTH arm shortens the loop: with
-# every destroy withheld the smallest fixed table an environment occupies (the
-# init environment table, MAX_ENVIRONMENTS 8) is exhausted at the ninth
-# environment, so nine cycles is enough to see it and the guard must still
-# name that cycle. The RESTORE arm runs the guard's OWN DEFAULT — no
-# E5_CYCLES override at all — because that is what CI runs: the property is
-# that N exceeds PROC_MAX (32) and SIDECAR_REGISTRY_MAX (16), and a restore
-# arm at nine cycles would pass on a guard whose default had been quietly
-# lowered below the number that makes it mean something.
-TOOTH_CYCLES="${E5_SMOKE_TOOTH_CYCLES:-9}"
+# every destroy withheld the loop dies on whichever fixed resource runs out
+# first, and the guard must still name that cycle. With PROC_MAX 32 nine live
+# environments fit, so the old nine-cycle tooth no longer bit; measured with
+# the withheld destroys, the tenth create is refused (frame pool exhausted),
+# so eighteen cycles leaves margin and still bounds the arm's run time. The
+# RESTORE arm runs the guard's OWN DEFAULT — no E5_CYCLES override at all —
+# because that is what CI runs: the property is that N exceeds PROC_MAX (32)
+# and SIDECAR_REGISTRY_MAX (16), and a restore arm at eighteen cycles would
+# pass on a guard whose default had been quietly lowered below that.
+TOOTH_CYCLES="${E5_SMOKE_TOOTH_CYCLES:-18}"
 
 [ -f "$GUARD" ] || { echo "ABORT: $GUARD missing" >&2; exit 2; }
 
