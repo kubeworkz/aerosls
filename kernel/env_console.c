@@ -24,6 +24,10 @@ struct EnvConsole {
      * the failure window is legible (before it, the healthy stream stays
      * quiet). */
     uint8_t  refused;
+    /* Set before the kernel starts an explicit ENV_DESTROY of this
+     * environment: its console closing then is the teardown itself, not a
+     * shell exit, so no second destroy is queued for it. */
+    uint8_t  destroying;
     uint32_t refuse_count;
     uint8_t  buf[ENV_CONSOLE_BUF];
 };
@@ -138,6 +142,7 @@ int env_console_register(uint16_t k_rd, uint16_t k_wr, uint32_t partition,
     e->len = 0;
     e->dropped = 0;
     e->identity = 0;   /* only THIS boot's announcement counts */
+    e->destroying = 0;
     kernel_serial_printf(
         "[ENV-CONSOLE] environment (partition %u, index %u) console wired: "
         "posix pid %u, kernel ends rd=%u wr=%u\n",
@@ -230,6 +235,12 @@ static void ec_release(struct EnvConsole* e) {
     e->pid = 0;
     e->k_rd = 0xFFFFu;
     e->k_wr = 0xFFFFu;
+    e->destroying = 0;
+}
+
+void env_console_mark_destroying(uint32_t partition, uint32_t env_id) {
+    struct EnvConsole* e = ec_find_env(partition, env_id);
+    if (e) e->destroying = 1;
 }
 
 void env_console_tick(void) {
@@ -294,6 +305,7 @@ void env_console_tick(void) {
         if (ended) {
             uint32_t ended_env = e->env_id;
             uint32_t ended_part = e->partition;
+            int ended_by_destroy = e->destroying;
             if (e->len) {
                 kernel_serial_printf(
                     "[ENV-CONSOLE] environment (partition %u, index %u) "
@@ -308,7 +320,8 @@ void env_console_tick(void) {
              * control plane uses: init kills both sidecars and returns the
              * regions, so the environment leaves the list and frees its
              * resources instead of waiting for an operator's destroy. */
-            if (ended_env != 0 && pending_destroy_n < ENV_CONSOLE_MAX) {
+            if (ended_env != 0 && !ended_by_destroy &&
+                pending_destroy_n < ENV_CONSOLE_MAX) {
                 kernel_serial_printf(
                     "[ENV-CONSOLE] env %u (partition %u) console closed by its sidecar; ending the environment\n",
                     (unsigned)ended_env, (unsigned)ended_part);

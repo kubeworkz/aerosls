@@ -116,7 +116,19 @@ static int env_service_rpc_raw_inner(uint16_t ty, const uint8_t* body, uint32_t 
 
 static int env_service_rpc_raw(uint16_t ty, const uint8_t* body, uint32_t body_len,
                                uint8_t* out, uint32_t out_cap, uint32_t* out_len) {
-    if (g_env_rpc_active) return -1;
+    if (g_env_rpc_active) {
+        /* Another round trip holds the single-flight channel (the console
+         * tick ending an exited environment). Let it finish its exchange,
+         * bounded like the wait below, instead of refusing this caller. */
+        uint64_t wait_start = kernel_tick_counter;
+        while (g_env_rpc_active &&
+               (kernel_tick_counter - wait_start) < ENV_RPC_CEIL_TICKS) {
+            smp_uniprocessor_tick();
+            kernel_yield_to_ring3(PROC_CONTROL_PLANE_BUDGET_TICKS);
+            __asm__ volatile("pause");
+        }
+        if (g_env_rpc_active) return -1;
+    }
     g_env_rpc_active = 1;
     int r = env_service_rpc_raw_inner(ty, body, body_len, out, out_cap, out_len);
     g_env_rpc_active = 0;
@@ -295,6 +307,7 @@ int env_service_destroy(uint32_t env_id, uint32_t partition,
                         uint16_t* out_status, uint32_t* out_env_id,
                         uint32_t* out_partition) {
     uint8_t body[ENV_DESTROY_BODY_SIZE];
+    env_console_mark_destroying(partition, env_id);
     env_destroy_body_encode(body, env_id, partition);
     int rc = env_service_rpc(ENV_DESTROY, body, (uint32_t)sizeof(body),
                              out_status, out_env_id, out_partition);
