@@ -988,6 +988,35 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     let mut gate_identity = [0u8; 64];
     let mut gate_identity_len = 0usize;
     loop {
+        // A console-only environment runs the shell as PID 0. When that
+        // shell exits (`exit`), the environment is over: end the sibling
+        // ramdisk sidecar and exit this sidecar, so the kernel retires the
+        // environment console. The system POSIX sidecar (identity None)
+        // is left alone.
+        if caps.ramdisk_chan_w.is_none()
+            && caps.identity.is_some()
+            && booted.proc.exit_code(0).is_some()
+        {
+            if let Some((index, _)) = caps.identity {
+                let name = alloc::format!("drv.ramdisk.{}", index);
+                let pid = RealKernel.sidecar_pid(name.as_str(), 0);
+                if pid != 0 {
+                    RealKernel.proc_kill(pid);
+                }
+            }
+            unsafe {
+                core::arch::asm!(
+                    "syscall",
+                    inlateout("rax") 164u64 => _,
+                    in("rdi") 0u64,
+                    lateout("rcx") _, lateout("r11") _,
+                    options(nostack),
+                );
+            }
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         // ── Console input: recv from kernel, push into ConsoleIo ──
         // The kernel's console_service_tick polls serial input and sends
         // bytes on the console CHAN_W. We recv from our CHAN_R and push

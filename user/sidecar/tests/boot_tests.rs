@@ -1127,6 +1127,18 @@ fn more_shell_applets_work_in_shell() {
     assert!(out.starts_with("  PID STATE COMMAND\n"), "ps header: {out:?}");
     assert!(out.lines().any(|l| l.trim_end().ends_with(" sh")), "ps lists sh: {out:?}");
 
+    // exit: the shell ends with the last status by default, or with N.
+    run!(b"false\n", "root@aerosls:/# ");
+    let before = console.console_io().output().len();
+    console.console_io().push_input(b"exit\n");
+    booted.run(200);
+    assert_eq!(
+        String::from_utf8_lossy(&console.console_io().output()[before..]),
+        "",
+        "exit prints nothing and does not re-prompt"
+    );
+    assert_eq!(booted.proc.exit_code(0), Some(1), "exit uses last status");
+
     client.kill_driver(0);
     t.join().unwrap();
 }

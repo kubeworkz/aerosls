@@ -3445,6 +3445,22 @@ fn run_line<K: Kernel, A: BufferAlloc>(ctx: &mut Ctx<'_, K, A>) -> Step {
         if st.argv.is_empty() && !st.assigns.is_empty() {
             return assign_line(ctx, st, &remainder, &env);
         }
+        if !st.argv.is_empty() && st.argv[0] == "exit" {
+            // `exit [N]`: end the shell with status N, or the last status
+            // when N is absent (POSIX). A non-numeric N prints the error
+            // and exits 2, like sh.
+            let code: i32 = match st.argv.get(1) {
+                None => status as i32,
+                Some(a) => match a.parse::<i32>() {
+                    Ok(n) => n & 0xFF,
+                    Err(_) => {
+                        let _ = ctx.vfs().write(task, 1, b"exit: numeric argument required\n");
+                        2
+                    }
+                },
+            };
+            return Step::Exit(code);
+        }
         if !st.argv.is_empty() && is_builtin(&st.argv[0]) {
             // `fg` is handled specially because it blocks on the child.
             if st.argv[0] == "fg" {
