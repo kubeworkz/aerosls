@@ -179,6 +179,9 @@ MAKE_ARGS=(
     "SIDECAR_RAMDISK_BIN=$REL/ramdisk.bin"
     "SIDECAR_NET_BIN=$REL/network.bin"
     "SIDECAR_E1000_BIN=$REL/e1000_driver.bin"
+    "SIDECAR_WASM_ELF=$REL/wasm"
+    "SIDECAR_WASM_BIN=$REL/wasm.bin"
+    "SIDECAR_BUILD_MARKER=$TGT/selfhost-bootimage.built"
 )
 
 # build_iso <phase-name> <bundle> <pack-target> -> echoes the ISO path

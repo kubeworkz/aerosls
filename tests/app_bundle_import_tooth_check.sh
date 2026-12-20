@@ -27,6 +27,9 @@
 # Usage: tests/app_bundle_import_tooth_check.sh [iso]
 # Exit: 0 the tooth reddened the gate as named, 1 it did not, 2 a precondition
 #       is missing.
+#
+# GUARD-KIND: runtime (needs the tooth-built ISO at /tmp/app_bundle_import_tooth.iso
+# or the argument; a default gate run with no tooth ISO aborts as an owed skip).
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

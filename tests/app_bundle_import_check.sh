@@ -111,6 +111,8 @@
 # retrying; the flake guard is where repeated boots belong.
 #
 # ─── Before running ────────────────────────────────────────────────────────
+# GUARD-KIND: runtime (needs a proof-build ISO + QEMU; the shipped ISO is an
+# ordinary build, so a default gate run aborts here as an owed skip).
 #   AB_STORE_PROOF=1 CARGO_INCREMENTAL=0 make selfhost-bootimage
 #   make -B -j4 x86-iso
 # The first line packs the sidecars with the live-write proof (an ordinary
@@ -218,8 +220,11 @@ show_tail() {
 # and writes no marker, so its fixture would poll to the end of the window for
 # a write that never comes. This gate needs the profile that makes the ordered
 # write, and a plain ISO must red by name here, at once.
-grep -a -q 'store marker skipped: this is not the proof build' "$LOG" \
-    && { show_tail; fail "N/proof: this ISO is not the proof build — pack the sidecars with AB_STORE_PROOF=1"; }
+if grep -a -q 'store marker skipped: this is not the proof build' "$LOG"; then
+    show_tail
+    echo "ABORT: N/proof: this ISO is not the proof build — build one with AB_STORE_PROOF=1 (see this file's header) and pass it as the ISO argument; the shipped ISO is an ordinary build." >&2
+    exit 2
+fi
 
 # B. The kernel bound the entry, at its real size.
 bound="$(grep -a -o '\[BUNDLE\] bound boot/app.bundle: [0-9]* bytes' "$LOG" | head -1)"
