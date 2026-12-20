@@ -1559,6 +1559,23 @@ void linux_thread_exit(struct ProcessDescriptor* pd, uint32_t exit_code) {
     kernel_switch_next(next);
 }
 
+/* A Linux task spawned through 328 is serviced by the sidecar that created
+ * it; its parent_pid is that sidecar's pid. When the sidecar dies (the
+ * watchdog respawn after irqtest's driver-death phase, or an environment
+ * teardown), those tasks have nobody left to forward their syscalls and can
+ * only hang, holding PROC_MAX slots the respawned sidecar's boot probes
+ * need. Reap each such group once here — process_kill is group-fatal for a
+ * Linux member and the scan skips already-dead slots. */
+static void proc_kill_linux_children(uint32_t parent_pid) {
+    if (parent_pid == 0) return;
+    for (int i = 0; i < PROC_MAX; i++) {
+        struct ProcessDescriptor* c = &proc_table[i];
+        if (!c->active || c->personality != PROC_PERSONALITY_LINUX) continue;
+        if (c->parent_pid != parent_pid) continue;
+        process_kill(c->pid);
+    }
+}
+
 void process_exit(uint32_t exit_code) {
     for (int i = 0; i < PROC_MAX; i++) {
         struct ProcessDescriptor* pd = &proc_table[i];
@@ -1640,6 +1657,8 @@ void process_exit(uint32_t exit_code) {
                 linux_group_clear_identity(pd);
                 pd->active = 0;
                 proc_count--;
+                if (pd->personality != PROC_PERSONALITY_LINUX)
+                    proc_kill_linux_children(pd->pid);
             }
         }
 
@@ -2365,6 +2384,8 @@ static void proc_deferred_teardown(struct ProcessDescriptor* pd) {
     linux_group_clear_identity(pd);
     pd->active = 0;
     proc_count--;
+    if (pd->personality != PROC_PERSONALITY_LINUX)
+        proc_kill_linux_children(pd->pid);
 }
 
 // interrupt stack and returns ctx_rsp (same pointer; caller pops GPRs +
@@ -3754,6 +3775,8 @@ void process_kill(uint32_t pid) {
         linux_group_clear_identity(&proc_table[i]);
         proc_table[i].active = 0;
         proc_count--;
+        if (proc_table[i].personality != PROC_PERSONALITY_LINUX)
+            proc_kill_linux_children(proc_table[i].pid);
         return;
     }
     kernel_serial_printf("[PROC] kill: PID %u not found.\n", pid);

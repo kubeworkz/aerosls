@@ -232,6 +232,18 @@ uint64_t env_storage_attach(uint32_t partition_id, uint32_t index,
      * not of durability: restore and write-through already branch on the
      * durable flag. */
     if (!es_io_ready()) {
+        /* A new RAM-backed store starts blank. The frame region it landed
+         * on can carry whatever the frame pool last held (a boot sidecar's
+         * pages, page tables). The POSIX sidecar formats a fresh rootfs on
+         * the "block 0 is all zero" rule, so leftover bytes both defeat
+         * that format (mount refuses with EINVAL) and would hand a new
+         * tenant a previous user's data. The durable path above zeroes its
+         * extent for the same reason; zero the region here before any
+         * sidecar can read it. Re-attach returns earlier and keeps the
+         * store's contents. */
+        for (uint64_t z = 0; z < region_bytes; z += 8) {
+            *(volatile uint64_t*)(uintptr_t)(region_base + z) = 0;
+        }
         es_memset(ne, 0, (uint32_t)sizeof(*ne));
         ne->partition_id = partition_id;
         ne->index        = index;
