@@ -1074,6 +1074,11 @@ impl<K: Kernel, A: BufferAlloc> ProcManager<K, A> {
         self.tasks.len()
     }
 
+    /// True while any task has not exited (zombies count as exited).
+    pub fn has_live_tasks(&self) -> bool {
+        self.tasks.values().any(|t| !matches!(t.state, TaskState::Exited(_)))
+    }
+
     /// All task ids in ascending order (`ps` lists tasks through this).
     pub fn task_ids(&self) -> Vec<u32> {
         self.tasks.keys().copied().collect()

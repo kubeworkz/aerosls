@@ -988,14 +988,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     let mut gate_identity = [0u8; 64];
     let mut gate_identity_len = 0usize;
     loop {
-        // A console-only environment runs the shell as PID 0. When that
-        // shell exits (`exit`), the environment is over: end the sibling
-        // ramdisk sidecar and exit this sidecar, so the kernel retires the
-        // environment console. The system POSIX sidecar (identity None)
-        // is left alone.
-        if caps.ramdisk_chan_w.is_none()
-            && caps.identity.is_some()
+        // An environment runs its init script, which starts the shell. When
+        // the shell exits (`exit`) the script ends and PID 0 exits. With no
+        // live task left, the environment is over: end the sibling ramdisk
+        // sidecar and exit this sidecar, so the kernel retires the
+        // environment console. The system POSIX sidecar (identity None) is
+        // left alone.
+        if caps.identity.is_some()
             && booted.proc.exit_code(0).is_some()
+            && !booted.proc.has_live_tasks()
         {
             if let Some((index, _)) = caps.identity {
                 let name = alloc::format!("drv.ramdisk.{}", index);
