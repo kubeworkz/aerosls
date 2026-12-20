@@ -1,6 +1,7 @@
 /* env_console.c — see env_console.h. POSIX-Environments E6. */
 #include "env_console.h"
 #include "cap.h"
+#include "env_service.h"
 #include "kernel_io.h"
 #include "process.h"   /* L5 wedge diagnostic: the refusal dump names every
                            process's posture (see env_console_write) */
@@ -285,6 +286,8 @@ void env_console_tick(void) {
             cap_unlock(&ch->lock);
         }
         if (ended) {
+            uint32_t ended_env = e->env_id;
+            uint32_t ended_part = e->partition;
             if (e->len) {
                 kernel_serial_printf(
                     "[ENV-CONSOLE] environment (partition %u, index %u) "
@@ -294,6 +297,19 @@ void env_console_tick(void) {
             }
             if (!ch) e->k_rd = 0xFFFFu;  /* gone: nothing left to revoke */
             ec_release(e);
+            /* An environment whose console peer closed on its own (its shell
+             * exited) is ended through the same ENV_DESTROY round trip the
+             * control plane uses: init kills both sidecars and returns the
+             * regions, so the environment leaves the list and frees its
+             * resources instead of waiting for an operator's destroy. */
+            if (ended_env != 0) {
+                uint16_t st = 0;
+                uint32_t id = 0, part = 0;
+                kernel_serial_printf(
+                    "[ENV-CONSOLE] env %u (partition %u) console closed by its sidecar; ending the environment\n",
+                    (unsigned)ended_env, (unsigned)ended_part);
+                (void)env_service_destroy(ended_env, ended_part, &st, &id, &part);
+            }
         }
     }
 }

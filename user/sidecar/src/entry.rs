@@ -990,32 +990,32 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     loop {
         // An environment runs its init script, which starts the shell. When
         // the shell exits (`exit`) the script ends and PID 0 exits. With no
-        // live task left, the environment is over: end the sibling ramdisk
-        // sidecar and exit this sidecar, so the kernel retires the
-        // environment console. The system POSIX sidecar (identity None) is
-        // left alone.
+        // live task left, the environment is over: close the console channels
+        // so the kernel sees the peer go, then park. The kernel ends the
+        // environment through its normal destroy path (which kills both
+        // sidecars and frees the regions); this sidecar must not exit itself,
+        // because a ring-3 self-exit with no other runnable process halts the
+        // node. The system POSIX sidecar (identity None) is left alone.
         if caps.identity.is_some()
             && booted.proc.exit_code(0).is_some()
             && !booted.proc.has_live_tasks()
         {
-            if let Some((index, _)) = caps.identity {
-                let name = alloc::format!("drv.ramdisk.{}", index);
-                let pid = RealKernel.sidecar_pid(name.as_str(), 0);
-                if pid != 0 {
-                    RealKernel.proc_kill(pid);
-                }
+            if let Some(cr) = caps.console_chan {
+                let _ = RealKernel.close(cr, 0, 0);
             }
-            unsafe {
-                core::arch::asm!(
-                    "syscall",
-                    inlateout("rax") 164u64 => _,
-                    in("rdi") 0u64,
-                    lateout("rcx") _, lateout("r11") _,
-                    options(nostack),
-                );
+            if let Some(cw) = console_w {
+                let _ = RealKernel.close(cw, 0, 0);
             }
+            let park = caps.ramdisk_chan_r.or(caps.console_chan);
             loop {
-                core::hint::spin_loop();
+                match park {
+                    Some(ch) => {
+                        let _ = RealKernel.wait(&[ch], TIMEOUT_NONE);
+                    }
+                    None => {
+                        RealKernel.sched_yield();
+                    }
+                }
             }
         }
         // ── Console input: recv from kernel, push into ConsoleIo ──
