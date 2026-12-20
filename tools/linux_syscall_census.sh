@@ -80,6 +80,19 @@
 # the proof's rows are comparable with the census's row for row.)
 #
 # ─── Modes ─────────────────────────────────────────────────────────────────
+#   --candidate FILE  census the designation in FILE instead of the default
+#               tools/linux_abi_candidate.conf, writing <FILE-minus-.conf>_
+#               syscall_census.txt and ..._novdso.txt beside it. Two runtimes can
+#               then each keep their own designation and artifact, and neither
+#               one's rows are edited to make room for the other.
+#
+# ─── A workload that reads stdin ───────────────────────────────────────────
+# CANDIDATE_STDIN names the file that goes on the candidate's stdin. Like
+# CANDIDATE_SETUP it is DECLARED, never invented: a tool that fed a program its
+# own input would be measuring its scaffolding. An interpreter's entry point is
+# usually a script plus a stream, so without this key the trace would record
+# what the runtime does when stdin is empty — a different workload.
+#
 #   --check     (default) verify the designation, the checked-in artifact and
 #               the vDSO proof are consistent — that the artifact still belongs
 #               to the binary the candidate names, by sha256, and that every
@@ -133,23 +146,42 @@ abort() { echo "ABORT: $*" >&2; exit 2; }
 fail()  { echo "FAIL: $*" >&2; exit 1; }
 
 MODE=check
-for a in "$@"; do
-    case "$a" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --run)        MODE=run ;;
         --check)      MODE=check ;;
         --prove-vdso) MODE=prove ;;
         --selftest)   MODE=selftest ;;
+        # Census a SECOND candidate without touching the first one's
+        # designation. The artifact and proof paths follow it, so a second
+        # runtime gets its own files rather than overwriting aerobackup's.
+        --candidate)
+            [ $# -ge 2 ] || abort "--candidate needs a file (see tools/*_candidate.conf)"
+            CONF="$2"; shift ;;
         # The header IS the manual, and it grows: print it up to the first
         # non-comment line rather than to a line number that goes stale.
         -h|--help)    awk 'NR>1 && $0 !~ /^#/ {exit} NR>1 {sub(/^# ?/, ""); print}' "$0"; exit 0 ;;
-        *)            abort "unknown argument '$a' (try --help)" ;;
+        *)            abort "unknown argument '$1' (try --help)" ;;
     esac
+    shift
 done
+
+# A candidate named on the command line owns its own artifact names, so two
+# designations can coexist: the default (aerobackup) keeps the names it shipped
+# with, and any other candidate gets a name derived from its conf file.
+case "$CONF" in
+    tools/linux_abi_candidate.conf) : ;;
+    *)  if [ -z "${LINUX_CENSUS_ARTIFACT:-}" ] && [ -z "${LINUX_CENSUS_PROOF:-}" ]; then
+            base="${CONF%.conf}"
+            ART="$base"_syscall_census.txt
+            PROOF="$base"_syscall_census_novdso.txt
+        fi ;;
+esac
 
 # ─── The designation ───────────────────────────────────────────────────────
 # Keys the file is allowed to set. A whitelist rather than `eval`, so a typo
 # cannot become a variable assignment and the file cannot touch anything else.
-CONF_KEYS="CANDIDATE_STATE CANDIDATE_NAME CANDIDATE_PROVENANCE CANDIDATE_BIN CANDIDATE_TARGET CANDIDATE_BUILD CANDIDATE_ARGS CANDIDATE_SETUP CANDIDATE_VDSO_SYSCALLS"
+CONF_KEYS="CANDIDATE_STATE CANDIDATE_NAME CANDIDATE_PROVENANCE CANDIDATE_BIN CANDIDATE_TARGET CANDIDATE_BUILD CANDIDATE_ARGS CANDIDATE_STDIN CANDIDATE_SETUP CANDIDATE_VDSO_SYSCALLS"
 
 load_conf() {
     [ -f "$CONF" ] || abort "no candidate file at $CONF.
@@ -157,8 +189,8 @@ load_conf() {
        names a real operation in this tree (CANDIDATE_PROVENANCE), not just a
        binary. See tools/linux_abi_candidate.conf."
     CANDIDATE_STATE="" CANDIDATE_NAME="" CANDIDATE_PROVENANCE="" CANDIDATE_BIN=""
-    CANDIDATE_TARGET="" CANDIDATE_BUILD="" CANDIDATE_ARGS="" CANDIDATE_SETUP=""
-    CANDIDATE_VDSO_SYSCALLS=""
+    CANDIDATE_TARGET="" CANDIDATE_BUILD="" CANDIDATE_ARGS="" CANDIDATE_STDIN=""
+    CANDIDATE_SETUP="" CANDIDATE_VDSO_SYSCALLS=""
     local line key val k
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line#"${line%%[![:space:]]*}"}"          # trim leading space
@@ -421,9 +453,20 @@ run_census() {
     tmp="$(mktemp -d)"
     trap 'rm -rf "${tmp:-}"' EXIT
     trace="$tmp/trace"
-    # shellcheck disable=SC2086  # CANDIDATE_ARGS is intentionally word-split
-    strace -f -qq -o "$trace" "$CANDIDATE_BIN" $CANDIDATE_ARGS \
-        || fail "the candidate did not run cleanly under strace — a census of a failing run measures the failure, not the work"
+    # A workload that reads stdin needs its own input on stdin, or the trace
+    # measures the interpreter reacting to an empty pipe. The input is DECLARED
+    # (CANDIDATE_STDIN), for the same reason CANDIDATE_SETUP is: a tool that
+    # invented it would be measuring its own scaffolding.
+    if [ -n "$CANDIDATE_STDIN" ]; then
+        [ -f "$CANDIDATE_STDIN" ] || fail "CANDIDATE_STDIN '$CANDIDATE_STDIN' does not exist — a workload that reads stdin was given no input, so the trace would measure an empty read rather than the work"
+        # shellcheck disable=SC2086
+        strace -f -qq -o "$trace" "$CANDIDATE_BIN" $CANDIDATE_ARGS < "$CANDIDATE_STDIN" \
+            || fail "the candidate did not run cleanly under strace — a census of a failing run measures the failure, not the work"
+    else
+        # shellcheck disable=SC2086  # CANDIDATE_ARGS is intentionally word-split
+        strace -f -qq -o "$trace" "$CANDIDATE_BIN" $CANDIDATE_ARGS \
+            || fail "the candidate did not run cleanly under strace — a census of a failing run measures the failure, not the work"
+    fi
 
     # Every traced line is counted by the same code --prove-vdso uses, so the
     # census and its proof are comparable row for row by construction.
@@ -494,9 +537,15 @@ prove_vdso() {
     fi
 
     echo "tracing: $CANDIDATE_BIN $CANDIDATE_ARGS, started on a stack with no AT_SYSINFO_EHDR"
-    # shellcheck disable=SC2086
-    strace -f -qq -o "$tmp/trace" "$tmp/e7_stack_launcher" "$CANDIDATE_BIN" $CANDIDATE_ARGS \
-        || fail "the candidate did not run cleanly with no vDSO — the run that is supposed to prove the declaration failed, so it proves nothing"
+    if [ -n "$CANDIDATE_STDIN" ]; then
+        # shellcheck disable=SC2086
+        strace -f -qq -o "$tmp/trace" "$tmp/e7_stack_launcher" "$CANDIDATE_BIN" $CANDIDATE_ARGS < "$CANDIDATE_STDIN" \
+            || fail "the candidate did not run cleanly with no vDSO — the run that is supposed to prove the declaration failed, so it proves nothing"
+    else
+        # shellcheck disable=SC2086
+        strace -f -qq -o "$tmp/trace" "$tmp/e7_stack_launcher" "$CANDIDATE_BIN" $CANDIDATE_ARGS \
+            || fail "the candidate did not run cleanly with no vDSO — the run that is supposed to prove the declaration failed, so it proves nothing"
+    fi
 
     # The marker is how the loader's own syscalls are kept out of the row set.
     # Without it there is no boundary, so there is no comparable measurement.

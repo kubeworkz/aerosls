@@ -296,6 +296,28 @@ const LINUX_MKDIR: u64 = 83;
 const LINUX_UNLINK: u64 = 87;
 const LINUX_GETDENTS64: u64 = 217;
 
+/// The Python census's ten rows (boot probe: fixtures/e7_abi_rows_probe.S).
+/// Literals repeated from kernel/linux_abi.h (the twin discipline above);
+/// each has an arm below, and the kernel plans the reply's destination.
+const LINUX_FSTAT: u64 = 5;
+const LINUX_IOCTL: u64 = 16;
+const LINUX_TCGETS: u64 = 0x5401;
+/// musl's struct termios: four tcflag_t, c_line, c_cc[32], two speed fields
+/// (16 + 1 + 32, padded to a 4-byte boundary, + 8). The kernel's
+/// LINUX_TERMIOS_BYTES is the same number.
+const LINUX_TERMIOS_BYTES: usize = 60;
+const LINUX_READV: u64 = 19;
+const LINUX_GETCWD: u64 = 79;
+const LINUX_READLINK: u64 = 89;
+const LINUX_GETUID: u64 = 102;
+const LINUX_GETGID: u64 = 104;
+const LINUX_GETEUID: u64 = 107;
+const LINUX_GETEGID: u64 = 108;
+const LINUX_GETRANDOM: u64 = 318;
+/// The one cap getcwd/readlink/getrandom share with the kernel's plan
+/// (LINUX_STR_REPLY_CAP).
+const STR_REPLY_CAP: usize = 256;
+
 /// M1 — the Linux network bridge. The eight numbers are kernel/linux_abi.h's
 /// LSC_NET rows; the literals repeat there because this side cannot include
 /// that header (the same twin discipline as the fd class's numbers). Their
@@ -779,6 +801,27 @@ fn sigset_payload(mask: u64) -> [u8; FD_PAYLOAD_CAP] {
     b
 }
 
+/// getrandom's bytes (318): a xorshift64* stream reseeded per call from its
+/// own state. This shim has NO entropy source — the kernel exports none and
+/// the seam carries no RNG — so the bytes are a PRNG, not secrets. They are
+/// still a REAL answer: the call returns its count and fills the caller's
+/// buffer, so an initializer that reads them works. The doc names the quality
+/// gap; silence would be the lie.
+fn prng_fill(buf: &mut [u8]) {
+    static mut STATE: u64 = 0x9E37_79B9_7F4A_7C15;
+    unsafe {
+        let mut x = STATE;
+        for chunk in buf.chunks_mut(8) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let b = x.to_le_bytes();
+            chunk.copy_from_slice(&b[..chunk.len()]);
+        }
+        STATE = x;
+    }
+}
+
 /// The census's first answers (see the module header for the honest
 /// refusals). Pure over the request's registers, the task's fd table, a
 /// local copy of its brk ledger AND its signal state (E7 increment 10 —
@@ -797,6 +840,47 @@ fn answer(
     payload: &[u8],
 ) -> Answer {
     match num {
+        /* The four identities (102/104/107/108, LSC_LOCAL — the Python
+         * census's rows). This sidecar IS the identity model: one user, the
+         * root uid/gid, with no /etc/passwd to read and no setuid path. So 0
+         * is the truth here, not a stub — and euid/egid equal uid/gid
+         * because nothing in this seam can change them. */
+        LINUX_GETUID | LINUX_GETGID | LINUX_GETEUID | LINUX_GETEGID =>
+            Answer::Reply(0, STATUS_OK),
+        /* getcwd (79, LSC_FD but answered from a fact this side owns): the
+         * task's working directory. v1 gives every Linux task the root as its
+         * cwd (there is no chdir row), so "/" NUL-terminated is the whole
+         * truth; the return is the bytes written, INCLUDING the NUL, as Linux
+         * counts it. size < 2 cannot hold that answer — Linux says ERANGE,
+         * whose number this seam's errno map does not carry, so EINVAL is
+         * the named divergence rather than a truncated path. */
+        LINUX_GETCWD => {
+            if args[1] < 2 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0] = b'/';
+            b[1] = 0;
+            Answer::ReplyBytes(2, 2, b)
+        }
+        /* getrandom (318, LSC_LOCAL): fill the caller's buffer and answer
+         * its count. The flags word is Linux's own allowlist
+         * (GRND_NONBLOCK | GRND_RANDOM); anything else is EINVAL. Neither
+         * served flag changes the answer here: there is nothing to block on
+         * and one pool, so the word is checked and then ignored — named, not
+         * silently dropped. */
+        LINUX_GETRANDOM => {
+            if args[2] & !0x3 != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let len = (args[1] as usize).min(STR_REPLY_CAP);
+            if len == 0 {
+                return Answer::Reply(0, STATUS_OK);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            prng_fill(&mut b[..len]);
+            Answer::ReplyBytes(len as u64, len, b)
+        }
         /* set_tid_address (218, LSC_LOCAL): single-threaded — the "address
          * of the cleared TID" can never be written, so the complete and
          * truthful answer is the address itself (§5.6: stored, ignored).
@@ -1366,6 +1450,11 @@ struct FdSlot {
     /// the initial state and are never logged.
     sum: u32,
     sum_len: u64,
+    /// The store kind's read offset: the live region view is consumed like a
+    /// file (lseek moves this, read advances it), so a second read continues
+    /// where the first stopped while every byte still comes from the region
+    /// at read time.
+    off: u64,
 }
 
 const FD_KIND_CONSOLE: u8 = 0;
@@ -1373,7 +1462,77 @@ const FD_KIND_FILE: u8 = 1;
 const FD_KIND_EVENTFD: u8 = 2;
 const FD_KIND_EPOLL: u8 = 3;
 const FD_KIND_SOCKET: u8 = 4;
+/// App-Bundles A1: `/app.store`, the imported app's store, served from the
+/// READ-only MEM grant init sent. Not a VFS file: there is no inode and no
+/// copy, so a read sees the store as it is at that moment.
+const FD_KIND_STORE: u8 = 5;
 const LINUX_MAX_FDS: usize = 16;
+
+/// The messenger write end back to this sidecar's creator (init), and whether
+/// the store-read notice has been sent. Installed by `entry.rs` beside the
+/// receive end the launch arrives on.
+static mut PARENT_W: Option<u32> = None;
+static mut STORE_NOTIFIED: bool = false;
+
+/// A1d tooth: with `AB_STORE_NOTICE_TOOTH=1` at BUILD time the sidecar never
+/// sends the store-read notice, so init's wait times out and it writes the
+/// marker without the order. tests/app_bundle_import_tooth_check.sh builds
+/// that ISO and requires the boot gate to redden with the unproven-order line.
+/// `option_env!` makes rustc record the value as a build input, so switching
+/// it rebuilds this crate.
+const STORE_NOTICE_ENABLED: bool = option_env!("AB_STORE_NOTICE_TOOTH").is_none();
+
+/// Install the write end the store-read notice goes out on.
+pub fn set_parent_chan(w: Option<u32>) {
+    // SAFETY: single-threaded sidecar, called once at boot before any fd.
+    unsafe { PARENT_W = w }
+}
+
+/// Tell init the app has read the store at `off`. Sent ONCE per boot, after
+/// the bytes were copied: the read happened, so the boot's own write that
+/// follows can never be what this read saw.
+fn notify_store_read(off: u64) {
+    #[cfg(feature = "target")]
+    // SAFETY: single-threaded; the flag and the slot are set on this thread.
+    unsafe {
+        if !STORE_NOTICE_ENABLED || STORE_NOTIFIED
+            || off != crate::app_launch::STORE_MARKER_OFF {
+            return;
+        }
+        if let Some(w) = PARENT_W {
+            STORE_NOTIFIED = true;
+            use aerosls_proto::kabi::{Kernel, RealKernel};
+            let _ = RealKernel.send(w, crate::app_launch::MSG_STORE_READ, 0,
+                                    &[], &[], 0);
+        }
+    }
+    #[cfg(not(feature = "target"))]
+    let _ = off;
+}
+
+/// Serial log, as the rest of this sidecar writes it. The host build has no
+/// `entry` module (the real entry point is target-only), so the stub keeps
+/// this module part of the host-testable library.
+#[cfg(feature = "target")]
+use crate::entry::klog;
+#[cfg(not(feature = "target"))]
+fn klog(_tag: &[u8], _val: u32, _extra: &[u8]) {}
+
+/// The granted store region, installed by `app_launch::spawn` before the
+/// child is created. `(base, len)` are the grant's identity-mapped range; 0
+/// means no store was imported this boot and `/app.store` answers ENOSYS.
+static mut STORE_VIEW: (u64, u64) = (0, 0);
+
+/// Install the store view (see `STORE_VIEW`).
+pub fn set_store_view(base: u64, len: u64) {
+    // SAFETY: single-threaded sidecar; the writer runs before the spawn that
+    // can open the path.
+    unsafe { STORE_VIEW = (base, len) }
+}
+
+fn store_view() -> (u64, u64) {
+    unsafe { STORE_VIEW }
+}
 
 /// Linux's own open-flag numbers as x86-64 musl hands them (measured by
 /// the candidate's three opens under qemu-x86_64 -strace — the flag
@@ -1424,7 +1583,7 @@ fn alloc_fd(fds: &mut [FdSlot], kind: u8, vfs_fd: u32, flags: u32) -> Result<u64
     for (i, s) in fds.iter_mut().enumerate() {
         if !s.used {
             *s = FdSlot { used: true, kind, vfs_fd, flags, members: 0,
-                          sum: 0xFFFF_FFFF, sum_len: 0 };
+                          sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
             return Ok(i as u64);
         }
     }
@@ -1472,7 +1631,7 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     const H: usize = LINUX_SYSCALL_REQ_BYTES;
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
-        LINUX_MKDIR => (H + 1, H + LINUX_PATH_CAP + 1),
+        LINUX_MKDIR | LINUX_READLINK => (H + 1, H + LINUX_PATH_CAP + 1),
         LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
     }
@@ -1497,7 +1656,22 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * turn that legal no-out-pointer call into EINVAL. */
         LINUX_SIGALTSTACK => if args[1] == 0 { len == 0 }
                              else { len == STACK_T_BYTES },
-        LINUX_STAT | LINUX_LSTAT => args[1] != 0 && len == STAT_PAYLOAD_BYTES,
+        LINUX_STAT | LINUX_LSTAT | LINUX_FSTAT =>
+            args[1] != 0 && len == STAT_PAYLOAD_BYTES,
+        /* ioctl's one reply shape: TCGETS writes one termios to args[2]. */
+        LINUX_IOCTL => args[1] == LINUX_TCGETS && args[2] != 0 &&
+            len == LINUX_TERMIOS_BYTES,
+        /* readv's count rides in args[3] (unused by its own three
+         * arguments — the kernel stamps the clamped iovec length there). */
+        LINUX_READV => len <= args[3] as usize && len <= FD_PAYLOAD_CAP,
+        /* The string and entropy replies are count-truth: the bytes ARE the
+         * return value, and none may exceed the caller's own buffer. */
+        LINUX_GETCWD => args[0] != 0 && len >= 1 &&
+            len <= args[1] as usize && len <= STR_REPLY_CAP,
+        LINUX_READLINK => args[1] != 0 && len <= args[2] as usize &&
+            len <= STR_REPLY_CAP,
+        LINUX_GETRANDOM => args[0] != 0 && len <= args[1] as usize &&
+            len <= STR_REPLY_CAP,
         LINUX_READ => args[1] != 0 && len <= args[2] as usize
             && len <= FD_PAYLOAD_CAP,
         LINUX_GETDENTS64 => args[1] != 0 && len <= DENTS_PAYLOAD_CAP,
@@ -1744,6 +1918,12 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
         LINUX_READ => match slot_of(fds, args[0]) {
             Ok(s) if s.kind == FD_KIND_CONSOLE =>
                 console_read_answer(console, args[2] as usize),
+            /* The store view: copied out of the granted region AT THIS
+             * MOMENT, so a write that landed after the import is visible and
+             * a read past the bundle's extent is not EOF — a one-time copy
+             * of the extent could do neither. */
+            Ok(s) if s.kind == FD_KIND_STORE =>
+                store_read_answer(fds, args[0] as usize, args[2] as usize),
             /* M1: read on a socket is recv; data crosses back as the
              * reply's payload, count-truth like the file arm. */
             Ok(s) if s.kind == FD_KIND_SOCKET => {
@@ -1806,7 +1986,14 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
              * mode args[3]. The path payload is identical because the
              * kernel's plan reads openat's pathname from args[1]. */
             let at = num == LINUX_OPENAT;
-            if at && args[0] as i64 != LINUX_AT_FDCWD {
+            /* Linux's dirfd is an `int`, and the u64 that crosses here
+             * carries it ZERO-EXTENDED: a caller's `mov edi, -100` leaves
+             * the top 32 bits clear, so AT_FDCWD arrives as
+             * 0x00000000FFFFFF9C. The comparison is therefore at 32-bit
+             * signed width — comparing `args[0] as i64` refused a LEGAL
+             * AT_FDCWD, which TG-1's first instrumented gate boot measured
+             * (Go's runtime open of the THP hint file, answered ENOSYS). */
+            if at && args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {
                 return Answer::Reply(0, E_NOSYS);
             }
             let base = if at { 1 } else { 0 };
@@ -1824,6 +2011,24 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
              * 64-bit here, so the bit carries no information — musl
              * ORs it into every open, and refusing it would refuse the
              * candidate's first open by name. */
+            /* App-Bundles A1: the imported app's store. The path names the
+             * live store view, not a VFS file — no inode is created and no
+             * bytes are copied, so every later read sees the store as it is
+             * then. O_WRONLY/O_RDWR is EACCES: the grant init sent is
+             * READ-only, and this arm must not widen it. */
+            if !want_dir && path == crate::app_launch::EXTENT_PATH {
+                let (sbase, slen) = store_view();
+                if sbase == 0 || slen == 0 {
+                    return Answer::Reply(0, E_NOSYS);
+                }
+                if flags & 0x3 != 0 {
+                    return Answer::Reply(0, E_ACCES);
+                }
+                return match alloc_fd(fds, FD_KIND_STORE, 0, flags) {
+                    Ok(li) => Answer::Reply(li, STATUS_OK),
+                    Err(x) => Answer::Reply(0, x),
+                };
+            }
             let opened = if want_dir {
                 vfs.open_dir(vt, path)
             } else {
@@ -1891,6 +2096,68 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             fds[i].used = false;
             Answer::Reply(0, STATUS_OK)
         }
+        /* fstat (5, LSC_FD — the Python census's row): stat BY DESCRIPTOR.
+         * A console slot has no VFS object, so its metadata is this side's
+         * own fact — a character device owned by root, size 0, no mtime.
+         * A file slot asks the VFS's fstat (the descriptor's object, so a
+         * rename between open and fstat still stats the right inode). Any
+         * other kind (socket, epoll, eventfd, store) answers EINVAL rather
+         * than inventing a mode Linux would not give it. */
+        LINUX_FSTAT => match slot_of(fds, args[0]) {
+            Ok(s) => fstat_answer(s, |fd| vfs.fstat(vt, fd)),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* ioctl (16, LSC_FD — the Python census's row): ONE request has an
+         * answer, TCGETS on the console. The console has no line discipline
+         * (this seam carries no termios state anywhere), so the honest
+         * termios is the RAW one: c_cflag = B38400|CS8|CREAD, everything else
+         * zero — no ICANON, no ECHO — with c_cc[VMIN] = 1, which is exactly
+         * how the console reads. Any other request, and any non-console
+         * descriptor, answers EINVAL (Linux's ENOTTY has no CAP code in this
+         * seam's map; the number is the named divergence). */
+        LINUX_IOCTL => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => {
+                if args[1] != LINUX_TCGETS || args[2] == 0 {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                Answer::ReplyBytes(0, LINUX_TERMIOS_BYTES, termios_payload())
+            }
+            Ok(_) => Answer::Reply(0, E_INVAL),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* readv (19, LSC_FD — the Python census's row): ONE iovec, the shape
+         * the kernel stages (iov_base/iov_len, with the clamped length in
+         * args[3]). A console slot reads like read does; a non-console slot
+         * answers EINVAL rather than pretending a gather. A wait is EAGAIN by
+         * name: only read's own park machinery exists here, so parking a
+         * readv would wake on a reply with read's number and break the echo. */
+        LINUX_READV => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => {
+                let want = args[3] as usize;
+                match console_read_answer(console, want) {
+                    Answer::ReadWait(_) => Answer::Reply(0, E_AGAIN),
+                    other => other,
+                }
+            }
+            Ok(_) => Answer::Reply(0, E_INVAL),
+            Err(x) => Answer::Reply(0, x),
+        },
+        /* readlink (89, LSC_FD — the Python census's row): this VFS has no
+         * symlink objects at all (ramfs's FileType is fifo/char/dir/file), so
+         * no path can have a target. The honest answers are therefore the
+         * two Linux gives in that world: ENOENT when the path does not exist,
+         * EINVAL when it does (the census's own measured shape, "/"). The
+         * kernel still plans a reply destination, so a future symlink object
+         * needs only this arm. */
+        LINUX_READLINK => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.stat(vt, path) {
+                Ok(_) => Answer::Reply(0, E_INVAL),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
         /* stat (4) / lstat (6): one VFS arm, two numbers. This VFS has
          * no symlink follow at all (no symlink objects exist), so
          * stat == lstat IS the truth, not a shortcut — and the reply
@@ -1920,6 +2187,26 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                 match vfs.lseek(vt, s.vfs_fd, args[1] as i64, args[2] as u32) {
                     Ok(off) => Answer::Reply(off, STATUS_OK),
                     Err(e) => Answer::Reply(0, cap_of(e)),
+                }
+            }
+            /* The store view's offset: SEEK_SET/CUR/END over the region's
+             * length, negative results EINVAL as Linux itself answers. */
+            Ok(s) if s.kind == FD_KIND_STORE => {
+                let (_, slen) = store_view();
+                let want = match args[2] {
+                    0 => args[1] as i64,
+                    1 => (s.off as i64).wrapping_add(args[1] as i64),
+                    2 => (slen as i64).wrapping_add(args[1] as i64),
+                    _ => return Answer::Reply(0, E_INVAL),
+                };
+                if want < 0 {
+                    Answer::Reply(0, E_INVAL)
+                } else {
+                    let i = args[0] as usize;
+                    if let Some(slot) = fds.get_mut(i) {
+                        slot.off = want as u64;
+                    }
+                    Answer::Reply(want as u64, STATUS_OK)
                 }
             }
             Ok(_) => Answer::Reply(0, E_SPIPE),
@@ -2316,6 +2603,36 @@ fn answer_net(
 /// when the buffer is empty; an empty buffer PARKS the request, and a closed console
 /// channel is EOF. The kernel's reply shape carries the count as both rax and
 /// payload length, so `n` is the whole truth here as well.
+/// The store view's read half: copy `want` bytes (clamped) out of the granted
+/// region AT THIS MOMENT. EOF is a zero-count success (POSIX), never EAGAIN:
+/// the region's length is fixed, so there is nothing to wait for.
+fn store_read_answer(fds: &mut [FdSlot], idx: usize, want: usize) -> Answer {
+    let want = want.min(FD_PAYLOAD_CAP);
+    let (base, len) = store_view();
+    let s = match fds.get_mut(idx) {
+        Some(s) if s.used && s.kind == FD_KIND_STORE => s,
+        _ => return Answer::Reply(0, E_BADF),
+    };
+    if want == 0 {
+        return Answer::ReplyBytes(0, 0, [0u8; FD_PAYLOAD_CAP]);
+    }
+    if base == 0 || s.off >= len {
+        return Answer::Reply(0, STATUS_OK);
+    }
+    let n = core::cmp::min(want as u64, len - s.off) as usize;
+    let mut buf = [0u8; FD_PAYLOAD_CAP];
+    // SAFETY: the kernel's grant hook identity-mapped `base..base+len` into
+    // this address space before the child was created; `n` stays inside it.
+    unsafe {
+        core::ptr::copy_nonoverlapping((base + s.off) as *const u8,
+                                       buf.as_mut_ptr(), n);
+    }
+    klog(b"[APP] store read off=", s.off as u32, b"");
+    notify_store_read(s.off);
+    s.off += n as u64;
+    Answer::ReplyBytes(n as u64, n, buf)
+}
+
 fn console_read_answer(console: &CharNode, want: usize) -> Answer {
     let want = want.min(FD_PAYLOAD_CAP);
     if want == 0 {
@@ -2534,6 +2851,49 @@ fn path_pair(payload: &[u8]) -> Option<(&str, &str)> {
     Some((old, new))
 }
 
+/// fstat's answer (5) — the routing arm is a pure function of the descriptor
+/// and a lookup, so the console's mode, the file's VFS stat and the refused
+/// kinds are host-testable without a VFS. The console has no VFS object: it
+/// is a character device owned by root, size 0, no mtime. Any other kind
+/// (socket, epoll, eventfd, store) answers EINVAL rather than inventing a
+/// mode Linux would not give it.
+fn fstat_answer<F>(slot: FdSlot, fstat: F) -> Answer
+where
+    F: FnOnce(u32) -> Result<Stat, Errno>,
+{
+    let st = match slot.kind {
+        FD_KIND_CONSOLE => Stat {
+            mode: 0o020000 | 0o600, /* S_IFCHR | rw------- */
+            uid: 0,
+            gid: 0,
+            size: 0,
+            mtime: 0,
+            ty: FileType::Char,
+        },
+        FD_KIND_FILE => match fstat(slot.vfs_fd) {
+            Ok(st) => st,
+            Err(e) => return Answer::Reply(0, cap_of(e)),
+        },
+        _ => return Answer::Reply(0, E_INVAL),
+    };
+    let mut buf = [0u8; FD_PAYLOAD_CAP];
+    buf[..STAT_PAYLOAD_BYTES].copy_from_slice(&stat_payload(&st));
+    Answer::ReplyBytes(0, STAT_PAYLOAD_BYTES, buf)
+}
+
+/// ioctl(TCGETS)'s answer bytes (16) — the console has no line discipline in
+/// this seam, so the honest termios is the RAW one: c_cflag at offset 8 is
+/// B38400|CS8|CREAD, c_cc (which starts after c_line at 17) carries
+/// VMIN = 1, and everything else is zero (no ICANON, no ECHO). The kernel
+/// writes only LINUX_TERMIOS_BYTES of this buffer, and its host test pins
+/// that constant against musl's struct termios.
+fn termios_payload() -> [u8; FD_PAYLOAD_CAP] {
+    let mut b = [0u8; FD_PAYLOAD_CAP];
+    b[8..12].copy_from_slice(&0xBFu32.to_le_bytes()); /* c_cflag */
+    b[17 + 6] = 1; /* c_cc[VMIN] = 1 (c_cc starts at 17) */
+    b
+}
+
 /// The compact Stat payload (the twin of LINUX_STAT_PAYLOAD_BYTES, the
 /// kernel's linux_stat_bytes reads these exact offsets): mode/uid/gid
 /// as the vfs::Stat carries them, size, and the one timestamp it has.
@@ -2681,7 +3041,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         partition: 0,
         vfs_task: 0,
         fds: [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
               LINUX_MAX_FDS],
         brk_base: 0,
         brk_limit: 0,
@@ -2758,8 +3118,8 @@ pub fn track(
          * accept writes (a tty is bidirectional; write(0) is not EBADF
          * on Linux), and the slots are what later increments grow by
          * open()'s hand. */
-        t.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                t.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
                   LINUX_MAX_FDS];
         for slot in t.fds.iter_mut().take(3) {
             slot.used = true;
@@ -2925,6 +3285,64 @@ fn push_bytes(buf: &mut [u8], off: usize, src: &[u8]) -> usize {
     off + n
 }
 
+/// Signed decimal at `off`: an openat dirfd is Linux's `int`, and its
+/// interesting values are NEGATIVE (`AT_FDCWD` is -100), so the sign is
+/// part of the fact being recorded. `unsigned_abs` keeps even i64::MIN
+/// printable.
+fn dec_i_into(buf: &mut [u8], off: usize, v: i64) -> usize {
+    if v < 0 {
+        let off = push_bytes(buf, off, b"-");
+        dec_into(buf, off, v.unsigned_abs())
+    } else {
+        dec_into(buf, off, v as u64)
+    }
+}
+
+/// A hexadecimal word at `off` WITHOUT the fixed 16-digit padding
+/// `hex_into` prints for addresses: a flag word reads as itself
+/// (`0x88000`), not as a wall of zeroes. Zero prints as `0`.
+fn hex_short_into(buf: &mut [u8], off: usize, v: u64) -> usize {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut off = off;
+    let mut started = false;
+    for i in (0..16u32).rev() {
+        let nib = ((v >> (i * 4)) & 0xF) as usize;
+        if nib != 0 || started || i == 0 {
+            off = push_bytes(buf, off, &[DIGITS[nib]]);
+            started = true;
+        }
+    }
+    off
+}
+
+/// The openat refusal line: ` -> ENOSYS openat dirfd=<signed> flags=0x<hex>`
+/// plus any bit outside the measured set by name and the pathname the
+/// kernel attached. TG-1's live run answered exactly ONE required number
+/// with ENOSYS — 257 — so this line's job is to say WHICH of the arm's
+/// refusals fired from the request itself rather than from a re-reading of
+/// the arm's source: a dirfd that is not `AT_FDCWD` reads as its own signed
+/// value, an unmeasured flag bit reads as `unmeasured=0x…`, and a pathname
+/// the NUL rule cannot read reads as `<unreadable>`. Nothing here
+/// re-decides the answer; it records the words that produced it.
+fn fmt_openat_refusal_line(buf: &mut [u8], dirfd: i64, flags: u32,
+                           payload: &[u8]) -> usize {
+    let mut off = push_bytes(buf, 0, b" -> ENOSYS openat dirfd=");
+    off = dec_i_into(buf, off, dirfd);
+    off = push_bytes(buf, off, b" flags=0x");
+    off = hex_short_into(buf, off, flags as u64);
+    let unmeasured = flags & !LO_KNOWN;
+    if unmeasured != 0 {
+        off = push_bytes(buf, off, b" unmeasured=0x");
+        off = hex_short_into(buf, off, unmeasured as u64);
+    }
+    off = push_bytes(buf, off, b" path=\"");
+    match path_arg(payload, 0) {
+        Some(p) => off = push_bytes(buf, off, p.as_bytes()),
+        None => off = push_bytes(buf, off, b"<unreadable>"),
+    }
+    push_bytes(buf, off, b"\"\n")
+}
+
 /// One ENOSYS/protocol log line, host-build tolerant (entry.rs's klog is
 /// the target-feature serial path; on host fakes the answers still run,
 /// they just stay quiet).
@@ -3031,7 +3449,11 @@ fn gate_copy_sum_log(bytes: u64, crc: u32) {
 fn enosys_log(tag_num: u32, child: &[u8], extra: &[u8]) {
     #[cfg(feature = "target")]
     {
-        let mut line = [0u8; 72];
+        /* 192, not 72: the measured refusals carry their request's
+         * own words (openat's dirfd/flags/path, mmap's len/prot/flags)
+         * behind `child=<name>`, and a truncated line would hide the
+         * fact it exists to record. */
+        let mut line = [0u8; 192];
         let mut off = 0;
         line[off..off + 6].copy_from_slice(b"child=");
         off += 6;
@@ -3350,6 +3772,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_RECVFROM | LINUX_SHUTDOWN | LINUX_BIND | LINUX_LISTEN =>
                 answer_net(&mut net, num, &args, &mut fds, payload),
             LINUX_READ | LINUX_WRITE | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
+            | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
             | LINUX_STAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_UNLINK
@@ -3389,6 +3812,22 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                         let mut ex = [0u8; 56];
                         let n = fmt_mmap_refusal_line(
                             &mut ex, E_NOSYS, args[1], args[2], args[3]);
+                        enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+                    } else if num == LINUX_OPENAT {
+                        /* E7 TG-1's measurement: 257 is the ONE required
+                         * number the live gate answered ENOSYS, and the
+                         * generic line named only the number. The request's
+                         * own words ride it — dirfd (signed), the raw flag
+                         * word, any unmeasured bit, and the pathname — so
+                         * "the shim refused this shape" is READ off the run,
+                         * never reconstructed from the arm's source. */
+                        let mut ex = [0u8; 128];
+                        /* openat's args are (dirfd, pathname, flags, mode):
+                         * the dirfd is an int (32-bit signed), and the
+                         * flag word lives one argument above `open`'s. */
+                        let n = fmt_openat_refusal_line(
+                            &mut ex, (args[0] as u32 as i32) as i64,
+                            args[2] as u32, payload);
                         enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
                     } else {
                         enosys_log(num as u32, &name_buf[..nlen], b" -> ENOSYS\n");
@@ -3807,7 +4246,7 @@ mod tests {
         let console = CharNode::console();
         let mut fds = fds();
         fds[3] = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 9, flags: 0,
-                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0 };
+                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
         let mut boxed: Box<dyn SocketOps> = Box::new(FakeNet);
         let mut net = Some(&mut boxed);
         let mut payload = [0u8; LINUX_POLL_PAYLOAD_BYTES];
@@ -3850,7 +4289,7 @@ mod tests {
 
     fn fds() -> [FdSlot; LINUX_MAX_FDS] {
                 [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0, members: 0,
-                  sum: 0xFFFF_FFFF, sum_len: 0 }; LINUX_MAX_FDS]
+                  sum: 0xFFFF_FFFF, sum_len: 0, off: 0 }; LINUX_MAX_FDS]
     }
 
     /* E7 increment 27 (P1-C): the park's wake. Six cases, one per branch of
@@ -4491,7 +4930,7 @@ mod tests {
         let mut file_fds = console_fds();
         file_fds[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                                sum: 0xFFFF_FFFF, sum_len: 0,
-                               flags: 0, members: 0 };
+                               flags: 0, members: 0, off: 0 };
         payload[..8].copy_from_slice(&pollfd(3, POLLIN));
         match poll_answer(&file_fds, &mut None, &console, &payload[..8], &timed, 0,
                           |vfd, ev| {
@@ -4555,7 +4994,7 @@ mod tests {
         /* the census's EPERM line: adding a regular file */
         f[5] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                         sum: 0xFFFF_FFFF, sum_len: 0,
-                        flags: 0, members: 0 };
+                        flags: 0, members: 0, off: 0 };
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_ADD, 5, 1, 0, 0], &mut f);
         assert!(matches!(a, Answer::Reply(0, E_PERM)), "file add: {:?}", a);
@@ -4911,6 +5350,32 @@ mod tests {
     }
 
     #[test]
+    fn openat_refusal_line_names_the_request_that_was_refused() {
+        /* TG-1's one required ENOSYS: the line must carry the four facts
+         * that decide which refusal fired — the dirfd (signed: AT_FDCWD
+         * is -100), the raw flag word, the unmeasured bits by name, and
+         * the pathname. */
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, LINUX_AT_FDCWD, 0x88000,
+                                        b"/boot/sidecars.cpio\0");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=-100 flags=0x88000 path=\"/boot/sidecars.cpio\"\n",
+                   "an AT_FDCWD open with measured flags reads as itself");
+
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, 5, 0x82000, b"/x\0");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=5 flags=0x82000 unmeasured=0x2000 path=\"/x\"\n",
+                   "a non-AT_FDCWD dirfd and an unmeasured bit each read as themselves");
+
+        let mut buf = [0u8; 160];
+        let n = fmt_openat_refusal_line(&mut buf, LINUX_AT_FDCWD, 0, b"/no-nul");
+        assert_eq!(&buf[..n],
+                   b" -> ENOSYS openat dirfd=-100 flags=0x0 path=\"<unreadable>\"\n",
+                   "a pathname the NUL rule cannot read is named, not guessed");
+    }
+
+    #[test]
     fn mmap_refusal_line_pins_len_prot_and_flags() {
         let mut buf = [0u8; 56];
         let n = fmt_mmap_refusal_line(&mut buf, E_INVAL, 8192, 6, 0x22);
@@ -5192,5 +5657,184 @@ mod tests {
         let p = path_pair(b"/old.partial\0/new.img\0").expect("pair");
         assert_eq!(p, ("/old.partial", "/new.img"));
         assert!(path_pair(b"/old.partial\0/no-second-nul").is_none());
+    }
+
+    /* ═══ The ten Python-census rows (the probe's arms) ═════════════════
+     * Each case is a way an arm could go quiet: an identity that stops
+     * being the root one, a cwd that loses its NUL or its count, a
+     * getrandom that ignores its flags or its length, an fstat whose mode
+     * drifts off S_IFCHR, or a termios whose offsets no longer match musl's
+     * struct. The boot probe shows each answer once; these pin the branches
+     * a boot cannot reach (refusals, zero length, the second call). */
+    #[test]
+    fn the_identities_answer_the_root_user() {
+        let fds = console_fds();
+        let mut brk = ledger();
+        let mut sig = fresh();
+        for n in [LINUX_GETUID, LINUX_GETGID, LINUX_GETEUID, LINUX_GETEGID] {
+            let a = answer(n, &[0u64; 6], &fds, &mut brk, &mut sig, &[]);
+            assert!(matches!(a, Answer::Reply(0, STATUS_OK)),
+                    "syscall {} must answer 0 (the root identity)", n);
+        }
+    }
+
+    #[test]
+    fn getcwd_answers_the_root_with_its_nul_and_its_count() {
+        let fds = console_fds();
+        let mut brk = ledger();
+        let mut sig = fresh();
+        match answer(LINUX_GETCWD, &[0x7000, 128, 0, 0, 0, 0],
+                     &fds, &mut brk, &mut sig, &[]) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!(ret, 2, "the count includes the NUL, as Linux counts it");
+                assert_eq!(len, 2);
+                assert_eq!(&b[..2], b"/\0");
+            }
+            other => panic!("getcwd: {:?}", other),
+        }
+        /* size 1 cannot hold "/" plus its NUL: the named divergence, not
+         * a truncated path and not a payload the bound would refuse. */
+        let a = answer(LINUX_GETCWD, &[0x7000, 1, 0, 0, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL),
+                "getcwd(size 1): {:?}", a);
+    }
+
+    #[test]
+    fn getrandom_fills_its_count_and_checks_its_flags() {
+        let fds = console_fds();
+        let mut brk = ledger();
+        let mut sig = fresh();
+        let first;
+        match answer(LINUX_GETRANDOM, &[0x7000, 16, 0, 0, 0, 0],
+                     &fds, &mut brk, &mut sig, &[]) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (16, 16), "the count IS the payload");
+                assert!(b[..16].iter().any(|&x| x != 0),
+                        "a PRNG that returns zeroes is not an answer");
+                assert_eq!(b[16], 0, "the payload stops at the caller's count");
+                first = b;
+            }
+            other => panic!("getrandom: {:?}", other),
+        }
+        /* The state advances: two calls must not return the same bytes. */
+        match answer(LINUX_GETRANDOM, &[0x7000, 16, 0, 0, 0, 0],
+                     &fds, &mut brk, &mut sig, &[]) {
+            Answer::ReplyBytes(_, _, b) => assert_ne!(b[..16], first[..16]),
+            other => panic!("getrandom: {:?}", other),
+        }
+        /* GRND_NONBLOCK and GRND_RANDOM are Linux's own flags and change
+         * nothing here (nothing to block on, one pool). */
+        for flags in [1u64, 2, 3] {
+            let a = answer(LINUX_GETRANDOM, &[0x7000, 16, flags, 0, 0, 0],
+                           &fds, &mut brk, &mut sig, &[]);
+            assert!(matches!(a, Answer::ReplyBytes(16, 16, _)),
+                    "getrandom(flags {}): {:?}", flags, a);
+        }
+        /* An unknown flag bit is EINVAL, and a zero length is a legal
+         * 0-byte success (Linux never touches the buffer). */
+        let a = answer(LINUX_GETRANDOM, &[0x7000, 16, 4, 0, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL),
+                "getrandom(flags 4): {:?}", a);
+        let a = answer(LINUX_GETRANDOM, &[0x7000, 0, 0, 0, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)),
+                "getrandom(0 bytes): {:?}", a);
+    }
+
+    #[test]
+    fn fstat_answers_a_character_device_for_the_console() {
+        let console = FdSlot { used: true, kind: FD_KIND_CONSOLE, vfs_fd: 0,
+                               flags: 0, members: 0, sum: 0, sum_len: 0,
+                               off: 0 };
+        match fstat_answer(console, |_| panic!("the console has no VFS fd")) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, STAT_PAYLOAD_BYTES));
+                assert_eq!(u16::from_le_bytes([b[0], b[1]]), 0o020600,
+                           "S_IFCHR | rw------- : Linux's mode for a tty");
+                assert_eq!(u16::from_le_bytes([b[2], b[3]]), 0, "uid 0");
+                assert_eq!(u16::from_le_bytes([b[4], b[5]]), 0, "gid 0");
+                assert_eq!(u64::from_le_bytes(
+                    [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]), 0,
+                    "the console's size is 0");
+                assert_eq!(&b[16..20], &[0, 0, 0, 0], "and it has no mtime");
+            }
+            other => panic!("fstat(console): {:?}", other),
+        }
+        /* A file slot is the VFS's answer, byte for byte through
+         * stat_payload — including a size the console can never have. */
+        let file = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
+                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+        let st = Stat { mode: 0o100644, uid: 0, gid: 0, size: 1234,
+                        mtime: 77, ty: FileType::File };
+        match fstat_answer(file, |fd| {
+            assert_eq!(fd, 7, "the slot's VFS fd is what the lookup names");
+            Ok(st)
+        }) {
+            Answer::ReplyBytes(0, len, b) => {
+                assert_eq!(len, STAT_PAYLOAD_BYTES);
+                assert_eq!(u16::from_le_bytes([b[0], b[1]]), 0o100644);
+                assert_eq!(u64::from_le_bytes(
+                    [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]), 1234);
+            }
+            other => panic!("fstat(file): {:?}", other),
+        }
+        /* A socket is not a file and has no mode this seam may invent. */
+        let sock = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 3,
+                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+        let a = fstat_answer(sock, |_| panic!("a socket must not reach the VFS"));
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL),
+                "fstat(socket): {:?}", a);
+        /* And a VFS refusal crosses as its own CAP code (EBADF here). */
+        let a = fstat_answer(file, |_| Err(Errno::EBadf));
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_BADF),
+                "fstat(EBADF): {:?}", a);
+    }
+
+    #[test]
+    fn the_termios_reply_is_the_raw_console_shape() {
+        let b = termios_payload();
+        assert_eq!(LINUX_TERMIOS_BYTES, 60,
+                   "musl's struct termios: 16 flags + c_line + c_cc[32], \
+                    padded, + two speed words");
+        assert_eq!(u32::from_le_bytes([b[8], b[9], b[10], b[11]]), 0xBF,
+                   "c_cflag = B38400|CS8|CREAD");
+        assert_eq!(b[17 + 6], 1, "c_cc[VMIN] = 1 (c_cc starts at 17)");
+        for &i in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16,
+                    18, 19, 20, 21, 22, 24, 48, 59] {
+            assert_eq!(b[i], 0, "byte {} is not part of the raw shape", i);
+        }
+    }
+
+    #[test]
+    fn the_new_rows_bounds_match_their_call_shapes() {
+        /* fstat: exactly the compact Stat, and only when a buffer was
+         * passed. */
+        assert!(payload_bound(LINUX_FSTAT, &[1, 0x7000, 0, 0, 0, 0],
+                              STAT_PAYLOAD_BYTES));
+        assert!(!payload_bound(LINUX_FSTAT, &[1, 0, 0, 0, 0, 0],
+                               STAT_PAYLOAD_BYTES));
+        assert!(!payload_bound(LINUX_FSTAT, &[1, 0x7000, 0, 0, 0, 0],
+                               STAT_PAYLOAD_BYTES - 1));
+        /* ioctl: one termios, only for TCGETS with a non-NULL argp. */
+        assert!(payload_bound(LINUX_IOCTL, &[1, LINUX_TCGETS, 0x7000, 0, 0, 0],
+                              LINUX_TERMIOS_BYTES));
+        assert!(!payload_bound(LINUX_IOCTL, &[1, 0x5413, 0x7000, 0, 0, 0],
+                               LINUX_TERMIOS_BYTES));
+        assert!(!payload_bound(LINUX_IOCTL, &[1, LINUX_TCGETS, 0, 0, 0, 0],
+                               LINUX_TERMIOS_BYTES));
+        /* readv: the count rides args[3] (the kernel's clamp). */
+        assert!(payload_bound(LINUX_READV, &[0, 0x7000, 1, 32, 0, 0], 32));
+        assert!(!payload_bound(LINUX_READV, &[0, 0x7000, 1, 32, 0, 0], 33));
+        /* getcwd and getrandom: the bytes never exceed the caller's size
+         * or the shared string cap. */
+        assert!(payload_bound(LINUX_GETCWD, &[0x7000, 128, 0, 0, 0, 0], 2));
+        assert!(!payload_bound(LINUX_GETCWD, &[0x7000, 1, 0, 0, 0, 0], 2));
+        assert!(!payload_bound(LINUX_GETCWD, &[0, 128, 0, 0, 0, 0], 2));
+        assert!(payload_bound(LINUX_GETRANDOM, &[0x7000, 16, 0, 0, 0, 0], 16));
+        assert!(!payload_bound(LINUX_GETRANDOM, &[0x7000, 16, 0, 0, 0, 0], 17));
+        assert!(payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 64));
+        assert!(!payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 65));
     }
 }

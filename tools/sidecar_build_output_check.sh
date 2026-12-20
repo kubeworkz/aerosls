@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# tools/sidecar_build_output_check.sh — the archive's six `boot/*.bin` entries
+# tools/sidecar_build_output_check.sh — the archive's boot/*.bin entries
 # against the flattened build outputs in this tree, when those outputs exist.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
-# The pack-run record names the six packed binaries and the guard re-extracts
+# The pack-run record names the packed binaries and the guard re-extracts
 # them, but a record and an archive are one story: a stale archive with its
 # record and both stamps REWRITTEN from it is internally consistent, and every
 # record-vs-archive check above stays green (B, H, K and L alike). What a hand
@@ -108,8 +108,8 @@ done
     exit 2
 }
 
-# The six sidecars, in pack order — the same list the record names.
-BINARIES=(boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin)
+# The seven sidecars, in pack order — the same list the record names.
+BINARIES=(boot/init.bin boot/dm.bin boot/posix.bin boot/ramdisk.bin boot/net.bin boot/e1000.bin boot/wasm.bin)
 
 # The Makefile's `?=` default for a variable, so the tool and the build
 # resolve the same paths and a clean checkout needs no arguments at all.
@@ -138,6 +138,7 @@ path_var() {   # path_var <entry> -> the Makefile variable naming its path
         boot/ramdisk.bin) printf 'SIDECAR_RAMDISK_BIN\n' ;;
         boot/net.bin)     printf 'SIDECAR_NET_BIN\n' ;;
         boot/e1000.bin)   printf 'SIDECAR_E1000_BIN\n' ;;
+        boot/wasm.bin)    printf 'SIDECAR_WASM_BIN\n' ;;
     esac
 }
 

@@ -183,20 +183,21 @@ impl<K: Kernel> InitChannel<K> {
         Ok((result.tag, result.len))
     }
 
-    /// Wait for a message with a FINITE deadline: the `k_chan_wait` parks
-    /// with an absolute deadline and the kernel wakes it at the deadline
-    /// (timer ISR) whose re-run returns `ERR_TIMEOUT` — mapped to
-    /// `ChannelError::Timeout`. This is the handshake path: a slow peer is
-    /// handled by the deadline + bounded retries, never unbounded blocking.
+    /// Wait for a message with a FINITE timeout: `timeout_ns` is RELATIVE, as
+    /// the kernel reads it (it rounds the value up to whole ~10 ms ticks and
+    /// parks on that deadline), and the timer ISR wakes the park whose re-run
+    /// returns `ERR_TIMEOUT` — mapped to `ChannelError::Timeout`. This is the
+    /// handshake path: a slow peer is handled by the timeout + bounded
+    /// retries, never unbounded blocking.
     pub fn recv_msg_deadline(
         &self,
         buf: &mut [u8],
-        deadline_ns: u64,
+        timeout_ns: u64,
     ) -> Result<u32, ChannelError> {
         let mut chans = [self.r];
         let (idx, kind) = self
             .k
-            .wait(&mut chans, deadline_ns)
+            .wait(&mut chans, timeout_ns)
             .map_err(|code| {
                 if code == aerosls_proto::kabi::ERR_TIMEOUT {
                     ChannelError::Timeout

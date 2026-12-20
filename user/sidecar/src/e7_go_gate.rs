@@ -12,6 +12,9 @@
 //!   GTG-FUTEX     a real FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE handshake
 //!                 completed (G1.4)
 //!   GTG-COPY=     64 KiB copied through the file class (G1.5)
+//!   GTG-SUM=      FNV-1a-64 of the output read back through the fd class
+//!                 (G1.5's checksum half; the input is hashed identically and
+//!                 a disagreement is GTG-COPY-ERR)
 //!   GTG-END       the work half completed; exit_group follows (G1.7)
 //!
 //! The actual fixture source lives at `tools/go_thread_gate_live/` and the

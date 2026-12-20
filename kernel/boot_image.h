@@ -37,6 +37,10 @@
  *   e1000.heap                 BOOT_E1000_HEAP_BYTES  (the driver's budget
  *                              cap — declared by the DM's driver manifest
  *                              at spawn, not by init)
+ *   wasm.image                 size = the wasm.wasm.0 binary's size
+ *   wasm.heap                  BOOT_WASM_HEAP_BYTES   (the wasm sidecar's
+ *                              budget cap — declared by init's runtime
+ *                              manifest at spawn; absent on older images)
  *   registry                   BOOT_REGISTRY_BYTES    (SidecarDeviceInfo)
  *   The whole span [base_phys, base_phys + total_size) must be reserved
  *   from the frame pool before any sidecar is created (the arena carve in
@@ -97,6 +101,12 @@
 #define BOOT_NET_HEAP_BYTES          (512u * 1024u)
 #define BOOT_E1000_BIN_PATH          "boot/e1000.bin"
 #define BOOT_E1000_HEAP_BYTES        (512u * 1024u)
+/* The WebAssembly sidecar's flat binary (wasmi, interpreter only). There is
+ * no boot/wasm.manifest: init builds that manifest at spawn time from the
+ * `wasm.image` MEM cap, exactly like the e1000 driver's. Optional for older
+ * images, which carry neither the entry nor the cap. */
+#define BOOT_WASM_BIN_PATH           "boot/wasm.bin"
+#define BOOT_WASM_HEAP_BYTES         (256u * 1024u)
 /* The e1000 driver's registry name (driver_manifest field) — must match
  * E1000_MANIFEST_NAME in user/bootimage/src/layout.rs and the DM's
  * drv_manifest.rs. Only HANDED-OFF (role-less) e1000s carry it; kernel-
@@ -112,17 +122,19 @@
  *
  *   AEROSLS-BOOT-LAYOUT 1
  *   base <phys>
- *   region <name> <phys> <size>         14 lines, memory order:
+ *   region <name> <phys> <size>         16 lines, memory order:
  *                                       init.image init.heap dm.image
  *                                       dm.heap posix.image posix.heap
  *                                       ramdisk.image ramdisk.heap
  *                                       storage net.image net.heap
- *                                       e1000.image e1000.heap registry
+ *                                       e1000.image e1000.heap
+ *                                       wasm.image wasm.heap registry
  *   file <path> <offset> <size>         one line per archive entry
  *                                       (init.bin init.manifest dm.bin
  *                                       dm.manifest posix.bin
  *                                       posix.manifest net.bin net.manifest
- *                                       e1000.bin rootfs.bin boot/layout)
+ *                                       e1000.bin wasm.bin rootfs.bin
+ *                                       boot/layout)
  *
  * The loader may walk the CPIO by name instead of parsing this file; the
  * file exists so the loader can verify its region computation and so a
@@ -192,6 +204,7 @@ struct BootImageInfo {
     uint64_t storage_kaddr, storage_size;
     uint64_t net_kaddr, net_size;
     uint64_t e1000_kaddr, e1000_size;
+    uint64_t wasm_kaddr, wasm_size;
     uint64_t reg_kaddr,  reg_size;
     uint64_t boot_base,  boot_total;
     uint32_t init_bin_off, init_bin_len;   /* archive offsets of the images */
@@ -200,6 +213,7 @@ struct BootImageInfo {
     uint32_t ramdisk_bin_off, ramdisk_bin_len;
     uint32_t net_bin_off, net_bin_len;
     uint32_t e1000_bin_off, e1000_bin_len;
+    uint32_t wasm_bin_off, wasm_bin_len;
     uint32_t rootfs_bin_off, rootfs_bin_len;
 };
 

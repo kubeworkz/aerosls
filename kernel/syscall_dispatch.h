@@ -26,6 +26,6 @@ uint64_t do_syscall(uint64_t num, void* arg);
  * trusted clock (rtc.h's contract: refuse, never guess). 0 is outside the
  * RTC sanity window, whose floor is the build epoch (2026-01-01), so a real
  * reading can never be 0. */
-#define SYS_SLS_WALL_SECS 330
+#define SYS_SLS_WALL_SECS 332
 
 #endif /* SYSCALL_DISPATCH_H */

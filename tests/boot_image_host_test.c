@@ -54,6 +54,13 @@ int boot_params_unified_mode(void) { return 0; }
  * so the host link needs them. Real definitions: net/e1000.c. */
 int e1000_nic_idx_for_slot(uint8_t pci_slot) { (void)pci_slot; return -1; }
 uint8_t e1000_nic_roles(int idx) { (void)idx; return 0; }
+/* A1b: launch_init_sidecar() hands the archive to the cold-bundle capture
+ * before it parses anything else. That glue arm is not driven here, so the
+ * honest stub reports "no bundle" (0), which is the shipped image's answer. */
+int app_bundle_boot_capture(const uint8_t* archive, uint32_t len) {
+    (void)archive; (void)len;
+    return 0;
+}
 struct ProcessDescriptor proc_table[PROC_MAX];
 void kernel_enter_sidecar(uint64_t* rsp_save, uint64_t* cr3_save,
                           uint64_t cr3, uint64_t rip, uint64_t rsp,

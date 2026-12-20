@@ -1701,6 +1701,234 @@ int main(void)
               "      struct number still refuses a payloadless success");
     }
 
+    /* ═══ The ten Python-census rows (probe: e7_abi_rows_probe.S) ════════
+     * Five reply plans (fstat, ioctl's TCGETS, getcwd, readlink,
+     * getrandom), readv's iovec decode, and the count-truth shape rules
+     * that decide whether an answer may be written at all. Each case is a
+     * way a later edit could silently break the boot probe: a clamp that
+     * grows, a NULL destination that stops being refused, a ret rule that
+     * accepts a payload the number contradicts, or a readv that writes to
+     * a zero or non-canonical iov_base. ═══ */
+    {   /* fstat: stat's own reply, staged at args[1] */
+        uint64_t a[6];
+        struct LinuxFdReplyPlan r;
+
+        memset(a, 0, sizeof a);
+        a[0] = 1;                       /* fd 1: the console */
+        a[1] = 0x00007FFFFFFFE300ULL;   /* statbuf on the child's stack */
+        r = linux_fd_reply_plan(LINUX_FSTAT, a);
+        CHECK(r.refuse == 0 && r.dst == a[1] &&
+              r.len == LINUX_STAT_PAYLOAD_BYTES &&
+              r.aux == LINUX_STAT_BYTES &&
+              r.kind == LINUX_STAGE_STAT,
+              "fstat plans stat's own crossing — the 24-byte compact Stat\n"
+              "      in, musl's 144 bytes out, from args[1]\n");
+        CHECK(linux_reply_shape_ok(LINUX_FSTAT, 0,
+                                   LINUX_STAT_PAYLOAD_BYTES) == 1 &&
+              linux_reply_shape_ok(LINUX_FSTAT, 0,
+                                   LINUX_STAT_PAYLOAD_BYTES - 1) == 0 &&
+              linux_reply_shape_ok(LINUX_FSTAT, 7,
+                                   LINUX_STAT_PAYLOAD_BYTES) == 0,
+              "fstat's shape is a 0 ret with EXACTLY the compact payload\n");
+        CHECK(linux_reply_zero_ok(LINUX_FSTAT) == 0,
+              "a staged fstat that answers 0 bytes is the silent lie —\n"
+              "      the caller's statbuf would keep stack garbage\n");
+        a[1] = 0xFFFF800000000000ULL;
+        CHECK(linux_fd_reply_plan(LINUX_FSTAT, a).refuse == -LINUX_EFAULT,
+              "a non-canonical statbuf is EFAULT before any post\n");
+    }
+
+    {   /* ioctl: ONE request has a reply, TCGETS, and it is one termios */
+        uint64_t a[6];
+        struct LinuxFdReplyPlan r;
+
+        memset(a, 0, sizeof a);
+        a[0] = 1;
+        a[1] = LINUX_TCGETS;
+        a[2] = 0x00007FFFFFFFE400ULL;
+        r = linux_fd_reply_plan(LINUX_IOCTL, a);
+        CHECK(r.refuse == 0 && r.dst == a[2] &&
+              r.len == LINUX_TERMIOS_BYTES && r.aux == r.len &&
+              r.kind == LINUX_STAGE_RAW,
+              "TCGETS plans one raw termios at args[2] — 60 bytes, the\n"
+              "      size musl's struct termios occupies\n");
+        CHECK(LINUX_TERMIOS_BYTES == 60u &&
+              linux_reply_zero_ok(LINUX_IOCTL) == 0,
+              "the termios size is pinned at 60, and a 0-byte success\n"
+              "      cannot answer a request that owes the struct\n");
+        a[2] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_IOCTL, a).refuse == -LINUX_EFAULT,
+              "TCGETS with a NULL argp is EFAULT at the first trap\n");
+        a[1] = 0x5413;                  /* TIOCGWINSZ: no reply staged */
+        a[2] = 0x00007FFFFFFFE400ULL;
+        r = linux_fd_reply_plan(LINUX_IOCTL, a);
+        CHECK(r.len == 0 && r.kind == LINUX_STAGE_NONE && r.refuse == 0,
+              "another ioctl request owns no reply bytes here — the\n"
+              "      sidecar answers it by name, and no span is staged\n");
+    }
+
+    {   /* getcwd: a NUL-terminated path, count-truth, capped */
+        uint64_t a[6];
+        struct LinuxFdReplyPlan r;
+
+        memset(a, 0, sizeof a);
+        a[0] = 0x00007FFFFFFFE500ULL;
+        a[1] = 128;
+        r = linux_fd_reply_plan(LINUX_GETCWD, a);
+        CHECK(r.refuse == 0 && r.dst == a[0] && r.len == 128 &&
+              r.aux == r.len && r.kind == LINUX_STAGE_RAW,
+              "getcwd plans the caller's buffer with its own size as the\n"
+              "      clamp — the sidecar may write less, never more\n");
+        a[1] = 4096;                    /* above the shared cap */
+        CHECK(linux_fd_reply_plan(LINUX_GETCWD, a).len ==
+              LINUX_STR_REPLY_CAP,
+              "a huge getcwd size clamps to LINUX_STR_REPLY_CAP, so one\n"
+              "      call cannot grow the reply frame unbounded\n");
+        a[1] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_GETCWD, a).refuse == -LINUX_EINVAL,
+              "getcwd(size 0) is EINVAL at the first trap\n");
+        a[1] = 128;
+        a[0] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_GETCWD, a).refuse == -LINUX_EFAULT,
+              "getcwd(NULL, 128) is EFAULT at the first trap\n");
+        CHECK(linux_reply_shape_ok(LINUX_GETCWD, 2, 2) == 1 &&
+              linux_reply_shape_ok(LINUX_GETCWD, 3, 2) == 0 &&
+              linux_reply_shape_ok(LINUX_GETCWD, 1, 2) == 0,
+              "getcwd is count-truth: ret must equal n, so a count that\n"
+              "      disagrees with the bytes is refused before any copy\n");
+        CHECK(linux_reply_zero_ok(LINUX_GETCWD) == 0,
+              "a 0-byte getcwd success is not count-truth: every path has\n"
+              "      at least its NUL\n");
+    }
+
+    {   /* readlink: path in, target bytes out */
+        uint64_t a[6];
+        struct LinuxFdReplyPlan r;
+        struct LinuxFdPathPlan pp;
+
+        memset(a, 0, sizeof a);
+        a[0] = 0x00007FFFFFFFE600ULL;   /* the pathname */
+        a[1] = 0x00007FFFFFFFE700ULL;   /* the target buffer */
+        a[2] = 64;
+        pp = linux_fd_path_plan(LINUX_READLINK, a);
+        CHECK(pp.src == a[0] && pp.two == 0,
+              "readlink's pathname is args[0] — the path plan must carry\n"
+              "      it, or the sidecar sees no path at all\n");
+        r = linux_fd_reply_plan(LINUX_READLINK, a);
+        CHECK(r.refuse == 0 && r.dst == a[1] && r.len == 64 &&
+              r.kind == LINUX_STAGE_RAW,
+              "readlink plans the target buffer with bufsiz as the clamp\n");
+        a[2] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_READLINK, a).refuse ==
+              -LINUX_EINVAL,
+              "readlink(…, 0) is EINVAL at the first trap\n");
+        a[2] = 64;
+        a[1] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_READLINK, a).refuse ==
+              -LINUX_EFAULT,
+              "readlink(NULL buffer) is EFAULT at the first trap\n");
+        CHECK(linux_reply_shape_ok(LINUX_READLINK, 5, 5) == 1 &&
+              linux_reply_shape_ok(LINUX_READLINK, 4, 5) == 0,
+              "readlink is count-truth too: ret == n\n");
+    }
+
+    {   /* getrandom: its count back, a zero length planning nothing */
+        uint64_t a[6];
+        struct LinuxFdReplyPlan r;
+
+        memset(a, 0, sizeof a);
+        a[0] = 0x00007FFFFFFFE800ULL;
+        a[1] = 16;
+        r = linux_fd_reply_plan(LINUX_GETRANDOM, a);
+        CHECK(r.refuse == 0 && r.dst == a[0] && r.len == 16 &&
+              r.kind == LINUX_STAGE_RAW,
+              "getrandom plans 16 raw bytes at args[0]\n");
+        a[1] = 4096;
+        CHECK(linux_fd_reply_plan(LINUX_GETRANDOM, a).len ==
+              LINUX_STR_REPLY_CAP,
+              "a huge getrandom length clamps to the shared cap\n");
+        a[1] = 0;
+        r = linux_fd_reply_plan(LINUX_GETRANDOM, a);
+        CHECK(r.refuse == 0 && r.len == 0 &&
+              r.kind == LINUX_STAGE_NONE,
+              "getrandom(NULL-ish, 0) plans nothing: Linux returns 0\n"
+              "      without touching the buffer, so NULL is legal there\n");
+        a[1] = 16;
+        a[0] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_GETRANDOM, a).refuse ==
+              -LINUX_EFAULT,
+              "but a NULL buffer with a nonzero length is EFAULT\n");
+        CHECK(linux_reply_shape_ok(LINUX_GETRANDOM, 16, 16) == 1 &&
+              linux_reply_shape_ok(LINUX_GETRANDOM, 15, 16) == 0,
+              "getrandom is count-truth: it returns the bytes it made\n");
+        CHECK(linux_reply_zero_ok(LINUX_GETRANDOM) == 0 &&
+              linux_reply_zero_ok(LINUX_READLINK) == 0,
+              "a staged getrandom/readlink that answers 0 bytes is the\n"
+              "      silent lie, not a count-truth success\n");
+    }
+
+    {   /* readv: the one iovec decoded into a RAW destination */
+        uint8_t iov[16];
+        struct LinuxFdReplyPlan r;
+        int i;
+
+        memset(iov, 0, sizeof iov);
+        for (i = 0; i < 8; i++) {
+            iov[i]     = (uint8_t)(0x00007FFFFFFFE000ULL >> (8 * i));
+            iov[8 + i] = (uint8_t)(4096u >> (8 * i));
+        }
+        r = linux_readv_reply_plan(iov);
+        CHECK(r.refuse == 0 &&
+              r.dst == 0x00007FFFFFFFE000ULL &&
+              r.len == LINUX_FD_WRITE_CHUNK &&
+              r.aux == r.len && r.kind == LINUX_STAGE_RAW,
+              "readv decodes iov_base/iov_len and clamps the count to one\n"
+              "      write chunk — the reply frame cannot grow past it\n");
+
+        memset(iov, 0, sizeof iov);    /* iov_len 0: a zero-length gather */
+        r = linux_readv_reply_plan(iov);
+        CHECK(r.refuse == 0 && r.len == 0 &&
+              r.kind == LINUX_STAGE_NONE,
+              "a zero-length iovec plans nothing — Linux reads nothing\n"
+              "      and returns 0, so a NULL base is legal there\n");
+
+        memset(iov, 0, sizeof iov);    /* a nonzero length, NULL base */
+        iov[8] = 16;
+        CHECK(linux_readv_reply_plan(iov).refuse == -LINUX_EFAULT,
+              "a nonzero length with a NULL base is EFAULT before post\n");
+
+        memset(iov, 0, sizeof iov);    /* non-canonical base */
+        for (i = 0; i < 8; i++) {
+            iov[i] = (uint8_t)(0xFFFF800000000000ULL >> (8 * i));
+        }
+        iov[8] = 16;
+        CHECK(linux_readv_reply_plan(iov).refuse == -LINUX_EFAULT,
+              "and a non-canonical base is refused the same way\n");
+
+        CHECK(linux_reply_shape_ok(LINUX_READV, 7, 7) == 1 &&
+              linux_reply_shape_ok(LINUX_READV, 6, 7) == 0,
+              "readv is count-truth: ret == n\n");
+        CHECK(linux_reply_zero_ok(LINUX_READV) == 1,
+              "readv over a zero-length iovec is a 0-byte success, like\n"
+              "      read at EOF\n");
+    }
+
+    /* The identities own no reply bytes and no staging at all: a plan that
+     * started aiming somewhere would be a destination no caller named. */
+    {
+        uint64_t a[6];
+        memset(a, 0, sizeof a);
+        a[0] = 0x00007FFFFFFFE900ULL;
+        a[1] = 0x00007FFFFFFFEA00ULL;
+        CHECK(linux_fd_reply_plan(LINUX_GETUID, a).kind ==
+              LINUX_STAGE_NONE &&
+              linux_fd_reply_plan(LINUX_GETGID, a).len == 0 &&
+              linux_fd_reply_plan(LINUX_GETEUID, a).refuse == 0 &&
+              linux_fd_reply_plan(LINUX_GETEGID, a).len == 0,
+              "the four identities plan nothing: their answer is rax\n"
+              "      alone, so no destination may ever be staged\n");
+    }
+
     printf("linux_personality_host_test: %d passed, %d failed\n",
            checks_passed, checks_failed);
     return checks_failed == 0 ? 0 : 1;

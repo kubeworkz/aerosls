@@ -19,6 +19,7 @@
 #include "frame_pool.h"
 #include "storage_quota.h"   // Storage Isolation Roadmap Phase 1 -- SYS_SLS_PARTITION_STORAGE_QUOTA_SET/LIST
 #include "env_payload.h"     // E7 inc. 22: the gate teeth's codes (E7G_TOOTH compiles the arms out)
+#include "app_bundle_entry.h" // App-Bundles A2: SYS_SLS_APP_WARM_INSTALL (331)
 #include "env_storage.h"     // POSIX-Environments Roadmap v0.2 Phase P1b -- durable environment stores
 #include "../net/tcp_quota.h" // Network Fairness Phase 2 -- SYS_SLS_PARTITION_CONN_QUOTA_SET/LIST
 #include "sql_exec.h"
@@ -1141,6 +1142,47 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                         return (uint64_t)(int64_t)rp.refuse;
                     }
                     rplan = rp;
+                }
+                /* The Python census's readv (19): ONE iovec, the v1 shape.
+                 * The reply destination lives INSIDE the iovec, which the
+                 * pure plan cannot read, so the first trap copies the 16
+                 * bytes here and stages (iov_base, iov_len) as an ordinary
+                 * RAW reply. args[3] — unused by readv's three arguments —
+                 * carries the effective count to the sidecar (getdents64's
+                 * args[5] cursor is the same idiom), so both ends derive the
+                 * clamp from one word. iovcnt != 1 is refused by name:
+                 * gathering several spans needs a scatter the deliver does
+                 * not have, and a half-gathered read is worse than a refusal. */
+                if (num == LINUX_READV) {
+                    uint8_t iov[16];
+                    if (largs[2] != 1) {
+                        kernel_serial_printf(
+                            "[E7] linux readv refused before post: %lu "
+                            "iovecs — v1 serves one\n",
+                            (unsigned long)largs[2]);
+                        return (uint64_t)(int64_t)(-LINUX_ENOSYS);
+                    }
+                    if (largs[1] == 0 ||
+                        linux_user_copy_out(iov, cur->cr3, largs[1],
+                                            sizeof iov) != 0) {
+                        kernel_serial_printf(
+                            "[E7] linux readv iovec 0x%lx refused before "
+                            "post: unmapped or non-user span\n",
+                            (unsigned long)largs[1]);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    rplan = linux_readv_reply_plan(iov);
+                    if (rplan.refuse) {
+                        kernel_serial_printf(
+                            "[E7] linux readv destination refused before "
+                            "post: NULL, non-canonical or over-max user "
+                            "span\n");
+                        return (uint64_t)(int64_t)rplan.refuse;
+                    }
+                    /* The effective count rides args[3] to the sidecar
+                     * (unused by readv's own three arguments), so both ends
+                     * derive the clamp from one word. */
+                    largs[3] = rplan.len;
                 }
                 /* E7 increment 33: rt_sigprocmask INSIDE a trap-delivered
                  * handler. The #PF delivery moved this kernel's mask to the
@@ -2286,6 +2328,21 @@ uint64_t do_syscall(uint64_t num, void* arg) {
     // heap / ramdisk storage. Gated to the sidecar creator tree.
     case SYS_SLS_ALLOC_REGION:
         return sys_sls_alloc_region((struct SLSAllocRegionRequest*)arg);
+
+    // ─── App-Bundles A1b: stage a cold bundle for init (330) ────────────
+    // The kernel verifies boot/app.bundle from the initrd with the A1a
+    // reader and copies the manifest + image into memory init owns; init
+    // creates the sidecar. Gated inside the callee (sidecar_authority).
+    case SYS_SLS_APP_IMPORT:
+        return sys_sls_app_import((struct SLSAppImportRequest*)arg);
+
+    // ─── App-Bundles A2: install a WARM bundle into a created environment
+    // (331). The kernel runs the import order (admit, claim a slot and an
+    // extent, re-key, name, store) and refuses a bundle the gate rejects
+    // before any claim. Gated inside the callee (sidecar_authority, the
+    // system partition, an active unpaused target).
+    case SYS_SLS_APP_WARM_INSTALL:
+        return sys_sls_app_warm_install((struct SLSAppWarmInstallRequest*)arg);
 
     // ─── POSIX-Environments P3 increment 1: the placement gate (327) ────
     // "Can partition P hold N more frames?" — the pre-flight that lets a

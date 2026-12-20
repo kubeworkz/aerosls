@@ -143,7 +143,10 @@ int32_t cap_code_from_linux_errno(int32_t linux_errno)
 /* ─── The syscall classification table (§5.6) ──────────────────────────────
  * Built FROM tools/linux_syscall_census.txt: its 27 rows plus M1's eight
  * network rows, plus the four epoll/eventfd rows the Go gate's census
- * requires (tools/go_thread_gate_census.txt — TG-0), plus 15
+ * requires (tools/go_thread_gate_census.txt — TG-0), plus the ten rows the
+ * Python candidate's census measures and this table lacked (fstat, ioctl,
+ * readv, getcwd, readlink, getuid, getgid, geteuid, getegid, getrandom —
+ * tools/linux_python_candidate_syscall_census.txt), plus 15
  * (rt_sigreturn) from tools/linux_rt_sigreturn_census.txt — the candidate's
  * own trace never returns from a handler, so that number needed a
  * measurement of the flow it exists for (a handler that returns: 15 appears
@@ -162,6 +165,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {   2, LSC_FD,     0 },   /* open */
     {   3, LSC_FD,     0 },   /* close */
     {   4, LSC_FD,     0 },   /* stat */
+    {   5, LSC_FD,     0 },   /* fstat — the Python candidate's census */
     {   6, LSC_FD,     0 },   /* lstat */
     {   7, LSC_FD,     0 },   /* poll */
     {   8, LSC_FD,     0 },   /* lseek */
@@ -176,6 +180,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * frame the kernel built (increment 29); the row
                                * exists because tools/linux_rt_sigreturn_census.txt
                                * measured a handler returning */
+    {  16, LSC_FD,     0 },   /* ioctl — the Python candidate's census */
+    {  19, LSC_FD,     0 },   /* readv — the Python candidate's census */
     {  39, LSC_TASK,   0 },   /* getpid — the group's leader pid (TG-1 I2) */
     /* M1 — the network bridge's eight numbers. Their semantics are the
      * sidecar's SocketOps, exactly as the fd class's are the VFS's. */
@@ -193,9 +199,18 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  72, LSC_FD,     0 },   /* fcntl */
     {  74, LSC_FD,     0 },   /* fsync */
     {  77, LSC_FD,     0 },   /* ftruncate */
+    {  79, LSC_FD,     0 },   /* getcwd — path resolution; the Python census */
     {  82, LSC_FD,     0 },   /* rename — the .img.partial -> final swap */
     {  83, LSC_FD,     0 },   /* mkdir */
     {  87, LSC_FD,     0 },   /* unlink */
+    {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
+    /* The credentials the Python candidate asks for. Nothing kernel-side is
+     * read: the sidecar owns identity (procmgr's getuid), so these are
+     * sidecar-local answers, not LSC_TASK's kernel-local pid work. */
+    { 102, LSC_LOCAL,  0 },   /* getuid — the Python candidate's census */
+    { 104, LSC_LOCAL,  0 },   /* getgid — the Python candidate's census */
+    { 107, LSC_LOCAL,  0 },   /* geteuid — the Python candidate's census */
+    { 108, LSC_LOCAL,  0 },   /* getegid — the Python candidate's census */
     { 131, LSC_SIG,    0 },   /* sigaltstack — recorded, never delivered */
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
     { 186, LSC_TASK,   0 },   /* gettid — this descriptor's pid (TG-1 I2) */
@@ -219,6 +234,9 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 318, LSC_LOCAL,  0 },   /* getrandom — sidecar entropy; the Python
+                               * candidate's census measures it (musl's
+                               * AT_RANDOM does not cover every path) */
     { 435, LSC_THREAD, 0 },   /* clone3 — P1-B: the struct override; the same
                                * planner as 56, refused by name for pidfd,
                                * exit_signal, set_tid and cgroup */
@@ -1020,6 +1038,78 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.aux  = args[2] < LINUX_DIRENT_USER_CAP
                      ? (uint32_t)args[2] : LINUX_DIRENT_USER_CAP;
         p.kind = LINUX_STAGE_DENTS;
+    } else if (num == LINUX_FSTAT) {
+        /* fstat(fd, statbuf): stat's own reply, by descriptor — the compact
+         * Stat in, musl's 144 bytes out. The sidecar resolves the descriptor
+         * (console, file) and this plan only says where its answer lands. */
+        p.dst  = args[1];
+        p.len  = LINUX_STAT_PAYLOAD_BYTES;
+        p.aux  = LINUX_STAT_BYTES;
+        p.kind = LINUX_STAGE_STAT;
+    } else if (num == LINUX_IOCTL) {
+        /* ioctl(fd, request, argp): ONE request has a reply — TCGETS, the
+         * census's shape, whose out-pointer is args[2] and whose answer is
+         * one struct termios. Any other request carries no reply bytes here
+         * (the sidecar answers it by name), so this plan stays empty and a
+         * bad argp on such a request is not a first-trap fault. */
+        if (args[1] != LINUX_TCGETS) return p;
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[2];
+        p.len  = LINUX_TERMIOS_BYTES;
+        p.aux  = LINUX_TERMIOS_BYTES;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETCWD) {
+        /* getcwd(buf, size): a NUL-terminated path back, count-truth — the
+         * return is the bytes written. size 0 is EINVAL and a NULL buffer is
+         * EFAULT at the first trap; the clamp is LINUX_STR_REPLY_CAP, the
+         * same bound the sidecar applies. */
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[0];
+        p.len  = args[1] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[1] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_READLINK) {
+        /* readlink(path, buf, bufsiz): the target WITHOUT a NUL, count-truth
+         * like read. bufsiz 0 is EINVAL, a NULL buffer EFAULT; the path
+         * itself rides the path plan below. */
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[1];
+        p.len  = args[2] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[2] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETRANDOM) {
+        /* getrandom(buf, buflen, flags): buflen bytes back, count-truth. A
+         * zero length plans nothing (Linux returns 0 without touching the
+         * buffer, so a NULL buffer is legal there). */
+        if (args[1] == 0) return p;
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[0];
+        p.len  = args[1] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[1] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_CLOCK_GETTIME) {
         /* clock_gettime(clockid, tp) — one struct timespec back. The
          * out-pointer is args[1] and the shape is fixed (16 bytes: tv_sec
@@ -1165,6 +1255,44 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
     return p;
 }
 
+/* readv's reply plan, decoded from the one iovec the first trap copied
+ * (see linux_abi.h). The 16 bytes are read little-endian and never aliased
+ * as a struct, the deliver's idiom for every payload it parses. */
+struct LinuxFdReplyPlan linux_readv_reply_plan(const uint8_t iov[16])
+{
+    struct LinuxFdReplyPlan p;
+    uint64_t base = 0, len = 0;
+    int i;
+
+    p.dst  = 0;
+    p.len  = 0;
+    p.aux  = 0;
+    p.dst2 = 0;
+    p.len2 = 0;
+    p.dst3 = 0;
+    p.kind = LINUX_STAGE_NONE;
+    p.refuse = 0;
+    if (!iov) {
+        p.refuse = -LINUX_EINVAL;   /* no iovec bytes at all */
+        return p;
+    }
+    for (i = 0; i < 8; i++) {
+        base |= (uint64_t)iov[i] << (8 * i);
+        len  |= (uint64_t)iov[8 + i] << (8 * i);
+    }
+    if (len == 0) return p;         /* a zero-length gather owes nothing */
+    p.dst  = base;
+    p.len  = len < (uint64_t)LINUX_FD_WRITE_CHUNK
+                 ? (uint32_t)len : LINUX_FD_WRITE_CHUNK;
+    p.aux  = p.len;
+    p.kind = LINUX_STAGE_RAW;
+    if (base == 0 || !linux_fs_addr_is_user_canonical(base) ||
+        base + p.len < base || (base + p.len - 1u) > LINUX_USER_ADDR_MAX) {
+        p.refuse = -LINUX_EFAULT;
+    }
+    return p;
+}
+
 /* The path plan (step 4): open/stat/lstat/unlink/mkdir carry ONE
  * pathname out of the child, rename TWO. The plan stays a pure
  * CLASSIFIER over (num, args) — which register names a path, how many
@@ -1182,7 +1310,7 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
     p.refuse = 0;
     if (num != LINUX_RENAME && num != LINUX_OPEN && num != LINUX_OPENAT &&
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
-        num != LINUX_MKDIR) {
+        num != LINUX_MKDIR && num != LINUX_READLINK) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
@@ -1339,6 +1467,9 @@ int linux_reply_zero_ok(uint64_t num)
 {
     if (num == LINUX_READ || num == LINUX_GETDENTS64 ||
         num == LINUX_RECVFROM) return 1;
+    /* readv over a zero-length iovec is read(…, 0): a success that owes no
+     * bytes, and the probe's own measured shape. */
+    if (num == LINUX_READV) return 1;
     /* sigaltstack(&new, NULL) is a legal install with no old-stack
      * out-pointer: the reply owes no struct and is STATUS_OK with zero
      * payload. When args[1] is non-NULL the sidecar returns the 24-byte
@@ -1376,8 +1507,15 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     /* stat/lstat: success with EXACTLY the compact Stat — a payload the
      * serializer cannot parse is a protocol break, refused before any
      * byte is written (the twin of service()'s own bound). */
-    if (num == LINUX_STAT || num == LINUX_LSTAT)
+    if (num == LINUX_STAT || num == LINUX_LSTAT || num == LINUX_FSTAT)
         return ret == 0 && n == LINUX_STAT_PAYLOAD_BYTES;
+    /* The count-truth answers of the Python census's rows: getcwd and
+     * readlink return the bytes they wrote (getcwd includes the NUL),
+     * readv returns the bytes it gathered, getrandom the bytes it made —
+     * the payload IS the count, exactly as read's rule states it. */
+    if (num == LINUX_GETCWD || num == LINUX_READLINK ||
+        num == LINUX_READV || num == LINUX_GETRANDOM)
+        return ret == (uint64_t)n;
     /* getdents64: success; the byte count the child sees is the
      * KERNEL's packing result, never the sidecar's number — so ret is 0
      * here and the deliver overwrites rax with what was packed. */

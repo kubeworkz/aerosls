@@ -168,7 +168,7 @@ tooth openat-path D2b "openat's path plan reads args[2] instead of args[1]" "$W/
 
 # ─── D: a non-AT_FDCWD openat is no longer refused by name ───────────────
 cp -a "$W/base" "$W/dirfd"
-sed -i 's/if at \&\& args\[0\] as i64 != LINUX_AT_FDCWD {/if false \&\& args[0] as i64 != LINUX_AT_FDCWD {/' \
+sed -i 's/if at \&\& args\[0\] as u32 as i32 as i64 != LINUX_AT_FDCWD {/if false \&\& args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {/' \
     "$W/dirfd/user/sidecar/src/linux.rs"
 tooth dirfd-refusal D3c "the sidecar's AT_FDCWD-only check disabled" "$W/dirfd"
 

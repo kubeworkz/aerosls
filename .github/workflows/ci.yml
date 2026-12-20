@@ -887,6 +887,20 @@ jobs:
           rustup target add x86_64-unknown-none
           rustup target list --installed
 
+      # ─── WebAssembly sidecar: the image must build and link at entry 0 ─
+      # user/wasm is the interpreter-only wasmi sidecar. It is not in
+      # sidecars.cpio (a seventh archive entry is a manifest change), so no
+      # shipped target builds it and nobody notices when the crate stops
+      # compiling. This step is the build: cross-compile for
+      # x86_64-unknown-none, then require the ELF entry at 0, `_start`
+      # DEFINED at 0 and no PT_INTERP (tools/wasm_sidecar_check.sh). It runs
+      # here because the toolchain step above is what supplies the bare-metal
+      # target. A failure here is a real failure: the alternative is finding
+      # out when someone finally needs the runtime.
+      - name: WebAssembly sidecar image (wasmi interpreter, entry 0)
+        run: make wasm-sidecar
+        working-directory: aerosls2
+
       # The E3 multi-instance guard needs an ISO init never ships: it boots
       # init built with `e3_envs` so two tenant POSIX environments are spawned
       # beside the system one. No job built it, so tests/e3_multi_env_boot_check.sh

@@ -120,6 +120,7 @@ int main(void)
         {   2, LSC_FD,    "open" },
         {   3, LSC_FD,    "close" },
         {   4, LSC_FD,    "stat" },
+        {   5, LSC_FD,    "fstat" },
         {   6, LSC_FD,    "lstat" },
         {   7, LSC_FD,    "poll" },
         {   8, LSC_FD,    "lseek" },
@@ -130,6 +131,8 @@ int main(void)
         {  13, LSC_SIG,   "rt_sigaction" },
         {  14, LSC_SIG,   "rt_sigprocmask" },
         {  15, LSC_SIG,   "rt_sigreturn" },
+        {  16, LSC_FD,    "ioctl" },
+        {  19, LSC_FD,    "readv" },
         {  39, LSC_TASK,  "getpid" },
         {  41, LSC_NET,   "socket" },
         {  42, LSC_NET,   "connect" },
@@ -145,9 +148,17 @@ int main(void)
         {  72, LSC_FD,    "fcntl" },
         {  74, LSC_FD,    "fsync" },
         {  77, LSC_FD,    "ftruncate" },
+        {  79, LSC_FD,    "getcwd" },
         {  82, LSC_FD,    "rename" },
         {  83, LSC_FD,    "mkdir" },
         {  87, LSC_FD,    "unlink" },
+        {  89, LSC_FD,    "readlink" },
+        /* The Python candidate's credential rows (tools/linux_python_candidate_syscall_census.txt):
+         * the sidecar owns identity, so they are sidecar-local. */
+        { 102, LSC_LOCAL, "getuid" },
+        { 104, LSC_LOCAL, "getgid" },
+        { 107, LSC_LOCAL, "geteuid" },
+        { 108, LSC_LOCAL, "getegid" },
         { 131, LSC_SIG,   "sigaltstack" },
         { 158, LSC_MSR,   "arch_prctl" },
         { 186, LSC_TASK,  "gettid" },
@@ -163,6 +174,7 @@ int main(void)
         { 281, LSC_FD,    "epoll_pwait" },
         { 290, LSC_FD,    "eventfd2" },
         { 291, LSC_FD,    "epoll_create1" },
+        { 318, LSC_LOCAL, "getrandom" },
         /* P1-B: clone3's row — the struct spelling of 56, same class. */
         { 435, LSC_THREAD,"clone3" },
     };
@@ -213,7 +225,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + P1-B's clone3 row");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

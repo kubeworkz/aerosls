@@ -4,10 +4,10 @@
  * enters at image_entry = 0, like e7_thread_probe.S).
  *
  * The probe exercises I4 on a real boot: the CLONED SIBLING — not the group
- * leader — forwards the syscall. That is the case the group forward lease
- * exists for: v1's channel pair belongs to the group leader's cap table, so
- * the child's request travels the leader's channels and its park must be
- * woken and its reply delivered to the CHILD.
+ * leader — forwards the syscall. That is the case the per-thread pair exists
+ * for (E7 P1-A): the child's clone mints its OWN channel pair and the sidecar
+ * registers it, so the child's request, its park and its reply all belong to
+ * the child — nothing of the leader's is borrowed and nothing serializes on it.
  *
  *   - brk(0)/brk(base+0x2000) maps the shared word page and the child stack;
  *   - clone(56) with Go's thread shape creates one sibling (the group);
@@ -16,8 +16,8 @@
  *     the machine's, not the exchange's. A 0x4000000 bound is ~450 ticks
  *     under `-accel tcg` but ~10 under `-accel kvm` — shorter than the
  *     child's first forwarded openat's round trip, so the parent printed
- *     E7OA-FAIL, and then its own E7OA-FAIL write queued behind the child's
- *     forward lease and was applied AFTER the openat succeeded. A bound in
+ *     E7OA-FAIL, and then its own E7OA-FAIL write could only land after the
+ *     child's forward did, i.e. AFTER the openat succeeded. A bound in
  *     iterations cannot separate "the child is broken" from "this machine
  *     is slower/faster than the bound was calibrated for", so the wait is
  *     bounded by the harness instead (tests/linux_openat_probe_check.sh
@@ -47,9 +47,10 @@
  *   E7OA-CLOSE-OK   the sibling's close(that fd) returned 0
  *   E7OA-OK         the whole exchange completed
  * Any failure prints E7OA-FAIL and hangs; tests/linux_openat_probe_check.sh
- * asserts the positives, the absence of the failure, the kernel's
- * `forward lease ... acquired for syscall 257` line for the CHILD's TID, the
- * child's thread exit and exactly one group teardown.
+ * asserts the positives, the absence of the failure, the sidecar's
+ * `pair registered` line for the CHILD's TID (P1-A: the child forwarded on
+ * its OWN pair, not the group's), the child's thread exit and exactly one
+ * group teardown.
  *
  * Build (build_openat_probe.sh; the committed .flat is its byte-exact output):
  *   gcc -nostdlib -static -no-pie -Wl,-Ttext=0x1000 -Wl,-e,_start \

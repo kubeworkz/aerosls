@@ -14,7 +14,7 @@
 //! back to a synthesized line where no service answered to render one.
 
 use crate::{
-    CatInfo, CatListEntry, CatListHead, CatRows, CatStat, CatValue,
+    CatApp, CatInfo, CatListEntry, CatListHead, CatRows, CatStat, CatValue,
     CAT_LIST_PAGE_MAX, CAT_TEXT_CAP,
 };
 
@@ -70,11 +70,13 @@ pub type CatResult<T> = Result<T, CatRefusal>;
 /// carry the reply with no allocation and no length negotiation.
 pub type CatPage = (CatListHead, [CatListEntry; CAT_LIST_PAGE_MAX as usize]);
 
-/// The verbs of §9.1's mediated surface. There is deliberately no write
-/// method: no such verb exists in the kernel's table, and a trait that
-/// offered one would be promising something the service answers
-/// CAT_ERR_UNKNOWN. `cat_query` reads, which is why it is here and an
-/// INSERT method is not — the service admits SELECT alone.
+/// The verbs of §9.1's mediated surface: five reads, and the ONE write.
+/// `cat_query` reads, which is why it is here and an INSERT method is not —
+/// the service admits SELECT alone. `cat_app_install` is the exception the
+/// install note's G1 argued for, and it is narrow on purpose: it declares a
+/// `PROGRAM` row in the caller's own partition and nothing else. The
+/// partition, the uid and the permissions come from the kernel's descriptor
+/// for this channel, so a caller cannot name them.
 pub trait CatalogOps {
     /// CAT_INFO — the handshake: the real ceilings and the partition the
     /// kernel computed this caller's boundary from.
@@ -102,4 +104,18 @@ pub trait CatalogOps {
     /// never an empty result, which is the difference this verb exists to
     /// keep visible.
     fn cat_query(&mut self, sql: &[u8], page: u16, limit: u8) -> CatResult<CatRows>;
+
+    /// CAT_APP_INSTALL — declare a `PROGRAM` named `name` of `size_pages`
+    /// pages in this partition. `obj_type` is a checked claim, not a
+    /// parameter: the service answers CAT_ERR_TYPE for anything but
+    /// `CAT_OBJ_TYPE_PROGRAM`. The reply is the identity the KERNEL stamped
+    /// (`partition`, `owner_uid`) plus the row's metadata. No image is
+    /// stored and no capability is granted, so an installed app is not yet
+    /// runnable; that is G2/G3, still design.
+    fn cat_app_install(
+        &mut self,
+        name: &[u8],
+        obj_type: u8,
+        size_pages: u16,
+    ) -> CatResult<CatApp>;
 }
