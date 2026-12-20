@@ -259,6 +259,17 @@ where
 /// bound vectors and closes init's messenger endpoint — the CLOSE here is
 /// what triggers the respawn, and the respawned process re-binds the
 /// vectors cleanly (its manifest caps are fresh).
+/// One idle tick for the environment manager. `handle_request` prunes dead
+/// environments, releases their regions and runs pending reclaims BEFORE it
+/// parses the frame, so an empty request is used only as the trigger and its
+/// error reply is thrown away. Without this an environment whose sidecars
+/// ended on their own stays in the manager's table until the next ENV
+/// request arrives.
+fn tick_env<FE: FnMut(&[u8], &mut [u8]) -> usize>(handle_env: &mut FE) {
+    let mut scratch = [0u8; aerosls_proto::env_proto::REPLY_MAX];
+    let _ = handle_env(&[], &mut scratch);
+}
+
 pub fn run_supervisor_loop<K: Kernel, FA, FB, FE>(
     console: &InitChannel<K>,
     mut a: InitChannel<K>,
@@ -370,6 +381,7 @@ where
                 other => return Err(ChannelError::UnexpectedKind(other)),
             }
         }
+        tick_env(&mut handle_env);
     }
 }
 
@@ -507,6 +519,7 @@ where
                 // spawned child can run, then re-enter the wait — the
                 // supervisor loop's own ERR_TIMEOUT handling.
                 heartbeat += 1;
+                tick_env(&mut handle_env);
                 log_heartbeat(console, heartbeat);
                 console.kernel().sched_yield();
             }
