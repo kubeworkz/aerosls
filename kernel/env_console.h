@@ -83,6 +83,10 @@ int env_console_bind_env(uint32_t partition, uint32_t index, uint32_t env_id);
  * destroying it, so env_console_tick does not queue a second destroy. */
 void env_console_mark_destroying(uint32_t partition, uint32_t env_id);
 
+/* End one environment whose console peer closed on its own (its shell
+ * exited). Safe only from the top-level control-plane HTTP sweep. */
+void env_console_end_pending(void);
+
 /* 1 if `slot` is the kernel-held CHAN_R of a registered environment console.
  *
  * console_service_tick() asks this and SKIPS the slot: an environment's output

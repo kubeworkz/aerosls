@@ -331,22 +331,33 @@ void env_console_tick(void) {
             }
         }
     }
-    /* Drain one pending end per tick, and only when the single-flight
-     * env-control channel is idle (an HTTP create/destroy may hold it). The
-     * environment manager's ENV_DESTROY kills both sidecars and returns the
-     * regions, so the environment leaves the list and frees its resources. */
-    if (pending_destroy_n > 0 && !env_service_rpc_active()) {
-        uint32_t eid = pending_destroy_env[0];
-        uint32_t ep = pending_destroy_part[0];
-        for (uint32_t k = 1; k < pending_destroy_n; k++) {
-            pending_destroy_env[k - 1] = pending_destroy_env[k];
-            pending_destroy_part[k - 1] = pending_destroy_part[k];
-        }
-        pending_destroy_n--;
-        uint16_t st = 0;
-        uint32_t id = 0, part = 0;
-        (void)env_service_destroy(eid, ep, &st, &id, &part);
+    /* Ending the environment is NOT done from here: this tick runs inside
+     * kernel_serial_printf's poll (kernel_io.c) and elsewhere in the middle
+     * of arbitrary kernel work, and the ENV_DESTROY round trip yields to
+     * Ring-3. The queue is drained by env_console_end_pending() from the
+     * control-plane HTTP sweep, which is a safe top-level point. */
+}
+
+/* Drain one queued end, only from a top-level control-plane sweep and only
+ * when the single-flight env-control channel is idle (an HTTP create/destroy
+ * or another drain may hold it). Never call this from env_console_tick:
+ * that tick also runs inside kernel serial output while unrelated kernel
+ * work (a partition teardown, say) is in progress, where yielding to Ring-3
+ * inside an RPC deadlocks the control plane. The environment manager's
+ * ENV_DESTROY kills both sidecars and returns the regions, so the
+ * environment leaves the list and frees its resources. */
+void env_console_end_pending(void) {
+    if (pending_destroy_n == 0 || env_service_rpc_active()) return;
+    uint32_t eid = pending_destroy_env[0];
+    uint32_t ep = pending_destroy_part[0];
+    for (uint32_t k = 1; k < pending_destroy_n; k++) {
+        pending_destroy_env[k - 1] = pending_destroy_env[k];
+        pending_destroy_part[k - 1] = pending_destroy_part[k];
     }
+    pending_destroy_n--;
+    uint16_t st = 0;
+    uint32_t id = 0, part = 0;
+    (void)env_service_destroy(eid, ep, &st, &id, &part);
 }
 
 int env_console_write(uint32_t partition, uint32_t env_id,

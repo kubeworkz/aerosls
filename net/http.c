@@ -7282,6 +7282,10 @@ void http_server_run(void) {
          * it queues is applied in the same sweep rather than waiting for
          * the next one. */
         smp_uniprocessor_tick();
+        /* POSIX-Environments: end environments whose shell exited (their
+         * console peer closed). Top-level here, and never inside the tick,
+         * because the ENV_DESTROY round trip yields to Ring-3. */
+        env_console_end_pending();
 
         // Orchestration Plan Phase 5: apply anything the AP-core reconciler
         // queued. This is the BSP, so persist_*() is safe here and is
