@@ -271,7 +271,9 @@ for _ in $(seq 1 300); do
 done
 # Wait briefly for the exiting probe's address-space teardown line.
 for _ in $(seq 1 10); do
-    l8w=$(grep -anFx 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
+    # Anchor on the first E7EX-OK line (the sidecar write-ok log, which
+    # precedes exit_group); the raw console echo can flush after TORE.
+    l8w=$(grep -anF 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
     if [ -n "$l8w" ] && sed -n "$((l8w + 1)),\$p" "$LOG" 2>/dev/null | \
        tr -d '\r' | grep -aoE 'destroyed: [0-9]+' | sed 's/destroyed: //' | \
        awk '$1 >= 24 { found = 1 } END { exit !found }'; then
@@ -466,8 +468,9 @@ else
     bad "stress child teardown freed shared heap frames or did not run (small TORE lines=$stress_small)"
 fi
 parent_tore_max=0
-if [ -n "$l8" ]; then
-    for n in $(sed -n "$((l8 + 1)),\$p" "$LOG" | tr -d '\r' | \
+l8t=$(grep -anF 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
+if [ -n "$l8t" ]; then
+    for n in $(sed -n "$((l8t + 1)),\$p" "$LOG" | tr -d '\r' | \
                grep -aoE '\[TORE\] address space 0x[0-9a-f]+ destroyed: [0-9]+' | \
                sed 's/.*destroyed: //'); do
         if [ "$n" -gt "$parent_tore_max" ]; then parent_tore_max=$n; fi
