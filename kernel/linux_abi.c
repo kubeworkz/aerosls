@@ -2404,6 +2404,7 @@ struct LinuxRtSigframeMirror {
     uint64_t pretcode;
     struct LinuxUContextMirror uc;
     uint8_t info[128];
+    uint8_t fpstate[LINUX_FPSTATE_BYTES];
 };
 
 _Static_assert(sizeof(struct LinuxSigContextMirror) == LINUX_SIGFRAME_MCONTEXT_BYTES,
@@ -2429,8 +2430,10 @@ _Static_assert(offsetof(struct LinuxRtSigframeMirror, uc) == LINUX_SIGFRAME_UC,
                "pretcode is one pointer, then the ucontext");
 _Static_assert(offsetof(struct LinuxRtSigframeMirror, info) == LINUX_SIGFRAME_INFO,
                "siginfo follows the ucontext");
+_Static_assert(offsetof(struct LinuxRtSigframeMirror, fpstate) == LINUX_SIGFRAME_FPSTATE,
+               "the 512-byte FXSAVE fpstate follows siginfo at 440");
 _Static_assert(sizeof(struct LinuxRtSigframeMirror) == LINUX_SIGFRAME_SIZE,
-               "the frame ends where the (absent) fpstate would begin");
+               "the frame is pretcode + ucontext + siginfo + the 512-byte fpstate");
 
 /* Byte helpers: the kernel is freestanding and this file carries no libc
  * dependency, so the frame is written little-endian by hand. */
@@ -2474,6 +2477,38 @@ static uint32_t sig_get32(const uint8_t *p)
  * caller deciding where the handler runs) cannot disagree. Linux's rule:
  * SA_ONSTACK with a usable altstack runs there and says SS_ONSTACK; without
  * one the handler runs on the interrupted stack. */
+/* fpstate: the 512-byte legacy FXSAVE area. The kernel is -mno-sse and does
+ * not use the FPU, so live state here is the interrupted user task's. Both
+ * directions stage through an aligned local: frame buffers are not guaranteed
+ * 16-byte aligned. Restore masks MXCSR to the CPU's MXCSR_MASK and clears the
+ * reserved tail, so a forged frame cannot #GP in ring 0. */
+static void sig_fpstate_save(uint8_t *dst)
+{
+    uint8_t raw[LINUX_FPSTATE_BYTES + 16];
+    uint8_t *fx = (uint8_t *)((((unsigned long)raw) + 15ul) & ~(unsigned long)15ul);
+    int i;
+    __asm__ volatile("fxsave (%0)" : : "r"(fx) : "memory");
+    for (i = 0; i < (int)LINUX_FPSTATE_BYTES; i++) dst[i] = fx[i];
+}
+
+static void sig_fpstate_restore(const uint8_t *src)
+{
+    uint8_t raw_cur[LINUX_FPSTATE_BYTES + 16];
+    uint8_t raw_fx[LINUX_FPSTATE_BYTES + 16];
+    uint8_t *cur = (uint8_t *)((((unsigned long)raw_cur) + 15ul) & ~(unsigned long)15ul);
+    uint8_t *fx = (uint8_t *)((((unsigned long)raw_fx) + 15ul) & ~(unsigned long)15ul);
+    uint32_t valid;
+    int i;
+    __asm__ volatile("fxsave (%0)" : : "r"(cur) : "memory");
+    valid = sig_get32(cur + 28);
+    if (valid == 0) valid = 0xFFFFu;
+    for (i = 0; i < (int)LINUX_FPSTATE_BYTES; i++) fx[i] = src[i];
+    sig_put32(fx + 24, sig_get32(fx + 24) & valid & 0xFFFFu);
+    sig_put32(fx + 28, valid);
+    for (i = 416; i < (int)LINUX_FPSTATE_BYTES; i++) fx[i] = 0;
+    __asm__ volatile("fxrstor (%0)" : : "r"(fx) : "memory");
+}
+
 static uint64_t sig_handler_stack(const struct LinuxSigFrameSpec *spec,
                                   int *onstack)
 {
@@ -2537,9 +2572,14 @@ int linux_sig_frame_build(uint8_t *buf, uint32_t cap,
         sig_put64(buf + LINUX_SIGFRAME_MCONTEXT + (uint64_t)i * 8u, spec->regs.r[i]);
     sig_put64(buf + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_EFLAGS, spec->regs.eflags);
     sig_put16(buf + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_CS, LINUX_SIGFRAME_USER_CS);
-    /* fpstate stays NULL: this increment carries no FP state (header's named
-     * limit). cr2/err/trapno/oldmask are 0 for the same reason — nothing
-     * here faults, and a stale fault address in a SIGTERM frame is a lie. */
+    /* fpstate names the 512-byte FXSAVE area at frame + 440 (16-byte aligned
+     * because handler entry rsp is 8 mod 16). The area is filled from live
+     * FPU state only after every refusal above passed. cr2/err/trapno/oldmask
+     * stay 0: nothing here faults, and a stale fault address in a SIGTERM
+     * frame is a lie. */
+    sig_put64(buf + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_FPSTATE,
+              rsp + (uint64_t)LINUX_SIGFRAME_FPSTATE);
+    sig_fpstate_save(buf + LINUX_SIGFRAME_FPSTATE);
 
     /* uc_sigmask at 304 carries the mask the handler's RETURN restores —
      * the thread's own blocked set as it was BEFORE this delivery — not the
@@ -2592,6 +2632,7 @@ int linux_sig_frame_restore(const uint8_t *buf, uint32_t len,
         regs->r[i] = sig_get64(buf + LINUX_SIGFRAME_MCONTEXT + (uint64_t)i * 8u);
     regs->eflags = sig_get64(buf + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_EFLAGS);
     if (mask) *mask = sig_get64(buf + LINUX_SIGFRAME_SIGMASK);
+    sig_fpstate_restore(buf + LINUX_SIGFRAME_FPSTATE);
     return 0;
 }
 

@@ -43,6 +43,17 @@ static int checks_failed = 0;
 } while (0)
 
 /* A spec that is valid in every field, so each test can break exactly one. */
+static void xmm0_set(uint64_t lo, uint64_t hi)
+{
+    uint64_t v[2] __attribute__((aligned(16))) = { lo, hi };
+    __asm__ volatile("movdqu (%0), %%xmm0" : : "r"(v) : "xmm0", "memory");
+}
+
+static void xmm0_get(uint64_t out[2])
+{
+    __asm__ volatile("movdqu %%xmm0, (%0)" : : "r"(out) : "memory");
+}
+
 static struct LinuxSigFrameSpec base_spec(void)
 {
     struct LinuxSigFrameSpec s;
@@ -93,8 +104,9 @@ int main(void)
           "uc_sigmask is at 304 — immediately after the 256-byte sigcontext");
     CHECK(LINUX_SIGFRAME_INFO == 312,
           "siginfo is at 312: one 8-byte sigset after the sigcontext");
-    CHECK(LINUX_SIGFRAME_SIZE == 440,
-          "the frame is 440 bytes — siginfo's 128 bytes end it (no fpstate in this increment)");
+    CHECK(LINUX_SIGFRAME_FPSTATE == 440 && LINUX_FPSTATE_BYTES == 512 &&
+          LINUX_SIGFRAME_SIZE == 952,
+          "the frame is 952 bytes — the 512-byte FXSAVE fpstate follows siginfo at 440");
     CHECK(LINUX_SIGFRAME_MCONTEXT + LINUX_SIGFRAME_MCONTEXT_BYTES + LINUX_SIGSET_BYTES ==
           LINUX_SIGFRAME_INFO,
           "the sections tile without a hole: sigcontext at 48 + its 256 bytes + the 8-byte sigset lands exactly on siginfo at 312");
@@ -109,7 +121,7 @@ int main(void)
           LINUX_SIGCTX_OLDMASK == 168 && LINUX_SIGCTX_CR2 == 176,
           "err/trapno/oldmask/cr2 are four u64s after the selectors' pad");
     CHECK(LINUX_SIGCTX_FPSTATE == 184 && LINUX_SIGCTX_RESERVED == 192,
-          "the fpstate pointer is at 184 (NULL here) and reserved1[8] runs 192..256");
+          "the fpstate pointer is at 184 (frame + 440) and reserved1[8] runs 192..256");
     CHECK(LINUX_SIGREG_COUNT == 17 && LINUX_SIGREG_R8 == 0 &&
           LINUX_SIGREG_RDI == 8 && LINUX_SIGREG_RSP == 15 &&
           LINUX_SIGREG_RIP == 16,
@@ -144,8 +156,11 @@ int main(void)
     CHECK(*(uint64_t *)(frame + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_EFLAGS) ==
           spec.regs.eflags,
           "eflags crosses into the frame (a handler that returns into a flags-less context resumes with the wrong DF)");
-    CHECK(*(uint64_t *)(frame + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_FPSTATE) == 0,
-          "the fpstate pointer is NULL — this increment's NAMED limit: a handler that clobbers xmm keeps the clobbering after sigreturn");
+    CHECK(*(uint64_t *)(frame + LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_FPSTATE) ==
+          entry.r[LINUX_SIGREG_RSP] + LINUX_SIGFRAME_FPSTATE,
+          "the fpstate pointer is rsp + LINUX_SIGFRAME_FPSTATE — the 512-byte area inside the frame, not NULL");
+    CHECK((((entry.r[LINUX_SIGREG_RSP] + LINUX_SIGFRAME_FPSTATE) & 0xFu) == 0),
+          "the fpstate area is 16-byte aligned — FXSAVE/FXRSTOR require it");
     CHECK(*(uint32_t *)(frame + LINUX_SIGFRAME_INFO + 0) == spec.signo &&
           *(uint32_t *)(frame + LINUX_SIGFRAME_INFO + 8) == spec.code &&
           *(uint64_t *)(frame + LINUX_SIGFRAME_INFO + 16) == spec.addr,
@@ -280,6 +295,44 @@ int main(void)
         CHECK(linux_sig_frame_restore(frame, (uint32_t)LINUX_SIGFRAME_SIZE,
                                       &back, &back_mask) == -LINUX_EINVAL,
               "a frame whose cs is not 0x33 is refused: restore is the one place a forged frame could return to ring 0");
+    }
+
+    /* ═══ fpstate: a handler's XMM clobber is undone on return ══════════ */
+    {
+        struct LinuxSigRegs back;
+        uint64_t back_mask = 0;
+        uint64_t before[2] __attribute__((aligned(16))) = {
+            0x1122334455667788ull, 0x99aabbccddeeff00ull };
+        uint64_t clobber[2] __attribute__((aligned(16))) = {
+            0xdeadbeefcafebabeull, 0x0123456789abcdefull };
+        uint64_t after[2] __attribute__((aligned(16))) = { 0, 0 };
+        uint32_t mx_saved __attribute__((aligned(16))) = 0;
+
+        spec = base_spec();
+        xmm0_set(before[0], before[1]);
+        CHECK(linux_sig_frame_build(frame, (uint32_t)LINUX_SIGFRAME_SIZE, &spec,
+                                    &entry, &entry_mask) == 0,
+              "a frame with fpstate builds");
+        xmm0_set(clobber[0], clobber[1]);       /* what a handler does */
+        {
+            int rr = linux_sig_frame_restore(frame, (uint32_t)LINUX_SIGFRAME_SIZE,
+                                             &back, &back_mask);
+            xmm0_get(after);
+            CHECK(rr == 0, "rt_sigreturn restores the fpstate without faulting");
+        }
+        CHECK(after[0] == before[0] && after[1] == before[1],
+              "a handler's XMM clobber is undone by rt_sigreturn — the saved fpstate is restored");
+
+        /* A forged MXCSR with reserved high bits set must not #GP ring 0. */
+        __asm__ volatile("stmxcsr (%0)" : : "r"(&mx_saved) : "memory");
+        {
+            uint32_t bad = 0xFFFF0000u;
+            memcpy(frame + LINUX_SIGFRAME_FPSTATE + 24, &bad, 4);
+        }
+        CHECK(linux_sig_frame_restore(frame, (uint32_t)LINUX_SIGFRAME_SIZE,
+                                      &back, &back_mask) == 0,
+              "a forged fpstate MXCSR with reserved bits set is masked on restore, not a ring-0 fault");
+        __asm__ volatile("ldmxcsr (%0)" : : "r"(&mx_saved) : "memory");
     }
 
     /* ═══ The default actions, and the two decisions ═════════════════════ */

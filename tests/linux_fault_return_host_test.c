@@ -17,7 +17,7 @@
  *     answer it always had, so the existing "15 with no handler" refusal
  *     still reaches the task as -EINVAL.
  *
- *   the frame the trap wrote — WHAT that return restores. The same 440 bytes
+ *   the frame the trap wrote — WHAT that return restores. The same frame bytes
  *     linux_sig_frame_build produced, decoded by the same
  *     linux_sig_frame_restore the return uses. That is what lets a handler
  *     FIX its fault in the ucontext and have the retried instruction see the

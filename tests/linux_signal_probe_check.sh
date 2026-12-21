@@ -35,6 +35,7 @@
 #   410   rt_sigaction refused the install
 #   411   the restorer's rt_sigreturn was refused (no restore happened)
 #   412   a 15 with no handler entered was not -EINVAL
+#   413   rt_sigreturn did not restore fpstate (handler's xmm0 clobber survived)
 #
 # What proves the handler ran, in order of strength:
 #   1. SIGHAND-OK appears — only .Lhandler writes those bytes;
@@ -76,6 +77,8 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
     && grep -qF 'SIGRET-OK' "$FIX" \
     && ok "the fixture returns through rt_sigreturn(15) and marks the other side" \
     || bad "the fixture lost its restorer, its rt_sigreturn or SIGRET-OK"
+
+grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
 
 # The refusal's own source shape, read from .Lsig_try up to the install's
 # failure arm so the restorer's 15 (below .Lhandler) is out of scope: a 15
@@ -255,7 +258,7 @@ else
     bad "the probe did not reach its earlier markers, so this boot proves less than claimed"
 fi
 
-for marker in 409 410 411 412; do
+for marker in 409 410 411 412 413; do
     if grep -aqE "(^|[^0-9])$marker([^0-9]|$)" "$LOG" 2>/dev/null \
        && grep -aqF "num=$marker" "$LOG" 2>/dev/null; then
         case "$marker" in
@@ -263,6 +266,7 @@ for marker in 409 410 411 412; do
             410) why='rt_sigaction refused the install' ;;
             411) why='the restorer was refused: no restore happened' ;;
             412) why='a 15 with no handler entered was not -EINVAL' ;;
+            413) why='the handler clobbered xmm0 and rt_sigreturn did not restore fpstate' ;;
         esac
         bad "MARKER $marker appeared: $why"
     else

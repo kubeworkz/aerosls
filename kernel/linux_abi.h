@@ -1186,7 +1186,8 @@ uint64_t linux_syscall_apply_reply(struct SLSLinuxSyscallRequest *req,
  *   48   uc_mcontext     struct sigcontext, 256 bytes (see below)
  *   304  uc_sigmask      the kernel-ABI sigset: 8 bytes, 64 signals
  *   312  siginfo         128 bytes; si_signo/errno/code, then si_addr at 16
- *   440  (end — no fpstate; see the named limit below)
+ *   440  fpstate         512-byte FXSAVE area; mcontext.fpstate points here
+ *   952  (end)
  *
  * `struct sigcontext`, at MCONTEXT:
  *   +0    r8 r9 r10 r11 r12 r13 r14 r15     (the kernel's order, not the
@@ -1194,15 +1195,17 @@ uint64_t linux_syscall_apply_reply(struct SLSLinuxSyscallRequest *req,
  *   +136  eflags
  *   +144  cs (u16), gs, fs, pad0
  *   +152  err, trapno, oldmask, cr2
- *   +184  fpstate pointer (0 here)
+ *   +184  fpstate pointer (frame + 440)
  *   +192  reserved1[8]
  *
- * ─── What this increment deliberately does NOT carry ─────────────────────
- *   - **No fpstate.** The pointer is NULL and rt_sigreturn does not touch
- *     the FPU, so a handler that clobbers xmm keeps its clobbering. That is
- *     a divergence from Linux, named here so nobody reads the frame as
- *     complete: Go's async preemption (P1-D) needs a real fpstate and the
- *     `save`/`restore` around the handler before its gate can be green.
+ * ─── fpstate and what this increment deliberately does NOT carry ─────────
+ *   - **fpstate is legacy FXSAVE only.** The 512-byte area at frame + 440 is
+ *     filled with live x87/SSE/MXCSR state at delivery (fxsave) and restored
+ *     at rt_sigreturn (fxrstor), so a handler's xmm clobber is undone. AVX/
+ *     xsave extended state is not carried, and the kernel still does not save
+ *     XMM per task across a context switch (the pre-existing lazy-FPU gap).
+ *     On restore, MXCSR is masked to the CPU's MXCSR_MASK and the reserved
+ *     tail is zeroed so a forged frame cannot cause a ring-0 #GP.
  *   - **No delivery.** `linux_sig_frame_build` writes bytes into a caller
  *     buffer; nothing here writes a user stack, touches CR2, or hooks
  *     return-to-user. That hook, the rt_sigreturn TABLE row (15) and the
@@ -1232,7 +1235,9 @@ uint64_t linux_syscall_apply_reply(struct SLSLinuxSyscallRequest *req,
 #define LINUX_SIGFRAME_MCONTEXT   48u
 #define LINUX_SIGFRAME_SIGMASK   304u
 #define LINUX_SIGFRAME_INFO      312u
-#define LINUX_SIGFRAME_SIZE      440u
+#define LINUX_SIGFRAME_FPSTATE   440u
+#define LINUX_FPSTATE_BYTES      512u
+#define LINUX_SIGFRAME_SIZE      952u
 #define LINUX_SIGFRAME_MCONTEXT_BYTES 256u
 #define LINUX_SIGINFO_BYTES      128u
 
@@ -1313,15 +1318,16 @@ struct LinuxSigFrameSpec {
  * to `entry_mask`. Refusals are -LINUX_EINVAL, all first-trap style: a cap
  * below LINUX_SIGFRAME_SIZE, a signo outside 1..64, a handler that is
  * SIG_DFL/SIG_IGN (no frame can run those), a zero restorer (nothing to
- * return through), or a stack with no room for the frame. */
+ * return through), or a stack with no room for the frame. The fpstate
+ * pointer names the 512-byte area at frame+440, filled from live FXSAVE
+ * state only after every refusal above has passed. */
 int linux_sig_frame_build(uint8_t *buf, uint32_t cap,
                           const struct LinuxSigFrameSpec *spec,
                           struct LinuxSigRegs *entry, uint64_t *entry_mask);
 
-/* The inverse: read a built frame back out. Refuses -LINUX_EINVAL on a short
- * buffer, a NULL argument, or a cs that is not LINUX_SIGFRAME_USER_CS — the
- * one field a forged frame cannot get right without building it. `mask` may
- * be NULL (a caller that only wants the registers). */
+/* The inverse: read a built frame back out and restore its fpstate. Refuses
+ * -LINUX_EINVAL on a short buffer, a NULL argument, or a cs that is not
+ * LINUX_SIGFRAME_USER_CS. `mask` may be NULL. MXCSR is masked before fxrstor. */
 int linux_sig_frame_restore(const uint8_t *buf, uint32_t len,
                             struct LinuxSigRegs *regs, uint64_t *mask);
 

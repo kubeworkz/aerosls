@@ -1855,7 +1855,7 @@ if grep -qF 'int linux_sig_fault_return_ok(int sig_active, int fault_active, uin
    grep -qF 'crate::e7_thread_death::spawn_fault_return' "$LRE"; then
     ok "AB. a fault-delivered handler can RETURN: rt_sigreturn's sidecar half refuses it (it entered nothing, moved no mask), and the kernel takes exactly that one return — linux_sig_fault_return_ok requires an installed frame, a TRAP delivery, a refusal (never status 0 or -EPROTO) and the exact -EINVAL the task would have heard, so the no-handler refusal still reaches the task and a different errno is never swallowed. The frame's ADDRESS is recorded at delivery (park_ctx is not on the fault path) and read back by the return, the resume installs the restored context, and the live arm proves the whole trip: its handler rewrites the interrupted r13 through its own ucontext (80(%rdx) — the host test pins that offset to the frame's sigcontext) and RETURNS through the frame's pretcode, so the restorer's 15 is the return under test, and the retried faulting load reads the page the handler supplied, writing E7FR-OK only then — with E7FR-LOOP if the handler ran twice, so a missing return is a named line and not a hang. The increment-31 arm is unchanged: its handler still exits instead of returning."
 else
-    bad "AB. a fault handler's return is not wired, in one of the ways that matter: without the gate the sidecar's truthful EINVAL still reaches a handler that has a frame waiting, so every fault-delivered handler dies the moment it returns; a gate that fired on status 0 would restore a frame the sidecar's own -EPROTO check never vetted; one that fired on ANY errno would swallow a real refusal; a return that read park_ctx.user_rsp would restore a stale park context because the trap never parks; and a frame address recorded nowhere means the return cannot find the 440 bytes it owes, which is why the live arm would print E7FR-BAD (the restorer's 15 came back with an errno) or E7FR-LOOP (the retried instruction faulted again)."
+    bad "AB. a fault handler's return is not wired, in one of the ways that matter: without the gate the sidecar's truthful EINVAL still reaches a handler that has a frame waiting, so every fault-delivered handler dies the moment it returns; a gate that fired on status 0 would restore a frame the sidecar's own -EPROTO check never vetted; one that fired on ANY errno would swallow a real refusal; a return that read park_ctx.user_rsp would restore a stale park context because the trap never parks; and a frame address recorded nowhere means the return cannot find the frame bytes it owes, which is why the live arm would print E7FR-BAD (the restorer's 15 came back with an errno) or E7FR-LOOP (the retried instruction faulted again)."
 fi
 
 # ─── AC. E7 increment 33 (P1-C): the mask inside a trap handler ────────────
@@ -2014,13 +2014,15 @@ if grep -qF '#define LINUX_RT_SIGRETURN      15u' "$LABH" && \
    grep -qF 'struct LinuxSigFrameSpec {' "$LABH" && \
    grep -qF 'int linux_sig_frame_build(uint8_t *buf, uint32_t cap,' "$LABH" && \
    grep -qF 'int linux_sig_frame_restore(const uint8_t *buf, uint32_t len,' "$LABH" && \
-   grep -qF '#define LINUX_SIGFRAME_SIZE      440u' "$LABH" && \
+   grep -qF '#define LINUX_SIGFRAME_SIZE      952u' "$LABH" && \
+   grep -qF '#define LINUX_SIGFRAME_FPSTATE   440u' "$LABH" && \
+   grep -qF '#define LINUX_FPSTATE_BYTES      512u' "$LABH" && \
    grep -qF '#define LINUX_SIGFRAME_SIGMASK   304u' "$LABH" && \
    grep -qF '#define LINUX_SIGFRAME_INFO      312u' "$LABH" && \
    grep -qF 'int linux_sig_default_action(uint32_t signo);' "$LABH" && \
    grep -qF 'int linux_sig_delivery_needed(uint64_t blocked, uint32_t signo,' "$LABH" && \
    grep -qF 'int linux_sig_park_is_eintr(uint32_t signo, uint64_t blocked,' "$LABH"; then
-    ok "P. the frame is a named contract: rt_sigreturn's number (15), the 440-byte rt_sigframe with its sigcontext at 48 and sigset at 304, and the three decisions — default action, delivery-needed and the EINTR rule — each declared where a host test can drive it"
+    ok "P. the frame is a named contract: rt_sigreturn's number (15), the 952-byte rt_sigframe with its sigcontext at 48, sigset at 304 and 512-byte fpstate at 440, and the three decisions — default action, delivery-needed and the EINTR rule — each declared where a host test can drive it"
 else
     bad "P. the signal-frame contract is missing from kernel/linux_abi.h — the builder's numbers would live only in the .c, the EINTR rule would be an inline condition again, and no host test could pin the layout a libc reads"
 fi
@@ -2035,11 +2037,12 @@ if [ -n "$framesec" ] && \
    grep -qF 'offsetof(struct LinuxSigContextMirror, cs) == LINUX_SIGCTX_CS' <<< "$framesec" && \
    grep -qF 'offsetof(struct LinuxUContextMirror, uc_sigmask) == 296' <<< "$framesec" && \
    grep -qF 'offsetof(struct LinuxRtSigframeMirror, info) == LINUX_SIGFRAME_INFO' <<< "$framesec" && \
+   grep -qF 'offsetof(struct LinuxRtSigframeMirror, fpstate) == LINUX_SIGFRAME_FPSTATE' <<< "$framesec" && \
    grep -qF 'sizeof(struct LinuxRtSigframeMirror) == LINUX_SIGFRAME_SIZE' <<< "$framesec" && \
    grep -qF 'sig_handler_stack(' <<< "$framesec" && \
    grep -qF 'rsp = ((top - (uint64_t)LINUX_SIGFRAME_SIZE) & ~(uint64_t)0xF) - 8u;' <<< "$framesec" && \
    ! grep -qE 'malloc|kmalloc|alloc_page|alloc_frame' <<< "$framesec"; then
-    ok "P1. the layout is pinned by the compiler, not by prose: a mirror of sigcontext/ucontext/rt_sigframe plus ten _Static_asserts (rip at 128, cs at 144, uc_sigmask at 296, info at 312, frame 440) and Linux's own align_sigframe arithmetic — and the whole section allocates nothing, so the frame cannot leak a page on a refusal"
+    ok "P1. the layout is pinned by the compiler, not by prose: a mirror of sigcontext/ucontext/rt_sigframe plus ten _Static_asserts (rip at 128, cs at 144, uc_sigmask at 296, info at 312, fpstate at 440, frame 952) and Linux's own align_sigframe arithmetic — and the whole section allocates nothing, so the frame cannot leak a page on a refusal"
 else
     bad "P1. the frame's layout pins are gone or the builder gained an allocator — a compiler that packed a field differently (or an edit to one offset) would ship a frame a guest libc misreads, with the failure landing in the handler instead of here"
 fi
@@ -2054,7 +2057,9 @@ else
     bad "P2. rt_sigreturn's classification is not backed end to end — the table row, the host test and tools/linux_rt_sigreturn_census.txt must all agree, or a row was added from belief (or deleted behind a test that kept passing): §5.6 says the table is BUILT from the trace"
 fi
 
-if grep -qF 'LINUX_SIGFRAME_SIZE == 440' "$SIGFRAME_HUT" && \
+if grep -qF 'LINUX_SIGFRAME_SIZE == 952' "$SIGFRAME_HUT" && \
+   grep -qF 'the fpstate pointer is rsp + LINUX_SIGFRAME_FPSTATE' "$SIGFRAME_HUT" && \
+   grep -qF "a handler's XMM clobber is undone by rt_sigreturn" "$SIGFRAME_HUT" && \
    grep -qF 'LINUX_SIGFRAME_SIGMASK == 304' "$SIGFRAME_HUT" && \
    grep -qF '(entry.r[LINUX_SIGREG_RSP] & 0xFu) == 8u' "$SIGFRAME_HUT" && \
    grep -qF 'frame[LINUX_SIGFRAME_MCONTEXT + LINUX_SIGCTX_CS] == 0x33' "$SIGFRAME_HUT" && \
@@ -2063,7 +2068,7 @@ if grep -qF 'LINUX_SIGFRAME_SIZE == 440' "$SIGFRAME_HUT" && \
    grep -qF 'build/restore is a round trip' "$SIGFRAME_HUT" && \
    grep -qF 'SA_RESTART means the syscall is restarted instead' "$SIGFRAME_HUT" && \
    grep -qF 'a frame whose cs is not 0x33 is refused' "$SIGFRAME_HUT"; then
-    ok "P3. the host test drives the frame instead of describing it: the offsets as literals, the handler's rsp%16==8 entry shape, cs==0x33 both ways (built, and refused when forged), the altstack plus its disabled/tiny fallbacks, the mask with and without SA_NODEFER, a build/restore round trip, and the EINTR/SA_RESTART split"
+    ok "P3. the host test drives the frame instead of describing it: the offsets as literals, the handler's rsp%16==8 entry shape, cs==0x33 both ways (built, and refused when forged), the altstack plus its disabled/tiny fallbacks, the mask with and without SA_NODEFER, a build/restore round trip including the FXSAVE XMM restore and MXCSR sanitizing, and the EINTR/SA_RESTART split"
 else
     bad "P3. the frame host test no longer exercises a branch above — the layout, the altstack choice, the mask rule or the EINTR predicate would be argued from the builder's own prose, reachable only at boot"
 fi
@@ -2165,12 +2170,14 @@ fi
 if grep -qF '.Lsig_try:' "$FIX" && \
    grep -qF 'SIGHAND-OK' "$FIX" && \
    grep -qF 'mov     $200, %eax' "$FIX" && \
+   grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && \
+   grep -qF 'mov     $413, %eax' "$FIX" && \
    grep -qF 'jmp     .Lsoft_tail' "$FIX" && \
    grep -qF '[E7] sig %u (code %u) -> handler %lx' kernel/process.c && \
    [ -s tests/linux_signal_probe_check.sh ] && \
    grep -qF 'SIGHAND-OK reached the serial log' tests/linux_signal_probe_check.sh && \
    grep -qF 'mask 200$' tests/linux_signal_probe_check.sh; then
-    ok "P12. the delivery has a LIVE proof, not only a host test: the existing probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and then finishes the soft-mprotect case (the probe's original terminal step, so nothing was lost by putting the delivery last), and tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig N -> handler line with the frame and the 0x200 mask both ends computed, with MARKERS 409/410/411 absent"
+    ok "P12. the delivery has a LIVE proof, not only a host test: the existing probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and then finishes the soft-mprotect case (the probe's original terminal step, so nothing was lost by putting the delivery last), and tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig N -> handler line with the frame and the 0x200 mask both ends computed, with MARKERS 409/410/411/413 absent (413 = the handler's xmm0 clobber survived rt_sigreturn)"
 else
     bad "P12. the live proof is incomplete: a fixture without the handler or without its terminal step, a kernel that stopped printing the delivery line, or a check that no longer reads it — any of these leaves the wired delivery asserted from source only, which is exactly what this increment was not allowed to do"
 fi

@@ -550,10 +550,31 @@ _start:
     test    %rax, %rax
     jne     .Lsig_install_bad
 
+    /* 6c. fpstate: a known xmm0 value must survive the handler's clobber. */
+    movabs  $0x1122334455667788, %rax
+    movq    %rax, %xmm0
+    movabs  $0x99aabbccddeeff00, %rax
+    movq    %rax, %xmm1
+    punpcklqdq %xmm1, %xmm0
+
     mov     $0x1DECAF, %rdi     /* the tid 218 echoed                 */
     mov     $10, %esi
     mov     $200, %eax
     syscall
+    /* Back from the handler's rt_sigreturn: fpstate must have restored xmm0. */
+    movq    %xmm0, %rax
+    movabs  $0x1122334455667788, %rcx
+    cmp     %rcx, %rax
+    jne     .Lsig_fpu_bad
+    psrldq  $8, %xmm0
+    movq    %xmm0, %rax
+    movabs  $0x99aabbccddeeff00, %rcx
+    cmp     %rcx, %rax
+    je      .Lsig_fpu_ok
+.Lsig_fpu_bad:
+    mov     $413, %eax          /* MARKER: fpstate not restored by 15 */
+    syscall
+.Lsig_fpu_ok:
     /* REACHED BY THE HANDLER'S RETURN (increment 29): the delivery replaced
      * this syscall's return with an entry into .Lhandler, the handler ended
      * in its restorer's rt_sigreturn, and the kernel restored THIS context
@@ -589,6 +610,7 @@ _start:
      * control resumes after the tkill above. Before increment 29 this jump
      * was replaced by a death on the soft page, because a handler could not
      * return at all. */
+    pcmpeqd %xmm0, %xmm0       /* clobber xmm0: fpstate must undo it */
     jmp     .Lrestorer
 
     /* The frame's pretcode. Never reached while a handler exits without

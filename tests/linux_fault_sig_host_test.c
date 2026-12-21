@@ -306,7 +306,7 @@ int main(void)
         uint64_t mask = 0;
         uint8_t frame[LINUX_SIGFRAME_SIZE];
         struct LinuxFaultAct act = act_fixture(LINUX_SA_SIGINFO);
-        ctx.r[LINUX_SIGREG_RSP] = 128;      /* no room for a 440-byte frame */
+        ctx.r[LINUX_SIGREG_RSP] = 128;      /* no room for a frame */
         CHECK(linux_fault_sig_plan(&act, 0, LINUX_SIGSEGV, LINUX_SEGV_MAPERR,
                                    0x4000ull, &ctx, frame, &entry, &mask) ==
               -LINUX_EINVAL,
