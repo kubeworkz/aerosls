@@ -341,6 +341,10 @@ int partition_reset_frame_usage(uint32_t partition_id);
  * user_clone_page_table()'s current design) remains exactly as unresolved
  * and exactly as named as it was before this phase.
  *
+ * P1-E COW fork: a frame with a live COW reference count (still mapped by an
+ * owner) is skipped. Its last owner releases it through frame_pool_cow_put()
+ * and free_raw_frame(), which clears the count.
+ *
  * Returns the number of frames actually reclaimed (0 or more -- 0 is a
  * legitimate answer for a partition that never allocated through the
  * accounted path), or 0xFFFFFFFFu if partition_id is out of range, mirroring

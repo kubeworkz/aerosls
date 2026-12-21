@@ -684,8 +684,15 @@ uint32_t partition_reclaim_all_frames(uint32_t partition_id)
         // allocation -- see frame_owner[]'s own comment on why the BSS-
         // zero default value is otherwise ambiguous with PARTITION_SYSTEM.
         if (!(physical_memory_bitmap[word] & (1ULL << bit))) continue;
+        /* P1-E COW fork: a frame with a live COW reference count is still
+         * mapped by at least one owner. Skip it here; the last owner's
+         * frame_pool_cow_put() releases it (and free_raw_frame() clears its
+         * count) once no mapping remains. This keeps bulk partition reclaim
+         * from freeing a shared frame under a surviving owner. */
+        if (frame_cow_refs[frame_index] != 0) continue;
         physical_memory_bitmap[word] &= ~(1ULL << bit);
         frame_owner[frame_index] = (uint8_t)PARTITION_SYSTEM;
+        frame_cow_refs[frame_index] = 0;
         freed++;
     }
     // Real reclamation happened above -- this reset is now truthful (every

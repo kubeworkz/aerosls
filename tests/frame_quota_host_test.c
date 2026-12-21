@@ -308,6 +308,38 @@ int main(void) {
     CHECK(allocate_contiguous_frames_for_partition(10, 0, 1) == 0, "scenario 13: a zero-length run is denied");
     CHECK(allocate_contiguous_frames_for_partition(10, 4, 3) == 0, "scenario 13: a non-power-of-two alignment is denied");
 
+    /* ── Scenario 15 (P1-E COW fork): partition_reclaim_all_frames() must
+     * not free a frame that still has a COW owner. A shared frame with one
+     * owner already released (refcount 1) is skipped; the last owner's
+     * frame_pool_cow_put() frees it. A frame with no COW owners is reclaimed
+     * as before, and reclaim clears the count it frees. ─────────────────── */
+    CHECK(partition_get_frame_usage(13) == 0, "scenario 15: partition 13 starts clean");
+    void* cow_shared = allocate_physical_ram_frame_for_partition(13);
+    void* cow_solo = allocate_physical_ram_frame_for_partition(13);
+    CHECK(cow_shared != NULL && cow_solo != NULL, "scenario 15: two partition-13 frames allocate");
+    frame_pool_cow_share(cow_shared);                 /* refcount 2 */
+    CHECK(frame_pool_cow_put(cow_shared) == 0, "scenario 15: releasing one COW owner keeps the shared frame alive");
+    CHECK(partition_reclaim_all_frames(13) == 1, "scenario 15: reclaim skips the still-shared frame and frees only the solo one");
+    CHECK(frame_pool_is_reserved((uint64_t)(uintptr_t)cow_shared / 4096), "scenario 15: the still-shared frame stays allocated");
+    CHECK(!frame_pool_is_reserved((uint64_t)(uintptr_t)cow_solo / 4096), "scenario 15: the solo frame is genuinely free");
+    CHECK(frame_pool_cow_put(cow_shared) == 1, "scenario 15: the last COW owner is told to free the shared frame");
+    uint64_t cow_owner = frame_pool_frame_owner((uint64_t)(uintptr_t)cow_shared / 4096);
+    CHECK(free_physical_ram_frame_for_partition(cow_shared, (uint32_t)cow_owner) == 0,
+          "scenario 15: the last owner frees the shared frame");
+    CHECK(!frame_pool_is_reserved((uint64_t)(uintptr_t)cow_shared / 4096), "scenario 15: the shared frame is free after its last owner releases it");
+    void* cow_reclaim = allocate_physical_ram_frame_for_partition(13);
+    CHECK(cow_reclaim != NULL, "scenario 15: a fresh partition-13 frame allocates");
+    frame_pool_cow_share(cow_reclaim);
+    frame_pool_cow_share(cow_reclaim);                /* refcount 3 */
+    CHECK(frame_pool_cow_put(cow_reclaim) == 0 && frame_pool_cow_put(cow_reclaim) == 0,
+          "scenario 15: two of three owners released, shared frame still alive");
+    CHECK(partition_reclaim_all_frames(13) == 0, "scenario 15: reclaim returns 0 while the shared frame still has an owner");
+    CHECK(frame_pool_is_reserved((uint64_t)(uintptr_t)cow_reclaim / 4096), "scenario 15: the shared frame remains allocated");
+    CHECK(frame_pool_cow_put(cow_reclaim) == 1, "scenario 15: the final owner releases the last ref");
+    cow_owner = frame_pool_frame_owner((uint64_t)(uintptr_t)cow_reclaim / 4096);
+    CHECK(free_physical_ram_frame_for_partition(cow_reclaim, (uint32_t)cow_owner) == 0,
+          "scenario 15: the final owner frees it");
+
     /* ── Scenario 14 (E3): free_contiguous_frames_for_partition round-trip —
      * a real bitmap free, and its argument validation. ─────────────────── */
     uint64_t reg14 = allocate_contiguous_frames_for_partition(12, 8, 1);
