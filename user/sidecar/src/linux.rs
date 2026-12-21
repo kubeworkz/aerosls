@@ -3485,11 +3485,8 @@ fn wait_answer(i: usize, num: u64, which: u32, pid_word: i32,
         if is_waitid {
             return Answer::ReplyBytes(0, LINUX_SIGINFO_BYTES, [0u8; FD_PAYLOAD_CAP]);
         }
-        if status_ptr {
-            let mut b = [0u8; FD_PAYLOAD_CAP];
-            b[0..4].copy_from_slice(&0u32.to_le_bytes());
-            return Answer::ReplyBytes(0, 4, b);
-        }
+        /* wait4 with WNOHANG and no exited child returns 0 without a
+         * status write; Linux leaves the caller's status word untouched. */
         return Answer::Reply(0, STATUS_OK);
     }
     if live {
@@ -6624,4 +6621,181 @@ mod tests {
         assert!(payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 64));
         assert!(!payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 65));
     }
+
+    /// P1-E wait4/waitid: pin wait status, reaping, matching and option
+    /// handling directly in the host test. One test owns the static task
+    /// row so no two test threads race on it.
+    #[test]
+    fn wait4_and_waitid_pin_wait_status_and_options() {
+        fn parent(children: &[(u32, bool, u32)]) {
+            let t = &mut tasks()[0];
+            t.used = true;
+            t.pid = 100;
+            t.children = [ChildState::EMPTY; CHILD_MAX];
+            for (idx, &(pid, exited, status)) in children.iter().enumerate() {
+                t.children[idx] = ChildState { used: true, pid, exited, status };
+            }
+        }
+
+        /* wait4: WNOHANG with no child returns 0 without writing status,
+         * even when a status pointer was supplied; blocking wait with no
+         * child is ECHILD; pid below -1 is ECHILD. */
+        parent(&[]);
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 0, -1,
+                                     LINUX_WNOHANG, false),
+                         Answer::Reply(0, 0)),
+                "wait4(WNOHANG) with no children returns 0");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 0, -1,
+                                     LINUX_WNOHANG, true),
+                         Answer::Reply(0, 0)),
+                "wait4(WNOHANG) with a status pointer returns 0 without writing status");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 0, -1, 0, false),
+                         Answer::Reply(0, E_CHILD)),
+                "blocking wait4 with no children returns ECHILD");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 0, -2, 0, false),
+                         Answer::Reply(0, E_CHILD)),
+                "wait4 with pid below -1 returns ECHILD");
+
+        /* wait4: a matching zombie returns its pid and wait status
+         * (exit code in bits 8..15), and the child slot is reaped. */
+        parent(&[(201, true, 7)]);
+        match wait_answer(0, LINUX_WAIT4, 1, 201, 0, true) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (201, 4),
+                           "wait4(pid) returns the reaped child pid and status length");
+                assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                           7u32 << 8,
+                           "wait4 encodes exit status 7 in bits 8..15");
+            }
+            _ => panic!("wait4(pid) did not return the child's status"),
+        }
+        assert!(!tasks()[0].children[0].used,
+                "wait4 reaps the zombie child slot");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 1, 201, 0, true),
+                         Answer::Reply(0, E_CHILD)),
+                "a second wait4 for the reaped pid returns ECHILD");
+
+        /* wait4: any-child matching, low-byte status mask, and no status
+         * pointer returns only the pid with status 0. */
+        parent(&[(203, true, 0x123)]);
+        match wait_answer(0, LINUX_WAIT4, 0, -1, 0, true) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (203, 4),
+                           "wait4(any) reaps the matching zombie");
+                assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                           0x23u32 << 8,
+                           "wait4 keeps only the low 8 status bits");
+            }
+            _ => panic!("wait4(any) did not return the child status"),
+        }
+        parent(&[(205, true, 11)]);
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 0, -1, 0, false),
+                         Answer::Reply(205, 0)),
+                "wait4 without a status pointer returns the cited child pid");
+
+        /* wait4: a live matching child either parks with its match and
+         * options, or answers 0 under WNOHANG without reaping it. */
+        parent(&[(204, false, 0)]);
+        match wait_answer(0, LINUX_WAIT4, 1, 204, 0, false) {
+            Answer::WaitBlock(which, pid_word, opts) => {
+                assert_eq!((which, pid_word, opts), (1, 204, 0),
+                           "wait4 parks on a live matching child with pid and options");
+            }
+            _ => panic!("wait4 on a live child did not park"),
+        }
+        assert!(tasks()[0].children[0].used && !tasks()[0].children[0].exited,
+                "parking leaves the live child slot intact");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 1, 204,
+                                     LINUX_WNOHANG, false),
+                         Answer::Reply(0, 0)),
+                "wait4(WNOHANG) on a live child returns 0");
+        assert!(tasks()[0].children[0].used && !tasks()[0].children[0].exited,
+                "wait4(WNOHANG) does not reap a live child");
+        assert!(matches!(wait_answer(0, LINUX_WAIT4, 1, 999, 0, false),
+                         Answer::Reply(0, E_CHILD)),
+                "wait4 for an unknown pid returns ECHILD");
+
+        /* waitid: a matching zombie returns siginfo_t (SIGCHLD, CLD_EXITED,
+         * pid, exit status) and reaps the slot. which 1 is P_PID, 0 is
+         * P_ALL. */
+        parent(&[(301, true, 9)]);
+        match wait_answer(0, LINUX_WAITID, 1, 301, 0, false) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, LINUX_SIGINFO_BYTES),
+                           "waitid returns 0 and a 32-byte siginfo payload");
+                assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                           LINUX_SIGCHLD as u32,
+                           "waitid sets si_signo to SIGCHLD");
+                assert_eq!(u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                           1,
+                           "waitid sets si_code to CLD_EXITED");
+                assert_eq!(u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
+                           301,
+                           "waitid sets si_pid to the reaped child");
+                assert_eq!(u32::from_le_bytes([b[24], b[25], b[26], b[27]]),
+                           9,
+                           "waitid sets si_status to the exit status");
+                for &i in &[4usize, 5, 6, 7, 12, 13, 14, 15,
+                            20, 21, 22, 23, 28, 29, 30, 31] {
+                    assert_eq!(b[i], 0, "waitid siginfo pad byte {} is zero", i);
+                }
+            }
+            _ => panic!("waitid did not return a siginfo payload"),
+        }
+        assert!(!tasks()[0].children[0].used,
+                "waitid reaps the zombie child slot");
+
+        /* waitid: WNOHANG still reaps an already-exited child; it only
+         * changes the answer when no child is ready. */
+        parent(&[(303, true, 4)]);
+        match wait_answer(0, LINUX_WAITID, 0, 303, LINUX_WNOHANG, false) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, LINUX_SIGINFO_BYTES),
+                           "waitid(WNOHANG) still returns siginfo for a ready zombie");
+                assert_eq!(u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
+                           303,
+                           "waitid(WNOHANG) reports the ready child pid");
+            }
+            _ => panic!("waitid(WNOHANG) did not reap the ready zombie"),
+        }
+        assert!(!tasks()[0].children[0].used,
+                "waitid(WNOHANG) reaps a ready zombie");
+
+        /* waitid: unsupported which is EINVAL, no match is ECHILD, and a
+         * live match parks or reports no state under WNOHANG. */
+        parent(&[]);
+        assert!(matches!(wait_answer(0, LINUX_WAITID, 2, 0, 0, false),
+                         Answer::Reply(0, E_INVAL)),
+                "waitid with an unsupported which value returns EINVAL");
+        assert!(matches!(wait_answer(0, LINUX_WAITID, 1, 999, 0, false),
+                         Answer::Reply(0, E_CHILD)),
+                "waitid for an unknown pid returns ECHILD");
+        parent(&[(302, false, 0)]);
+        match wait_answer(0, LINUX_WAITID, 0, 302, 0, false) {
+            Answer::WaitBlock(which, pid_word, opts) => {
+                assert_eq!((which, pid_word, opts), (0, 302, 0),
+                           "waitid parks on a live matching child with its options");
+            }
+            _ => panic!("waitid on a live child did not park"),
+        }
+        match wait_answer(0, LINUX_WAITID, 0, 302, LINUX_WNOHANG, false) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, LINUX_SIGINFO_BYTES),
+                           "waitid(WNOHANG) on a live child returns a zero siginfo payload");
+                assert!(b[..LINUX_SIGINFO_BYTES].iter().all(|&x| x == 0),
+                        "waitid(WNOHANG) with no ready child returns all-zero siginfo");
+            }
+            _ => panic!("waitid(WNOHANG) on a live child did not return siginfo"),
+        }
+        assert!(tasks()[0].children[0].used && !tasks()[0].children[0].exited,
+                "waitid(WNOHANG) leaves the live child intact");
+
+        /* Leave the shared static task table as the test found it. */
+        let t = &mut tasks()[0];
+        t.used = false;
+        t.pid = 0;
+        t.parent_idx = -1;
+        t.children = [ChildState::EMPTY; CHILD_MAX];
+    }
+
 }
