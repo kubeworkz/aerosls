@@ -6621,12 +6621,14 @@ pub fn irqtest<K: Kernel, A: BufferAlloc>(_ctx: &mut Ctx<'_, K, A>) -> Step {
     }
 
     // Find the UART IO cap by trial-scan: k_io_out returns the type error
-    // for every non-IO cap and succeeds on a writable IO cap. Only needed
-    // for the serial phase (a second IRQ cap present).
+    // for every non-IO cap and succeeds on a writable IO cap. Write IER
+    // (offset 1) = 0, not THR (offset 0), so no byte goes to the serial
+    // line before loopback is enabled. Only needed for the serial phase
+    // (a second IRQ cap present).
     let mut uart: Option<u32> = None;
     if n_bound >= 2 {
         for s in 0u32..32u32 {
-            if unsafe { k_io_out(s, 0, 1, 0) } == 0 {
+            if unsafe { k_io_out(s, 1, 1, 0) } == 0 {
                 uart = Some(s);
                 break;
             }

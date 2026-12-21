@@ -30,9 +30,9 @@ void _start(void){
      * so Linux answers EINVAL (-22). */
     if (sys6(267, -100, (long)"/tmp/e7-dyn/lib.so", (long)area, 64, 0, 0) != -22)
         die(16);
-    wr(1, "E7DYN-SYS-OK\n", 14);
-    wr(1, "E7DYN-BIG-OK\n", 14);
-    wr(1, "E7DYN-MAIN-OK\n", 15);
+    wr(1, "E7DYN-SYS-OK\n", 13);
+    wr(1, "E7DYN-BIG-OK\n", 13);
+    wr(1, "E7DYN-MAIN-OK\n", 14);
     sys1(60, 0);
     for(;;){}
 }
