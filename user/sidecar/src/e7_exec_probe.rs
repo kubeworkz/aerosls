@@ -5,9 +5,11 @@
 //! first stage forks; the child calls execve with argv and envp; the parent
 //! waits with wait4 and requires exit status 7. It then checks vfork parent
 //! suspension through a failed execve followed by a successful exec, and
-//! through a failed execve followed by child exit without exec. The
-//! second stage checks its initial stack (argc, argv[1], argv[2], two envp
-//! strings), prints E7EX-STAGE-OK, and exits with status 7.
+//! through a failed execve followed by child exit without exec. It then
+//! runs a sh-shaped loop of three fork/exec/wait4(-1) iterations, each
+//! child exec'ing the second stage and each parent wait requiring exit
+//! status 7. The second stage checks its initial stack (argc, argv[1],
+//! argv[2], two envp strings), prints E7EX-STAGE-OK, and exits with status 7.
 
 use aerosls_proto::manifest::{
     build_manifest, crc32, ArgEnv, Bootstrap, Budget, Cpu, Image, Limits,

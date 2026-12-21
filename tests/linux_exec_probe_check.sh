@@ -69,6 +69,15 @@ grep -qF 'LINUX_SIGFRAME_REPLY_STATUS' kernel/linux_abi.h kernel/chan.c user/sid
 grep -qF 'E7CHLD-FUTEX-HANDLER' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the fixture carries a futex-blocked SIGCHLD handler marker" \
     || sbad "e7_exec_probe.S no longer checks futex SIGCHLD delivery"
+grep -qF 'E7LOOP-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries a sh-shaped fork/exec/wait loop child marker" \
+    || sbad "e7_exec_probe.S no longer checks the fork/exec/wait loop"
+grep -qF 'E7LOOP-WAIT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries a sh-shaped fork/exec/wait loop reap marker" \
+    || sbad "e7_exec_probe.S no longer checks the loop reap path"
+grep -qF 'E7LOOP-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries the sh-shaped loop completion marker" \
+    || sbad "e7_exec_probe.S no longer checks loop completion"
 grep -qF 'SYS_SLS_LINUX_SIG_FUTEX' kernel/process.h kernel/process.c kernel/syscall_dispatch.c user/proto/src/kabi.rs \
     && sok "the futex SIGCHLD wake syscall is wired in kernel and proto" \
     || sbad "SYS_SLS_LINUX_SIG_FUTEX is missing from kernel or proto"
@@ -148,6 +157,7 @@ fails=0
 ok()  { echo "ok:   $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
 line_of() { grep -anF -- "$1" "$LOG" | head -n1 | cut -d: -f1; }
+marker_lines() { tr -d '\r' < "$LOG" | grep -anFx -- "$1" | cut -d: -f1; }
 resume_line() { grep -anF 'vfork resume:' "$LOG" | grep -F -- "$1" | head -n1 | cut -d: -f1; }
 
 [ "$saw" -eq 1 ] || {
@@ -226,6 +236,34 @@ if [ -n "$lfchild" ] && [ -n "$lfhld" ] && [ -n "$lfres" ] && [ -n "$lfwait" ] &
     ok "the futex SIGCHLD handler ran after the child exit and before the parent resumed"
 else
     bad "futex SIGCHLD handler ordering wrong (child=$lfchild handler=$lfhld resume=$lfres wait=$lfwait)"
+fi
+grep -aqF 'E7LOOP-CHILD' "$LOG" && ok "the sh-shaped loop child printed" || bad "E7LOOP-CHILD is missing"
+grep -aqF 'E7LOOP-WAIT-OK' "$LOG" && ok "the sh-shaped loop parent reaped a child" || bad "E7LOOP-WAIT-OK is missing"
+grep -aqF 'E7LOOP-OK' "$LOG" && ok "the sh-shaped loop completed all iterations" || bad "E7LOOP-OK is missing"
+nloopchild=$(marker_lines 'E7LOOP-CHILD' | wc -l | tr -d ' ')
+nloopwait=$(marker_lines 'E7LOOP-WAIT-OK' | wc -l | tr -d ' ')
+if [ "$nloopchild" -eq 3 ] && [ "$nloopwait" -eq 3 ]; then
+    ok "the sh-shaped loop spawned and reaped 3 children"
+else
+    bad "sh-shaped loop count wrong (children=$nloopchild waits=$nloopwait)"
+fi
+loop_lines=$(marker_lines 'E7LOOP-CHILD' | tr '\n' ' ')
+l1=$(marker_lines 'E7LOOP-CHILD' | sed -n '1p')
+l2=$(marker_lines 'E7LOOP-WAIT-OK' | sed -n '1p')
+l3=$(marker_lines 'E7LOOP-CHILD' | sed -n '2p')
+l4=$(marker_lines 'E7LOOP-WAIT-OK' | sed -n '2p')
+l5=$(marker_lines 'E7LOOP-CHILD' | sed -n '3p')
+l6=$(marker_lines 'E7LOOP-WAIT-OK' | sed -n '3p')
+l7=$(marker_lines 'E7LOOP-OK' | sed -n '1p')
+l8=$(marker_lines 'E7EX-OK' | sed -n '1p')
+if [ -n "$l1" ] && [ -n "$l2" ] && [ -n "$l3" ] && [ -n "$l4" ] && \
+   [ -n "$l5" ] && [ -n "$l6" ] && [ -n "$l7" ] && [ -n "$l8" ] && \
+   [ "$l1" -lt "$l2" ] && [ "$l2" -lt "$l3" ] && \
+   [ "$l3" -lt "$l4" ] && [ "$l4" -lt "$l5" ] && \
+   [ "$l5" -lt "$l6" ] && [ "$l6" -lt "$l7" ] && [ "$l7" -lt "$l8" ]; then
+    ok "the sh-shaped loop ran its 3 children one at a time in order"
+else
+    bad "sh-shaped loop ordering wrong ($loop_lines ok=$l7 end=$l8)"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"

@@ -5,7 +5,10 @@
  * the parent waits with wait4 and requires exit status 7. The sidecar stages
  * the second-stage ELF into the VFS before this probe is spawned.
  *
- * Markers: E7EX-START, E7EX-WAIT-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ * It also runs a sh-shaped loop of three fork/exec/wait iterations and a
+ * SIGCHLD delivery phase while the parent is parked.
+ * Markers: E7EX-START, E7EX-WAIT-OK, E7LOOP-CHILD, E7LOOP-WAIT-OK,
+ * E7LOOP-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
  */
     .text
     .globl _start
@@ -256,6 +259,59 @@ _start:
     mov     $1, %edi
     lea     .Lchld_futex_wait_ok(%rip), %rsi
     mov     $.Lchld_futex_wait_ok_len, %edx
+    syscall
+
+    /* Reset SIGCHLD to SIG_DFL so wait4 in the sh-shaped loop reaps each
+     * child directly, as a shell without a SIGCHLD handler does. */
+    movq    $0, 16(%rsp)
+    movq    $0, 24(%rsp)
+    movq    $0, 32(%rsp)
+    movq    $0, 40(%rsp)
+    mov     $13, %eax                /* rt_sigaction(SIGCHLD, sig_dfl, NULL, 8) */
+    mov     $17, %edi
+    lea     16(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* sh-shaped fork/exec/wait loop: three sequential iterations of fork,
+     * child execve(stage.elf), and parent wait4(-1) reaping status 7. */
+    xor     %r13d, %r13d             /* loop counter */
+.Lsh_loop:
+    cmp     $3, %r13d
+    jge     .Lsh_loop_done
+    mov     $57, %eax                /* fork */
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lsh_child
+    mov     %rax, %r12               /* child pid */
+
+    mov     $61, %eax                /* wait4(-1, rsp, 0, 0) */
+    mov     $-1, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0x700, %eax             /* WIFEXITED and exit status 7 */
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lsh_wait_ok(%rip), %rsi
+    mov     $.Lsh_wait_ok_len, %edx
+    syscall
+    inc     %r13d
+    jmp     .Lsh_loop
+.Lsh_loop_done:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lsh_done(%rip), %rsi
+    mov     $.Lsh_done_len, %edx
     syscall
 
     mov     $1, %eax
@@ -514,6 +570,65 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lsh_child:
+    sub     $128, %rsp
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lsh_child_msg(%rip), %rsi
+    mov     $.Lsh_child_msg_len, %edx
+    syscall
+    /* Same pre-exec signal setup as .Lchild so stage.elf can check its
+     * post-exec state on every loop iteration. */
+    mov     $0x1DECAF, %r12
+    mov     %r12, %rdi
+    mov     $218, %eax                /* set_tid_address */
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    movq    $524288, 64(%rsp)         /* bit 19 = SIGTSTP */
+    mov     $14, %eax                 /* rt_sigprocmask(SIG_BLOCK, set) */
+    xor     %edi, %edi
+    lea     64(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    mov     $200, %eax                /* tkill(0x1DECAF, SIGTSTP) */
+    mov     %r12, %rdi
+    mov     $20, %esi
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    lea     .Lalpha(%rip), %rax
+    mov     %rax, 8(%rsp)
+    lea     .Lbeta(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+
+    mov     $59, %eax                 /* execve(path, argv, envp) */
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lexec_fail(%rip), %rsi
+    mov     $.Lexec_fail_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $1, %edi
+    syscall
+    jmp     .Lfail
+
 .Lchld_futex_child:
     sub     $128, %rsp
     mov     $1, %eax
@@ -662,6 +777,12 @@ _start:
 .Lchld_futex_resume_len = . - .Lchld_futex_resume
 .Lchld_futex_wait_ok: .ascii "E7CHLD-FUTEX-WAIT-OK\n"
 .Lchld_futex_wait_ok_len = . - .Lchld_futex_wait_ok
+.Lsh_child_msg: .ascii "E7LOOP-CHILD\n"
+.Lsh_child_msg_len = . - .Lsh_child_msg
+.Lsh_wait_ok: .ascii "E7LOOP-WAIT-OK\n"
+.Lsh_wait_ok_len = . - .Lsh_wait_ok
+.Lsh_done: .ascii "E7LOOP-OK\n"
+.Lsh_done_len = . - .Lsh_done
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"
