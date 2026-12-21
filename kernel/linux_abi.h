@@ -1359,6 +1359,13 @@ struct LinuxSigDeliverReq {
 #define LINUX_SIGDELIVER_BYTES 80u   /* 2 x u32 + 8 x u64 + 2 x u32 */
 _Static_assert(sizeof(struct LinuxSigDeliverReq) == LINUX_SIGDELIVER_BYTES,
                "the request's wire length is its struct length, so a decoder on one side and a struct on the other cannot differ by padding");
+/* P1-E async SIGCHLD: a sidecar-initiated delivery rides on a parked
+ * forward's reply (poll/read/wait) whose normal plan has no 80-byte stage.
+ * The reply header echoes the request number with this status word, ret 0,
+ * and the 80-byte LinuxSigDeliverReq behind it. chan.c checks this marker
+ * before the normal staged-shape rules and hands the payload to the same
+ * linux_sig_reply_apply path tkill uses. */
+#define LINUX_SIGFRAME_REPLY_STATUS 0x4C534746  /* "LSGF" */
 
 /* Read the request out of a reply payload. Refuses -LINUX_EINVAL on a length
  * that is not exactly LINUX_SIGDELIVER_BYTES (a truncated or padded answer

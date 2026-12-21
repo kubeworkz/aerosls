@@ -798,6 +798,35 @@ fn park_interrupt(sig: &SigState) -> Option<u64> {
     None
 }
 
+/// P1-E async SIGCHLD: consume one pending, unblocked HANDLER signal and
+/// return the 80-byte delivery request for its frame, moving `SigState` to
+/// the handler's mask exactly as the tkill delivery arm does. Returns None
+/// unless the signal is pending, unblocked, and has a real handler.
+fn pending_handler_frame(sig: &mut SigState, no: u64) -> Option<[u8; SIGDELIVER_BYTES]> {
+    if no == 0 || no > SIG_MAX as u64 {
+        return None;
+    }
+    let bit = 1u64 << (no - 1);
+    if sig.pending & bit == 0 || sig.mask & bit != 0
+        || dispo(sig, no) != DISPO_HANDLER
+    {
+        return None;
+    }
+    let idx = no as usize;
+    let before = sig.mask;
+    let flags = sig.act[idx][1];
+    let mut frame_mask = before | sig.act[idx][2] | bit;
+    if flags & SIG_SA_NODEFER != 0 {
+        frame_mask &= !bit;
+    }
+    sig.saved_mask = before;
+    sig.handler_active = true;
+    sig.mask = frame_mask;
+    sig.pending &= !bit;
+    Some(sig_frame_bytes(no, sig.act[idx][0], sig.act[idx][3], flags,
+                         sig.act[idx][2], before))
+}
+
 /// The bytes an oldact reply payload carries (E7 increment 12, §10.13's
 /// step 3; widened to the full record by the Go gate) — the kernel-ABI
 /// struct sigaction exactly as this state recorded it: sa_handler,
@@ -3547,6 +3576,28 @@ fn reply_bytes<K: Kernel>(k: &K, ch_w: u32, tag: u32, num: u64, ret: u64,
     }
 }
 
+/// P1-E async SIGCHLD: a delivery riding on a parked forward's reply. The
+/// header echoes the request number and carries the kernel's signal-frame
+/// status marker instead of a normal success status, so chan.c routes it to
+/// the signal-frame apply even though poll/read staged no 80-byte payload.
+const SIGFRAME_REPLY_STATUS: i32 = 0x4C53_4746; /* "LSGF" */
+fn reply_sigframe<K: Kernel>(k: &K, ch_w: u32, tag: u32, num: u64,
+                             frame: &[u8; SIGDELIVER_BYTES]) {
+    let mut payload = [0u8; LINUX_SYSCALL_REQ_BYTES + SIGDELIVER_BYTES];
+    payload[0..8].copy_from_slice(&num.to_le_bytes());
+    payload[56..64].copy_from_slice(&0u64.to_le_bytes());
+    payload[64..68].copy_from_slice(&SIGFRAME_REPLY_STATUS.to_le_bytes());
+    payload[LINUX_SYSCALL_REQ_BYTES..LINUX_SYSCALL_REQ_BYTES + SIGDELIVER_BYTES]
+        .copy_from_slice(frame);
+    let total = LINUX_SYSCALL_REQ_BYTES + SIGDELIVER_BYTES;
+    if k.send(ch_w, tag, 0, &payload[..total], &[],
+              aerosls_proto::kabi::TIMEOUT_NONE)
+        .is_err()
+    {
+        enosys_log(0xF1F1, b"", b"[POSIX] linux signal-frame reply send failed\n");
+    }
+}
+
 /// Append `v` in decimal at `off`; returns the new offset. Total for any
 /// u64 (20 digits max), so a future widening cannot print a truncated
 /// number, and clamped to the buffer so a caller can compose a line
@@ -3854,6 +3905,32 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * is cleared because the wake consumes it: Linux delivers the signal,
          * it does not leave it queued for the next park as well. */
         if tasks()[i].fwd[f].pending != PENDING_NONE {
+            /* P1-E async SIGCHLD: a parent parked in poll/read wakes to RUN
+             * its SIGCHLD handler. The pending bit is consumed into a real
+             * 80-byte frame reply (the same delivery request tkill builds),
+             * not answered -EINTR. Only shared-fd waits (read/poll) take this
+             * path; wait4 keeps its child-status answer. */
+            let pending = tasks()[i].fwd[f].pending;
+            if (pending == PENDING_READ || pending == PENDING_POLL)
+                && tasks()[i].sig.pending & (1u64 << (LINUX_SIGCHLD - 1)) != 0
+            {
+                if let Some(frame) = pending_handler_frame(&mut tasks()[i].sig,
+                                                            LINUX_SIGCHLD) {
+                    let tag = tasks()[i].fwd[f].pending_tag;
+                    let num = if pending == PENDING_READ {
+                        LINUX_READ
+                    } else {
+                        LINUX_POLL
+                    };
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
+                    let mut ex = [0u8; 64];
+                    let n = fmt_sig_line(&mut ex, b" sig=", LINUX_SIGCHLD,
+                                         b" handler -> frame on parked fd wait\n");
+                    enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+                    reply_sigframe(k, ch_w, tag, num, &frame);
+                    continue;
+                }
+            }
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
                 let tag = tasks()[i].fwd[f].pending_tag;
                 let num = if tasks()[i].fwd[f].pending == PENDING_READ {

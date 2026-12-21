@@ -1044,6 +1044,36 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
                 pd->reply_stage_va3 = 0;
             }
 
+            /* P1-E async SIGCHLD: a pending handler is delivered on top of a
+             * parked forward (poll/read) whose normal reply plan has no
+             * 80-byte stage. The sidecar marks that reply with a status word
+             * and echoes the parked request number; accept it before the
+             * ordinary staged-shape checks and route it through the same
+             * signal-frame apply tkill uses. */
+            if (n == LINUX_SIGDELIVER_BYTES) {
+                uint64_t hdr_num = 0;
+                uint64_t hdr_ret = 0;
+                int32_t hdr_status = 0;
+                const uint8_t *b = rbuf;
+                for (i = 0; i < 8; i++)
+                    hdr_num |= (uint64_t)b[i] << (8 * i);
+                for (i = 0; i < 8; i++)
+                    hdr_ret |= (uint64_t)b[56 + i] << (8 * i);
+                for (i = 0; i < 4; i++)
+                    hdr_status |= (int32_t)((uint32_t)b[64 + i] << (8 * i));
+                if (hdr_status == LINUX_SIGFRAME_REPLY_STATUS) {
+                    if (hdr_num != expect_num || hdr_ret != 0)
+                        return (uint64_t)(int64_t)linux_errno_from_cap(
+                            CAP_ERR_PROTO);
+                    if (!pd)
+                        return (uint64_t)(int64_t)linux_errno_from_cap(
+                            CAP_ERR_TARGET);
+                    return (uint64_t)(int64_t)
+                        linux_sig_reply_apply(pd, rbuf + sizeof(struct SLSLinuxSyscallRequest),
+                                              n);
+                }
+            }
+
             if (n == 0) {
                 /* Shape 1 — the plain 72-byte reply, unchanged: apply is
                  * still the only producer of this task's rax, and its

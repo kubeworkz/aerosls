@@ -60,6 +60,12 @@ grep -qF 'E7VF-BADEXEC-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/
 grep -qF 'E7VF-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the first stage checks vfork parent suspension through exit" \
     || sbad "e7_exec_probe.S no longer checks vfork through exit"
+grep -qF 'E7CHLD-HANDLER' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries an async SIGCHLD handler marker" \
+    || sbad "e7_exec_probe.S no longer checks async SIGCHLD delivery"
+grep -qF 'LINUX_SIGFRAME_REPLY_STATUS' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
+    && sok "the sidecar-initiated signal-frame reply is wired in kernel and sidecar" \
+    || sbad "LINUX_SIGFRAME_REPLY_STATUS is missing from kernel or sidecar"
 grep -qF 'LINUX_EXEC_COMMIT_TAG' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
     && sok "exec cleanup is gated on the kernel commit tag" \
     || sbad "the kernel commit tag for exec cleanup is missing"
@@ -184,6 +190,21 @@ if [ -n "$lexit" ] && [ -n "$lbadexit" ] && [ -n "$rexit" ] && [ -n "$pexit" ] &
     ok "the vfork parent stayed blocked until the child exit"
 else
     bad "vfork parent was not suspended until exit (child=$lexit badexec=$lbadexit resume=$rexit parent=$pexit)"
+fi
+grep -aqF 'E7CHLD-CHILD' "$LOG" && ok "the SIGCHLD child printed before exiting" || bad "E7CHLD-CHILD is missing"
+grep -aqF 'E7CHLD-HANDLER' "$LOG" && ok "the SIGCHLD handler ran while the parent was parked" || bad "E7CHLD-HANDLER is missing"
+grep -aqF 'E7CHLD-RESUME' "$LOG" && ok "the parent resumed after the SIGCHLD handler returned" || bad "E7CHLD-RESUME is missing"
+grep -aqF 'E7CHLD-WAIT-OK' "$LOG" && ok "the parent reaped the child after the handler ran" || bad "E7CHLD-WAIT-OK is missing"
+lcchild=$(line_of 'E7CHLD-CHILD')
+lchld=$(line_of 'E7CHLD-HANDLER')
+lchres=$(line_of 'E7CHLD-RESUME')
+lchwait=$(line_of 'E7CHLD-WAIT-OK')
+if [ -n "$lcchild" ] && [ -n "$lchld" ] && [ -n "$lchres" ] && [ -n "$lchwait" ] && \
+   [ "$lcchild" -lt "$lchld" ] && [ "$lchld" -lt "$lchres" ] && \
+   [ "$lchres" -lt "$lchwait" ]; then
+    ok "the SIGCHLD handler ran after the child exit and before the parent resumed"
+else
+    bad "SIGCHLD handler ordering wrong (child=$lcchild handler=$lchld resume=$lchres wait=$lchwait)"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"

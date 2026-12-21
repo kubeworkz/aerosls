@@ -146,6 +146,61 @@ _start:
     mov     $.Lvfork_exit_wait_ok_len, %edx
     syscall
 
+    /* async SIGCHLD: install a handler, fork a child that exits, and block
+     * in poll(NULL, 0, -1). The child exit must run the handler without a
+     * wait4 call from the parent; the handler returns and poll resumes. */
+    lea     .Lchld_handler(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)             /* sa_flags */
+    movq    $0, 32(%rsp)             /* sa_mask */
+    lea     .Lchld_restorer(%rip), %rax
+    mov     %rax, 40(%rsp)           /* sa_restorer */
+    mov     $13, %eax                /* rt_sigaction(SIGCHLD, act, NULL, 8) */
+    mov     $17, %edi
+    lea     16(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    mov     $57, %eax                /* fork */
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lchld_child
+    mov     %rax, %r12               /* child pid */
+
+    /* poll(NULL, 0, -1): park until SIGCHLD runs the handler. */
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $-1, %edx
+    mov     $7, %eax
+    syscall
+
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_resume(%rip), %rsi
+    mov     $.Lchld_resume_len, %edx
+    syscall
+
+    mov     $61, %eax                /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0x900, %eax             /* WIFEXITED and exit status 9 */
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_wait_ok(%rip), %rsi
+    mov     $.Lchld_wait_ok_len, %edx
+    syscall
+
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lok(%rip), %rsi
@@ -402,6 +457,18 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lchld_child:
+    sub     $128, %rsp
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_child_msg(%rip), %rsi
+    mov     $.Lchld_child_msg_len, %edx
+    syscall
+    mov     $231, %eax                /* exit_group(9) */
+    mov     $9, %edi
+    syscall
+    jmp     .Lfail
+
 .Lvfork_exit_child:
     sub     $128, %rsp
     mov     $1, %eax
@@ -456,6 +523,19 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lchld_handler:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_handler_msg(%rip), %rsi
+    mov     $.Lchld_handler_msg_len, %edx
+    syscall
+    jmp     .Lchld_restorer
+
+.Lchld_restorer:
+    mov     $15, %eax                 /* rt_sigreturn */
+    syscall
+    jmp     .Lfail
+
 .Lstart:        .ascii "E7EX-START\n"
 .Lstart_len    = . - .Lstart
 .Lwait_ok:      .ascii "E7EX-WAIT-OK\n"
@@ -484,6 +564,14 @@ _start:
 .Lvfork_exit_parent_len = . - .Lvfork_exit_parent
 .Lvfork_exit_wait_ok: .ascii "E7VF-EXIT-WAIT-OK\n"
 .Lvfork_exit_wait_ok_len = . - .Lvfork_exit_wait_ok
+.Lchld_child_msg: .ascii "E7CHLD-CHILD\n"
+.Lchld_child_msg_len = . - .Lchld_child_msg
+.Lchld_handler_msg: .ascii "E7CHLD-HANDLER\n"
+.Lchld_handler_msg_len = . - .Lchld_handler_msg
+.Lchld_resume: .ascii "E7CHLD-RESUME\n"
+.Lchld_resume_len = . - .Lchld_resume
+.Lchld_wait_ok: .ascii "E7CHLD-WAIT-OK\n"
+.Lchld_wait_ok_len = . - .Lchld_wait_ok
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"
