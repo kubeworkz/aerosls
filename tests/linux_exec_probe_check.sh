@@ -51,6 +51,12 @@ grep -qF 'E7EX-BADEXEC-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
 grep -qF 'E7VF-EXEC-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the first stage checks vfork parent suspension through exec" \
     || sbad "e7_exec_probe.S no longer checks vfork through exec"
+grep -qF 'E7VF-BADEXEC-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the vfork child checks a failed execve does not wake the parent" \
+    || sbad "e7_exec_probe.S no longer checks the vfork failed execve path"
+grep -qF 'E7VF-BADEXEC-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the vfork exit child checks a failed execve does not wake the parent" \
+    || sbad "e7_exec_probe.S no longer checks the vfork failed execve exit path"
 grep -qF 'E7VF-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the first stage checks vfork parent suspension through exit" \
     || sbad "e7_exec_probe.S no longer checks vfork through exit"
@@ -150,28 +156,34 @@ grep -aqF 'E7EX-MASK-OK' "$LOG" && ok "the blocked signal mask survived exec" ||
 grep -aqF 'E7EX-PEND-OK' "$LOG" && ok "the pending signal survived exec" || bad "E7EX-PEND-OK is missing"
 grep -aqF 'E7EX-BADEXEC-OK' "$LOG" && ok "a failed execve left descriptors and signal state unchanged" || bad "E7EX-BADEXEC-OK is missing"
 grep -aqF 'E7VF-EXEC-CHILD' "$LOG" && ok "the vfork exec child printed before exec" || bad "E7VF-EXEC-CHILD is missing"
+grep -aqF 'E7VF-BADEXEC-CHILD' "$LOG" && ok "the vfork child survived a failed execve" || bad "E7VF-BADEXEC-CHILD is missing"
+grep -aqF 'E7VF-BADEXEC-EXIT-CHILD' "$LOG" && ok "the vfork exit child survived a failed execve" || bad "E7VF-BADEXEC-EXIT-CHILD is missing"
 grep -aqF 'E7VF-EXEC-PARENT' "$LOG" && ok "the vfork exec parent resumed" || bad "E7VF-EXEC-PARENT is missing"
 grep -aqF 'E7VF-EXEC-WAIT-OK' "$LOG" && ok "the vfork exec parent reaped status 7" || bad "E7VF-EXEC-WAIT-OK is missing"
 grep -aqF 'E7VF-EXIT-CHILD' "$LOG" && ok "the vfork exit child printed before exit" || bad "E7VF-EXIT-CHILD is missing"
 grep -aqF 'E7VF-EXIT-PARENT' "$LOG" && ok "the vfork exit parent resumed" || bad "E7VF-EXIT-PARENT is missing"
 grep -aqF 'E7VF-EXIT-WAIT-OK' "$LOG" && ok "the vfork exit parent reaped status 11" || bad "E7VF-EXIT-WAIT-OK is missing"
 lexec=$(line_of 'E7VF-EXEC-CHILD')
+lbadexec=$(line_of 'E7VF-BADEXEC-CHILD')
 rexec=$(resume_line 'after exec')
 pexec=$(line_of 'E7VF-EXEC-PARENT')
-if [ -n "$lexec" ] && [ -n "$rexec" ] && [ -n "$pexec" ] && \
-   [ "$lexec" -lt "$rexec" ] && [ "$rexec" -lt "$pexec" ]; then
-    ok "the vfork parent stayed blocked until the child exec"
+if [ -n "$lexec" ] && [ -n "$lbadexec" ] && [ -n "$rexec" ] && [ -n "$pexec" ] && \
+   [ "$lexec" -lt "$lbadexec" ] && [ "$lbadexec" -lt "$rexec" ] && \
+   [ "$rexec" -lt "$pexec" ]; then
+    ok "the vfork parent stayed blocked until the child's successful exec"
 else
-    bad "vfork parent was not suspended until exec (child=$lexec resume=$rexec parent=$pexec)"
+    bad "vfork parent was not suspended until exec (child=$lexec badexec=$lbadexec resume=$rexec parent=$pexec)"
 fi
 lexit=$(line_of 'E7VF-EXIT-CHILD')
+lbadexit=$(line_of 'E7VF-BADEXEC-EXIT-CHILD')
 rexit=$(resume_line 'after exit')
 pexit=$(line_of 'E7VF-EXIT-PARENT')
-if [ -n "$lexit" ] && [ -n "$rexit" ] && [ -n "$pexit" ] && \
-   [ "$lexit" -lt "$rexit" ] && [ "$rexit" -lt "$pexit" ]; then
+if [ -n "$lexit" ] && [ -n "$lbadexit" ] && [ -n "$rexit" ] && [ -n "$pexit" ] && \
+   [ "$lexit" -lt "$lbadexit" ] && [ "$lbadexit" -lt "$rexit" ] && \
+   [ "$rexit" -lt "$pexit" ]; then
     ok "the vfork parent stayed blocked until the child exit"
 else
-    bad "vfork parent was not suspended until exit (child=$lexit resume=$rexit parent=$pexit)"
+    bad "vfork parent was not suspended until exit (child=$lexit badexec=$lbadexit resume=$rexit parent=$pexit)"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"

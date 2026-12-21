@@ -4,7 +4,8 @@
 //! `fixtures/e7_exec_probe.flat` through the real Linux create path. The
 //! first stage forks; the child calls execve with argv and envp; the parent
 //! waits with wait4 and requires exit status 7. It then checks vfork parent
-//! suspension through child exec and through child exit without exec. The
+//! suspension through a failed execve followed by a successful exec, and
+//! through a failed execve followed by child exit without exec. The
 //! second stage checks its initial stack (argc, argv[1], argv[2], two envp
 //! strings), prints E7EX-STAGE-OK, and exits with status 7.
 

@@ -315,6 +315,42 @@ _start:
     jmp     .Lfail
 
 .Lvfork_exec_delay_done:
+    /* Failed execve first: argv[1] is unmapped, so the kernel returns
+     * -EFAULT. The vfork parent must stay blocked; it may not resume until
+     * this child later execs successfully. */
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $16, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+    mov     $59, %eax
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    cmp     $-14, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_badexec_child_msg(%rip), %rsi
+    mov     $.Lvfork_badexec_child_msg_len, %edx
+    syscall
+    /* Pause after the failed exec: an incorrectly woken parent would print
+     * its marker before the successful exec resumes it. */
+    movq    $0, 64(%rsp)
+    movq    $1, 72(%rsp)
+    movq    $0, 80(%rsp)
+    mov     $202, %eax
+    lea     64(%rsp), %rdi
+    mov     $128, %esi
+    xor     %edx, %edx
+    lea     72(%rsp), %r10
+    syscall
+
     /* Same signal setup as the fork child so the second stage can check
      * its post-exec state. */
     mov     $0x1DECAF, %r12
@@ -383,6 +419,28 @@ _start:
     xor     %edx, %edx
     lea     72(%rsp), %r10
     syscall
+    /* Failed execve first: the parent must stay blocked until exit. */
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $16, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+    mov     $59, %eax
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    cmp     $-14, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_badexec_exit_msg(%rip), %rsi
+    mov     $.Lvfork_badexec_exit_msg_len, %edx
+    syscall
     mov     $231, %eax                /* exit_group(11) */
     mov     $11, %edi
     syscall
@@ -412,6 +470,10 @@ _start:
 .Lbadexec_ok_len = . - .Lbadexec_ok
 .Lvfork_exec_child_msg: .ascii "E7VF-EXEC-CHILD\n"
 .Lvfork_exec_child_msg_len = . - .Lvfork_exec_child_msg
+.Lvfork_badexec_child_msg: .ascii "E7VF-BADEXEC-CHILD\n"
+.Lvfork_badexec_child_msg_len = . - .Lvfork_badexec_child_msg
+.Lvfork_badexec_exit_msg: .ascii "E7VF-BADEXEC-EXIT-CHILD\n"
+.Lvfork_badexec_exit_msg_len = . - .Lvfork_badexec_exit_msg
 .Lvfork_exec_parent: .ascii "E7VF-EXEC-PARENT\n"
 .Lvfork_exec_parent_len = . - .Lvfork_exec_parent
 .Lvfork_exec_wait_ok: .ascii "E7VF-EXEC-WAIT-OK\n"
