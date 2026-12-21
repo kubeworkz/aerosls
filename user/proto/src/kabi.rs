@@ -489,6 +489,15 @@ pub trait Kernel {
     fn proc_kill(&self, pid: u32) {
         let _ = pid;
     }
+
+    /// P1-E async SIGCHLD: ask the kernel to wake a parent blocked in futex
+    /// and enter it at the handler frame (`SYS_SLS_LINUX_SIG_FUTEX`, 333).
+    /// Returns true only when the kernel accepted the frame and woke the
+    /// task. Default false, for fakes.
+    fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 80]) -> bool {
+        let _ = (pid, frame);
+        false
+    }
 }
 
 // ── Real kernel ABI (feature `target`) ───────────────────────────────────────
@@ -503,6 +512,13 @@ mod abi {
         idx: u32,
         kind: u16,
         pad: u16,
+    }
+
+    #[repr(C)]
+    struct LinuxSigFutexReq {
+        pid: u32,
+        pad: u32,
+        frame: [u8; 80],
     }
 
     #[repr(C)]
@@ -585,6 +601,8 @@ mod abi {
     const SYS_ENV_STORAGE_RELEASE: u64 = 326;
     const SYS_PROC_KILL: u64 = 161;
     const SYS_YIELD: u64 = 300;
+    /// P1-E async SIGCHLD delivery for a parent blocked in futex.
+    const SYS_LINUX_SIG_FUTEX: u64 = 333;
 
     /// The raw syscall instruction (same convention as
     /// `aerosls::syscall::sls_syscall`): number in rax, one arg pointer in
@@ -1502,6 +1520,22 @@ mod abi {
         unsafe { sls_syscall(SYS_PROC_KILL, pid as u64) };
     }
 
+    /// `k_linux_sig_futex_deliver`: SLS syscall 333 — hand the kernel a
+    /// pending SIGCHLD handler frame for a parent blocked in futex. Returns
+    /// 0 when the kernel accepted and woke that task; nonzero otherwise.
+    #[no_mangle]
+    pub extern "C" fn k_linux_sig_futex_deliver(pid: u32, frame: *const u8) -> u32 {
+        if frame.is_null() {
+            return 1;
+        }
+        let mut req = LinuxSigFutexReq { pid, pad: 0, frame: [0u8; 80] };
+        unsafe {
+            core::ptr::copy_nonoverlapping(frame, req.frame.as_mut_ptr(), 80);
+            sls_syscall(SYS_LINUX_SIG_FUTEX,
+                        &req as *const LinuxSigFutexReq as u64) as u32
+        }
+    }
+
     /// Watchdog-respawn introspection (SYS_SLS_BOOT_GEN = 319): the
     /// current process's per-name boot generation — 0 on its first boot,
     /// 1+ after a watchdog respawn (a fresh process created from the same
@@ -1841,6 +1875,10 @@ mod abi {
 
         fn proc_kill(&self, pid: u32) {
             k_proc_kill(pid)
+        }
+
+        fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 80]) -> bool {
+            k_linux_sig_futex_deliver(pid, frame.as_ptr()) == 0
         }
     }
 }

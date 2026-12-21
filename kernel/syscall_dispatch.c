@@ -1922,6 +1922,8 @@ uint64_t do_syscall(uint64_t num, void* arg) {
         return process_release((uint32_t)(uintptr_t)arg) == 0 ? 0 : 1;
     case SYS_SLS_PROC_PRIORITY_SET:
         return sys_sls_proc_priority_set((struct SLSProcPrioritySetRequest*)arg);
+    case SYS_SLS_LINUX_SIG_FUTEX:
+        return sys_sls_linux_sig_futex((struct SLSLinuxSigFutexRequest*)arg);
 
     // ── Ring-3 debug output (165) ───────────────────────────────────────
     case 165: /* SYS_SLS_SERIAL_WRITE */

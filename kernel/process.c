@@ -3915,8 +3915,8 @@ void cap_resume_linux_sig(struct ProcessDescriptor* pd) {
  * the task's memory untouched and the park still intact, so the caller
  * answers the syscall with an errno rather than jumping into a handler
  * that was never installed. On success this function does not return. */
-int linux_sig_reply_apply(struct ProcessDescriptor* pd, const uint8_t* pay,
-                          uint32_t n) {
+static int linux_sig_reply_prepare(struct ProcessDescriptor* pd,
+                                   const uint8_t* pay, uint32_t n) {
     struct LinuxSigDeliverReq req;
     struct LinuxSigRegs ctx, entry;
     uint64_t mask = 0;
@@ -3954,7 +3954,56 @@ int linux_sig_reply_apply(struct ProcessDescriptor* pd, const uint8_t* pay,
         (unsigned long)entry.r[LINUX_SIGREG_RIP],
         (unsigned long)entry.r[LINUX_SIGREG_RSP],
         (unsigned long)mask);
+    return 0;
+}
+
+int linux_sig_reply_apply(struct ProcessDescriptor* pd, const uint8_t* pay,
+                          uint32_t n) {
+    int r = linux_sig_reply_prepare(pd, pay, n);
+    if (r != 0) return r;
     cap_resume_linux_sig(pd);
+}
+
+/* P1-E async SIGCHLD for a parent blocked in a kernel-local futex: the
+ * sidecar owns the pending bit and mask and sends the 80-byte delivery
+ * request, but the kernel owns the futex waiter and its saved entry
+ * context. Build the handler frame into that saved context, cancel the
+ * futex wait, and make the task runnable at the handler entry. The
+ * scheduler resumes it from ring3_ctx (unlike tkill, which resumes the
+ * calling task directly with cap_resume_linux_sig). */
+static int linux_sig_futex_deliver(struct ProcessDescriptor* pd,
+                                   const uint8_t* pay, uint32_t n) {
+    int r;
+
+    if (!pd) return -LINUX_EINVAL;
+    if (pd->personality != PROC_PERSONALITY_LINUX) return -LINUX_EINVAL;
+    if (pd->state != PROC_BLOCKED ||
+        pd->park_syscall != SYS_LINUX_FUTEX_RESUME)
+        return -LINUX_ESRCH;
+
+    r = linux_sig_reply_prepare(pd, pay, n);
+    if (r != 0) return r;
+
+    linux_futex_wait_cancel(pd->tid);
+    linux_park_return_frame(pd, 0, pd->park_ctx.rcx);
+    pd->park_syscall = 0;
+    pd->park_req = 0;
+    pd->state = PROC_SUSPENDED;
+    kernel_serial_printf(
+        "[E7] futex sigchld: pid=%u handler=0x%lx\n",
+        pd->pid, (unsigned long)pd->park_ctx.rcx);
+    return 0;
+}
+
+uint64_t sys_sls_linux_sig_futex(struct SLSLinuxSigFutexRequest* req) {
+    if (!req || req->pid == 0) return 1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        struct ProcessDescriptor* pd = &proc_table[i];
+        if (!pd->active || pd->pid != req->pid) continue;
+        return linux_sig_futex_deliver(pd, req->frame,
+                                       LINUX_SIGDELIVER_BYTES) == 0 ? 0 : 1;
+    }
+    return 1;
 }
 
 /* ─── E7 increment 29: the return trip (rt_sigreturn) ────────────────────

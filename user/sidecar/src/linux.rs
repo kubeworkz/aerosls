@@ -4633,6 +4633,39 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                                 }
                             }
                             tasks()[pi].sig.pending |= 1u64 << (LINUX_SIGCHLD - 1);
+                            /* P1-E async SIGCHLD for a parent blocked in
+                             * futex: the kernel owns that wait, so offer it a
+                             * trial delivery frame. Commit the sidecar's mask
+                             * state only when the kernel accepted and woke the
+                             * parent; poll/read keep their parked-forward path. */
+                            let parent_pid = if tasks()[pi].pid != 0 {
+                                tasks()[pi].pid
+                            } else {
+                                /* Root tasks are tracked with pid 0 until a
+                                 * fork; resolve their kernel pid by name, the
+                                 * same lookup the exit arm uses. */
+                                let plen = tasks()[pi].name_len;
+                                let mut pbuf = [0u8; 48];
+                                pbuf[..plen].copy_from_slice(
+                                    &tasks()[pi].name[..plen]);
+                                let pname = core::str::from_utf8(
+                                    &pbuf[..plen]).unwrap_or("");
+                                k.sidecar_pid(pname, tasks()[pi].partition)
+                            };
+                            let mut trial = tasks()[pi].sig;
+                            if let Some(frame) =
+                                pending_handler_frame(&mut trial, LINUX_SIGCHLD)
+                            {
+                                if k.linux_sig_futex_deliver(parent_pid, &frame) {
+                                    tasks()[pi].sig = trial;
+                                    let mut fx = [0u8; 64];
+                                    let fnlen = fmt_sig_line(&mut fx, b" sig=",
+                                        LINUX_SIGCHLD,
+                                        b" handler -> frame on futex\n");
+                                    enosys_log(num as u32, &name_buf[..nlen],
+                                               &fx[..fnlen]);
+                                }
+                            }
                             let mut zex = [0u8; 48];
                             let zn = fmt_sig_line(&mut zex, b" child=", pid as u64,
                                 if recorded { b" zombie recorded\n" }

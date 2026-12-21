@@ -201,6 +201,63 @@ _start:
     mov     $.Lchld_wait_ok_len, %edx
     syscall
 
+    /* async SIGCHLD while blocked in futex: re-arm the handler, fork an
+     * exiting child, and wait forever on a futex word. */
+    lea     .Lchld_futex_handler(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)
+    movq    $0, 32(%rsp)
+    lea     .Lchld_futex_restorer(%rip), %rax
+    mov     %rax, 40(%rsp)
+    mov     $13, %eax                /* rt_sigaction(SIGCHLD, act, NULL, 8) */
+    mov     $17, %edi
+    lea     16(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    mov     $57, %eax                /* fork */
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lchld_futex_child
+    mov     %rax, %r12               /* child pid */
+
+    /* futex(rsp, FUTEX_WAIT_PRIVATE, 0, NULL): park until SIGCHLD runs the
+     * handler; the child exit must wake this wait through the kernel. */
+    movq    $0, 0(%rsp)              /* futex word */
+    mov     $202, %eax
+    mov     %rsp, %rdi
+    mov     $128, %esi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_futex_resume(%rip), %rsi
+    mov     $.Lchld_futex_resume_len, %edx
+    syscall
+
+    mov     $61, %eax                /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0xA00, %eax             /* WIFEXITED and exit status 10 */
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_futex_wait_ok(%rip), %rsi
+    mov     $.Lchld_futex_wait_ok_len, %edx
+    syscall
+
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lok(%rip), %rsi
@@ -457,6 +514,18 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lchld_futex_child:
+    sub     $128, %rsp
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_futex_child_msg(%rip), %rsi
+    mov     $.Lchld_futex_child_msg_len, %edx
+    syscall
+    mov     $231, %eax                /* exit_group(10) */
+    mov     $10, %edi
+    syscall
+    jmp     .Lfail
+
 .Lchld_child:
     sub     $128, %rsp
     mov     $1, %eax
@@ -536,6 +605,19 @@ _start:
     syscall
     jmp     .Lfail
 
+.Lchld_futex_handler:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lchld_futex_handler_msg(%rip), %rsi
+    mov     $.Lchld_futex_handler_msg_len, %edx
+    syscall
+    jmp     .Lchld_futex_restorer
+
+.Lchld_futex_restorer:
+    mov     $15, %eax                 /* rt_sigreturn */
+    syscall
+    jmp     .Lfail
+
 .Lstart:        .ascii "E7EX-START\n"
 .Lstart_len    = . - .Lstart
 .Lwait_ok:      .ascii "E7EX-WAIT-OK\n"
@@ -572,6 +654,14 @@ _start:
 .Lchld_resume_len = . - .Lchld_resume
 .Lchld_wait_ok: .ascii "E7CHLD-WAIT-OK\n"
 .Lchld_wait_ok_len = . - .Lchld_wait_ok
+.Lchld_futex_child_msg: .ascii "E7CHLD-FUTEX-CHILD\n"
+.Lchld_futex_child_msg_len = . - .Lchld_futex_child_msg
+.Lchld_futex_handler_msg: .ascii "E7CHLD-FUTEX-HANDLER\n"
+.Lchld_futex_handler_msg_len = . - .Lchld_futex_handler_msg
+.Lchld_futex_resume: .ascii "E7CHLD-FUTEX-RESUME\n"
+.Lchld_futex_resume_len = . - .Lchld_futex_resume
+.Lchld_futex_wait_ok: .ascii "E7CHLD-FUTEX-WAIT-OK\n"
+.Lchld_futex_wait_ok_len = . - .Lchld_futex_wait_ok
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

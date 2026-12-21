@@ -66,6 +66,12 @@ grep -qF 'E7CHLD-HANDLER' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
 grep -qF 'LINUX_SIGFRAME_REPLY_STATUS' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
     && sok "the sidecar-initiated signal-frame reply is wired in kernel and sidecar" \
     || sbad "LINUX_SIGFRAME_REPLY_STATUS is missing from kernel or sidecar"
+grep -qF 'E7CHLD-FUTEX-HANDLER' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries a futex-blocked SIGCHLD handler marker" \
+    || sbad "e7_exec_probe.S no longer checks futex SIGCHLD delivery"
+grep -qF 'SYS_SLS_LINUX_SIG_FUTEX' kernel/process.h kernel/process.c kernel/syscall_dispatch.c user/proto/src/kabi.rs \
+    && sok "the futex SIGCHLD wake syscall is wired in kernel and proto" \
+    || sbad "SYS_SLS_LINUX_SIG_FUTEX is missing from kernel or proto"
 grep -qF 'LINUX_EXEC_COMMIT_TAG' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
     && sok "exec cleanup is gated on the kernel commit tag" \
     || sbad "the kernel commit tag for exec cleanup is missing"
@@ -205,6 +211,21 @@ if [ -n "$lcchild" ] && [ -n "$lchld" ] && [ -n "$lchres" ] && [ -n "$lchwait" ]
     ok "the SIGCHLD handler ran after the child exit and before the parent resumed"
 else
     bad "SIGCHLD handler ordering wrong (child=$lcchild handler=$lchld resume=$lchres wait=$lchwait)"
+fi
+grep -aqF 'E7CHLD-FUTEX-CHILD' "$LOG" && ok "the futex SIGCHLD child printed before exiting" || bad "E7CHLD-FUTEX-CHILD is missing"
+grep -aqF 'E7CHLD-FUTEX-HANDLER' "$LOG" && ok "the futex-blocked parent ran the SIGCHLD handler" || bad "E7CHLD-FUTEX-HANDLER is missing"
+grep -aqF 'E7CHLD-FUTEX-RESUME' "$LOG" && ok "the futex-blocked parent resumed after the handler returned" || bad "E7CHLD-FUTEX-RESUME is missing"
+grep -aqF 'E7CHLD-FUTEX-WAIT-OK' "$LOG" && ok "the futex-blocked parent reaped the child after the handler ran" || bad "E7CHLD-FUTEX-WAIT-OK is missing"
+lfchild=$(line_of 'E7CHLD-FUTEX-CHILD')
+lfhld=$(line_of 'E7CHLD-FUTEX-HANDLER')
+lfres=$(line_of 'E7CHLD-FUTEX-RESUME')
+lfwait=$(line_of 'E7CHLD-FUTEX-WAIT-OK')
+if [ -n "$lfchild" ] && [ -n "$lfhld" ] && [ -n "$lfres" ] && [ -n "$lfwait" ] && \
+   [ "$lfchild" -lt "$lfhld" ] && [ "$lfhld" -lt "$lfres" ] && \
+   [ "$lfres" -lt "$lfwait" ]; then
+    ok "the futex SIGCHLD handler ran after the child exit and before the parent resumed"
+else
+    bad "futex SIGCHLD handler ordering wrong (child=$lfchild handler=$lfhld resume=$lfres wait=$lfwait)"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"

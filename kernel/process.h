@@ -554,6 +554,17 @@ struct ProcessDescriptor {
 #define SYS_SLS_PROC_RELEASE       246
 #define SYS_SLS_PROC_PRIORITY_SET  247
 
+/* P1-E async SIGCHLD: the sidecar asks the kernel to wake a parent blocked
+ * in futex and enter it at the handler frame. 333 is the next free SLS
+ * number after SYS_SLS_WALL_SECS (332). The request carries the target pid
+ * and the same 80-byte LinuxSigDeliverReq the tkill reply uses. */
+#define SYS_SLS_LINUX_SIG_FUTEX    333
+struct SLSLinuxSigFutexRequest {
+    uint32_t pid;
+    uint32_t pad;
+    uint8_t  frame[80];
+};
+
 // Seed Kernel Phase 1 (two-party verification): the child resolves its
 // spawner's pid so it can call cap_chan_create(far_pid=...) and have the
 // far-end caps minted directly into the parent's capability table. 298 is
@@ -716,6 +727,7 @@ int process_release(uint32_t pid);
 int process_priority_set(uint32_t pid, ProcPriority priority);
 
 uint64_t sys_sls_proc_priority_set(struct SLSProcPrioritySetRequest* req);
+uint64_t sys_sls_linux_sig_futex(struct SLSLinuxSigFutexRequest* req);
 
 // ─── Multitenant Isolation Gap Analysis §5 item 8 / §7 item 8: weighted
 // per-partition CPU scheduling ─────────────────────────────────────────────
