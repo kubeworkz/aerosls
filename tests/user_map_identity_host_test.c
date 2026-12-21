@@ -68,6 +68,16 @@ int free_physical_ram_frame_for_partition(void* frame, uint32_t partition_id) {
         g_freed[g_nfreed++] = frame;
     return 0;
 }
+/* P1-E COW fork added these frame-pool calls to user_paging.c: a fresh frame
+ * for a new page table, and the share/put reference count. The test never
+ * shares a leaf, so the unshared leaf is the last owner and put returns 1
+ * (the teardown walker then frees it through the counter above). */
+void* allocate_physical_ram_frame_for_partition(uint32_t partition_id) {
+    (void)partition_id;
+    return allocate_physical_ram_frame();
+}
+void frame_pool_cow_share(void* frame) { (void)frame; }
+int frame_pool_cow_put(void* frame) { (void)frame; return 1; }
 
 
 #define FRAME_MASK 0x000FFFFFFFFFF000ULL

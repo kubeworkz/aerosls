@@ -124,6 +124,37 @@ uint32_t cluster_local_node_id(void) { return 0; }
 uint32_t cluster_leader_id(void) { return 0; }
 int      partition_lease_step_down(uint32_t p) { (void)p; return 1; }
 
+/* ─── P1-E exec/fork: process.c's linux_exec_apply() and linux_fork_process()
+ * call these kernel helpers the tests link without. Neither path is reached
+ * here (these tests never spawn, exec or fork), so inert stubs close the link:
+ * no new address space, no mapped image, no entropy, no frame run, no channel
+ * pair, and no sidecar announcements. ─────────────────────────────────────── */
+uint64_t user_new_address_space(uint32_t partition_id) {
+    (void)partition_id; return 0;
+}
+int user_fork_copy_address_space(uint64_t src, uint32_t partition_id,
+                                 uint64_t* out_dst) {
+    (void)src; (void)partition_id; (void)out_dst; return -1;
+}
+int elf64_map_image(const uint8_t* blob, uint64_t size, uint64_t* pml4,
+                    uint32_t partition_id, struct Elf64ExecImage* out) {
+    (void)blob; (void)size; (void)pml4; (void)partition_id; (void)out; return 0;
+}
+int entropy_get(void* out, size_t len) { (void)out; (void)len; return -1; }
+int k_linux_exec_commit(uint32_t pid, uint64_t heap_base, uint64_t heap_limit) {
+    (void)pid; (void)heap_base; (void)heap_limit; return 0;
+}
+int cap_chan_create(uint32_t pid, uint32_t far_pid, uint16_t* rd, uint16_t* wr,
+                    uint16_t* far_rd, uint16_t* far_wr) {
+    (void)pid; (void)far_pid; (void)rd; (void)wr; (void)far_rd; (void)far_wr;
+    return -1;
+}
+int k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
+                          const char* child_name, uint16_t far_r, uint16_t far_w) {
+    (void)parent_pid; (void)child_pid; (void)child_name;
+    (void)far_r; (void)far_w; return 0;
+}
+
 /* Pull in process.c itself: that is what makes alloc_proc_syscall_stack() the
  * REAL function (and gives this test the real proc_table[]/proc_count). */
 #include "kernel/process.c"

@@ -30,6 +30,8 @@
 
 #include "arch/x86/gdt.h"
 #include "env_ckpt.h"
+#include "env_console.h"
+#include "env_service.h"
 #include "linux_futex.h"
 #include "linux_thread.h"
 #include "process.h"
@@ -154,4 +156,32 @@ __attribute__((weak)) int k_linux_thread_pair_announce(uint32_t leader_pid,
                                                        uint16_t far_w) {
     (void)leader_pid; (void)tid; (void)far_r; (void)far_w;
     return 0;
+}
+
+/* P1-E exec, env-console destroy, and env-service seams that the cap and
+ * console unit tests link but never drive. process.c's linux_exec_apply is
+ * referenced by chan.c's k_linux_deliver; env_console.c asks whether an ENV
+ * round trip is active and tears one down; env_service.c marks the console
+ * destroying. A unit test has no boot, so the exec answers "no switch target",
+ * no RPC is active, destroy answers failure, and the console mark is inert. */
+__attribute__((weak)) int linux_exec_apply(struct ProcessDescriptor* pd,
+                                           const uint8_t* blob, uint32_t len) {
+    (void)pd; (void)blob; (void)len;
+    return 0;
+}
+
+__attribute__((weak)) int env_service_rpc_active(void) { return 0; }
+
+__attribute__((weak)) int env_service_destroy(uint32_t env_id, uint32_t partition,
+                                              uint16_t* out_status,
+                                              uint32_t* out_env_id,
+                                              uint32_t* out_partition) {
+    (void)env_id; (void)partition; (void)out_status;
+    (void)out_env_id; (void)out_partition;
+    return -1;
+}
+
+__attribute__((weak)) void env_console_mark_destroying(uint32_t partition,
+                                                       uint32_t env_id) {
+    (void)partition; (void)env_id;
 }

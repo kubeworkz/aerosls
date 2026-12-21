@@ -136,6 +136,12 @@
 #include "kernel/elf64_load.h"  /* increment 8 step 1: elf64_map_blob is driven
                                  * directly by E8a's mid-page PT_LOAD case */
 #include "tests/process_host_stubs.h"   /* per_cpu_data (weak), etc. */
+#include "kernel/console_service.h"      /* console_service_tick/drained */
+#include "kernel/env_console.h"          /* env_console_count/entry */
+
+/* Internal cap.c helpers, declared here as the other cap host tests do. */
+int cap_table_index(uint32_t pid);
+int cap_word_valid(uint64_t w);
 
 #include <stdio.h>
 #include <stdlib.h>

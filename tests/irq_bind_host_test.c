@@ -111,6 +111,11 @@ void cap_irq_eoi(uint32_t vector) {
 
 /* cap_table_index (kernel/cap.c): not declared in cap.h (internal only). */
 int cap_table_index(uint32_t pid);
+/* chan.c wrappers (not declared in cap.h). */
+int k_cap_info(uint32_t pid, uint16_t handle, struct SLSCapInfoOut* out);
+int k_chan_recv(uint32_t pid, uint16_t chan, void* buf, uint32_t buf_len,
+                struct SLSChanCapRef* slots, uint32_t n_slots,
+                struct SLSChanRecvOut* out);
 int  k_irq_unbind(uint32_t pid, uint16_t chan_r, uint16_t* out_vector);
 int  k_irq_mask(uint32_t pid, uint16_t chan_r, uint8_t mask);
 
