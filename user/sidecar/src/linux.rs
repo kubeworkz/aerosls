@@ -4941,6 +4941,89 @@ mod tests {
                    "the lowest-numbered deliverable signal is the one named");
     }
 
+    /* P1-E async SIGCHLD: pending_handler_frame consumes a pending,
+     * unblocked handler into an 80-byte delivery request and moves the
+     * sidecar's signal state exactly like the tkill delivery arm: mask =
+     * old mask | sa_mask | signal bit, saved_mask = old mask, pending bit
+     * cleared, handler_active raised. */
+    #[test]
+    fn pending_sigchld_handler_delivery_transitions_signal_state() {
+        let mut sig = fresh();
+        let bit = 1u64 << (LINUX_SIGCHLD - 1);
+        let before = 1u64 << 3;              /* SIGQUIT blocked before */
+        let sa_mask = 1u64 << 1;             /* SIGINT blocked in handler */
+        sig.mask = before;
+        sig.saved_mask = 0xAAAA_AAAA;
+        sig.pending = bit | (1u64 << 1);     /* SIGCHLD plus an unrelated SIGINT */
+        sig.act[LINUX_SIGCHLD as usize] =
+            [0x401000, 0, sa_mask, 0x402000];
+        let frame = pending_handler_frame(&mut sig, LINUX_SIGCHLD)
+            .expect("a pending unblocked handler builds a delivery request");
+        assert_eq!(read_u64(&frame, 0) & 0xffff_ffff, LINUX_SIGCHLD);
+        assert_eq!(read_u64(&frame, 16), 0x401000, "handler word");
+        assert_eq!(read_u64(&frame, 24), 0x402000, "restorer word");
+        assert_eq!(read_u64(&frame, 40), sa_mask, "sa_mask word");
+        assert_eq!(read_u64(&frame, 48), before,
+                   "frame's blocked set is the pre-handler mask");
+        assert_eq!(sig.mask, before | sa_mask | bit,
+                   "handler mask is old mask | sa_mask | the signal itself");
+        assert_eq!(sig.saved_mask, before,
+                   "rt_sigreturn will restore the pre-handler mask");
+        assert_eq!(sig.pending & bit, 0,
+                   "the pending bit is consumed by the delivery");
+        assert_ne!(sig.pending & (1u64 << 1), 0,
+                   "an unrelated pending signal is left pending");
+        assert!(sig.handler_active,
+                "the handler is active until rt_sigreturn");
+
+        /* A second delivery finds the bit gone and mutates nothing. */
+        let mask_after = sig.mask;
+        let saved_after = sig.saved_mask;
+        let pending_after = sig.pending;
+        assert!(pending_handler_frame(&mut sig, LINUX_SIGCHLD).is_none());
+        assert_eq!(sig.mask, mask_after);
+        assert_eq!(sig.saved_mask, saved_after);
+        assert_eq!(sig.pending, pending_after);
+        assert!(sig.handler_active);
+
+        /* Blocked, SIG_DFL and SIG_IGN signals never build a frame and
+         * leave every field untouched. */
+        let mut blocked = fresh();
+        blocked.mask = bit;
+        blocked.pending = bit;
+        blocked.act[LINUX_SIGCHLD as usize] = [0x401000, 0, 0, 0x402000];
+        assert!(pending_handler_frame(&mut blocked, LINUX_SIGCHLD).is_none());
+        assert_eq!(blocked.mask, bit, "blocked signal: mask untouched");
+        assert_eq!(blocked.pending, bit, "blocked signal stays pending");
+        assert!(!blocked.handler_active, "blocked signal enters no handler");
+        let mut dfl = fresh();
+        dfl.pending = bit;
+        assert!(pending_handler_frame(&mut dfl, LINUX_SIGCHLD).is_none());
+        assert_eq!(dfl.pending, bit, "SIG_DFL leaves the pending bit");
+        assert!(!dfl.handler_active);
+        let mut ign = fresh();
+        ign.pending = bit;
+        ign.act[LINUX_SIGCHLD as usize][0] = 1;
+        assert!(pending_handler_frame(&mut ign, LINUX_SIGCHLD).is_none());
+        assert_eq!(ign.pending, bit, "SIG_IGN leaves the pending bit");
+        assert!(!ign.handler_active);
+
+        /* SA_NODEFER keeps the signal unblocked in the handler while the
+         * saved mask still records the pre-handler set. */
+        let mut nodefer = fresh();
+        nodefer.pending = bit;
+        nodefer.mask = before;
+        nodefer.act[LINUX_SIGCHLD as usize] =
+            [0x401000, SIG_SA_NODEFER, 0, 0x402000];
+        assert!(pending_handler_frame(&mut nodefer, LINUX_SIGCHLD).is_some());
+        assert_eq!(nodefer.mask, before,
+                   "SA_NODEFER omits the signal's own bit from the handler mask");
+        assert_eq!(nodefer.saved_mask, before,
+                   "SA_NODEFER still saves the pre-handler mask");
+        assert_eq!(nodefer.pending & bit, 0);
+        assert!(nodefer.handler_active);
+    }
+
     #[test]
     fn gate_copy_crc_matches_the_fixture_input() {
         let chunk = [0x5Au8; 4096];
