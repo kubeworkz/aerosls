@@ -19,6 +19,8 @@ extern void* allocate_physical_ram_frame(void);
  * dependency tree into the page-table unit. */
 extern int simi_frame_is_cached(uint64_t paddr, uint32_t* seen);
 
+static uint64_t* present_child(uint64_t* parent, size_t idx);
+
 struct PerCPUData per_cpu_data[4];
 
 // ─── MSR helpers ──────────────────────────────────────────────────────────────
@@ -171,14 +173,15 @@ uint64_t user_clone_page_table(void) {
     return (uint64_t)(uintptr_t)new_pml4;
 }
 
-/* P1-E fork: deep-copy every present user leaf into new frames charged to
- * `partition_id`. The kernel half comes from p4_table exactly as in
- * user_clone_page_table, so the child sees the same identity map. A leaf is
- * copied when it is user-accessible or carries the soft PROT_NONE marker
- * (the process still owns that frame); supervisor leaves inside user tables
- * are shared kernel mappings and are skipped. A large-page user leaf is not
- * produced by this shim's user mappings and is refused rather than guessed
- * at. On failure the caller destroys the partial new PML4. */
+/* P1-E COW fork: share every present user leaf between parent and child.
+ * The kernel half comes from p4_table exactly as in user_clone_page_table.
+ * Pass 1 clones ONLY the intermediate tables and leaves the child's leaf
+ * slots empty, so any frame exhaustion fails before a parent PTE is touched.
+ * Pass 2 fills the child leaves with the parent frames and write-protects
+ * both sides' writable leaves with USER_PTE_COW; read-only leaves stay
+ * shared read-only. A large-page user leaf is refused rather than guessed
+ * at. On failure pass 1's partial tables are destroyed and the parent is
+ * unchanged. */
 static uint64_t* alloc_page_table_part(uint32_t partition_id) {
     uint64_t* t = (uint64_t*)allocate_physical_ram_frame_for_partition(partition_id);
     if (!t) return 0;
@@ -186,8 +189,8 @@ static uint64_t* alloc_page_table_part(uint32_t partition_id) {
     return t;
 }
 
-static int fork_copy_level(uint64_t* src, uint64_t* dst, int depth,
-                           uint32_t partition_id) {
+static int fork_clone_tables(uint64_t* src, uint64_t* dst, int depth,
+                             uint32_t partition_id) {
     for (int i = 0; i < 512; i++) {
         uint64_t e = src[i];
         if (!(e & USER_PTE_PRESENT)) continue;
@@ -203,22 +206,40 @@ static int fork_copy_level(uint64_t* src, uint64_t* dst, int depth,
             if (!dc) return -1;
             dst[i] = ((uint64_t)(uintptr_t)dc & USER_PTE_FRAME_MASK)
                      | (e & ~USER_PTE_FRAME_MASK);
-            if (fork_copy_level(sc, dc, depth + 1, partition_id) != 0)
+            if (fork_clone_tables(sc, dc, depth + 1, partition_id) != 0)
                 return -1;
         } else {
             if (!(e & USER_PTE_USER) && !(e & USER_PTE_SOFT_NONE)) continue;
-            uint64_t oldpa = e & USER_PTE_FRAME_MASK;
-            void* nf = allocate_physical_ram_frame_for_partition(partition_id);
-            if (!nf) return -1;
-            const uint64_t* s = (const uint64_t*)(uintptr_t)oldpa;
-            uint64_t* d = (uint64_t*)nf;
-            for (int w = 0; w < 512; w++) d[w] = s[w];
-            dst[i] = ((uint64_t)(uintptr_t)nf & USER_PTE_FRAME_MASK)
-                     | (e & ~USER_PTE_FRAME_MASK)
-                     & ~(USER_PTE_ACCESSED | USER_PTE_DIRTY);
+            dst[i] = 0;   /* leaf is shared in pass 2 */
         }
     }
     return 0;
+}
+
+static void fork_share_leaves(uint64_t* src, uint64_t* dst, int depth,
+                              uint64_t base) {
+    uint64_t shift = (uint64_t)(39 - depth * 9);
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = src[i];
+        if (!(e & USER_PTE_PRESENT)) continue;
+        uint64_t va = base | ((uint64_t)i << shift);
+        if (depth < 3) {
+            if (!(e & USER_PTE_USER)) continue;
+            uint64_t* sc = (uint64_t*)(uintptr_t)(e & USER_PTE_FRAME_MASK);
+            uint64_t* dc = (uint64_t*)(uintptr_t)(dst[i] & USER_PTE_FRAME_MASK);
+            fork_share_leaves(sc, dc, depth + 1, va);
+        } else {
+            if (!(e & USER_PTE_USER) && !(e & USER_PTE_SOFT_NONE)) continue;
+            uint64_t ce = e;
+            if (e & USER_PTE_WRITE) {
+                ce = (e & ~USER_PTE_WRITE) | USER_PTE_COW;
+                src[i] = ce;
+                user_invlpg(va);
+            }
+            dst[i] = ce;
+            frame_pool_cow_share((void*)(uintptr_t)(e & USER_PTE_FRAME_MASK));
+        }
+    }
 }
 
 int user_fork_copy_address_space(uint64_t src_pml4_phys,
@@ -232,16 +253,54 @@ int user_fork_copy_address_space(uint64_t src_pml4_phys,
     dst = alloc_page_table_part(partition_id);
     if (!dst) return -1;
     clone_kernel_slots(dst, p4_table);
-    if (fork_copy_level(src, dst, 0, partition_id) != 0) {
-        /* Free the partial walk here; the caller gets no address. */
+    if (fork_clone_tables(src, dst, 0, partition_id) != 0) {
+        /* Free the partial walk here; no leaf or parent PTE was changed. */
         user_destroy_page_table((uint64_t)(uintptr_t)dst);
         return -1;
     }
-    kernel_serial_printf("[FORK] address space 0x%016lx copied to 0x%016lx\n",
+    fork_share_leaves(src, dst, 0, 0);
+    kernel_serial_printf("[FORK] address space 0x%016lx COW-shared with 0x%016lx\n",
                          (unsigned long)src_pml4_phys,
                          (unsigned long)(uintptr_t)dst);
     *out_dst_pml4_phys = (uint64_t)(uintptr_t)dst;
     return 0;
+}
+
+/* P1-E COW fork: resolve a Ring-3 write fault on a COW leaf. The faulting
+ * task's CR3 is loaded on this CPU, so one invlpg of the faulting page is
+ * the complete shootdown; the handler returns 0 so isr14_stub iretq's and
+ * the CPU retries the faulting store. */
+int user_cow_handle_fault(uint64_t pml4_phys, uint64_t faulting_address) {
+    if (!pml4_phys) return 0;
+    uint64_t va = faulting_address & ~0xFFFULL;
+    uint64_t* pml4 = (uint64_t*)(uintptr_t)pml4_phys;
+    uint64_t* pdpt = present_child(pml4, PML4_IDX(va));
+    if (!pdpt || !(pdpt[PDPT_IDX(va)] & USER_PTE_USER)) return 0;
+    if (pdpt[PDPT_IDX(va)] & USER_PTE_PAT) return 0;     /* 1 GiB huge */
+    uint64_t* pd = present_child(pdpt, PDPT_IDX(va));
+    if (!pd || !(pd[PD_IDX(va)] & USER_PTE_USER)) return 0;
+    if (pd[PD_IDX(va)] & USER_PTE_PAT) return 0;         /* 2 MiB huge */
+    uint64_t* pt = present_child(pd, PD_IDX(va));
+    if (!pt) return 0;
+    uint64_t e = pt[PT_IDX(va)];
+    if (!(e & USER_PTE_PRESENT) || !(e & USER_PTE_USER) ||
+        !(e & USER_PTE_COW)) return 0;
+    uint64_t oldpa = e & USER_PTE_FRAME_MASK;
+    uint64_t owner = frame_pool_frame_owner(oldpa / 4096);
+    void* nf = allocate_physical_ram_frame_for_partition((uint32_t)owner);
+    if (!nf) return 0;
+    const uint64_t* s = (const uint64_t*)(uintptr_t)oldpa;
+    uint64_t* d = (uint64_t*)nf;
+    for (int w = 0; w < 512; w++) d[w] = s[w];
+    pt[PT_IDX(va)] = ((uint64_t)(uintptr_t)nf & USER_PTE_FRAME_MASK)
+                     | (e & ~USER_PTE_FRAME_MASK & ~USER_PTE_COW)
+                     | USER_PTE_WRITE;
+    if (frame_pool_cow_put((void*)(uintptr_t)oldpa)) {
+        free_physical_ram_frame_for_partition((void*)(uintptr_t)oldpa,
+                                              (uint32_t)owner);
+    }
+    user_invlpg(va);
+    return 1;
 }
 
 uint64_t user_new_address_space(uint32_t partition_id) {
@@ -268,6 +327,7 @@ void user_map_page(uint64_t* pml4, uint64_t vaddr, uint64_t paddr, uint64_t flag
 static uint64_t* own_table(uint64_t* parent, size_t idx, int copy_existing);
 static int user_map_page_safe(uint64_t* pml4, uint64_t vaddr, uint64_t paddr,
                               uint64_t flags);
+static uint64_t* present_child(uint64_t* parent, size_t idx);
 
 // ─── user_map_identity ────────────────────────────────────────────────────────
 // Map `npages` of physical memory into a process's address space at the SAME
@@ -430,6 +490,10 @@ int user_protect_page(uint64_t* pml4, uint64_t vaddr, uint64_t flags) {
     if (!(e & (USER_PTE_USER | USER_PTE_SOFT_NONE))) return -1;
     keep = e & (USER_PTE_FRAME_MASK | USER_PTE_PWT | USER_PTE_PCD |
                 USER_PTE_ACCESSED | USER_PTE_DIRTY | USER_PTE_PAT);
+    if (e & USER_PTE_COW) {
+        keep |= USER_PTE_COW;
+        flags &= ~USER_PTE_WRITE;
+    }
     pt[PT_IDX(vaddr)] = keep | flags;
     return 0;
 }
@@ -551,6 +615,7 @@ static uint32_t user_free_subtree(uint64_t* tbl, int depth, uint32_t* seen) {
              * activation, so without it the walker would decrement the
              * mapper refcount once per page. See simi_frame_is_cached(). */
             if (!user_frame_refused(pa) && !simi_frame_is_cached(pa, seen) &&
+                frame_pool_cow_put((void*)(uintptr_t)pa) &&
                 free_physical_ram_frame_for_partition(
                     (void*)(uintptr_t)pa,
                     frame_pool_frame_owner(pa / 4096)) == 0) {

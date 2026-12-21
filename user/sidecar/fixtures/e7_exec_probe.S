@@ -8,7 +8,8 @@
  * It also runs a sh-shaped loop of three fork/exec/wait iterations and a
  * SIGCHLD delivery phase while the parent is parked.
  * Markers: E7EX-START, E7EX-WAIT-OK, E7LOOP-CHILD, E7LOOP-WAIT-OK,
- * E7LOOP-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ * E7LOOP-OK, E7COW-CHILD-OK, E7COW-PARENT-OK, E7COW-UNMAP-CHILD,
+ * E7COW-UNMAP-PARENT-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
  */
     .text
     .globl _start
@@ -340,6 +341,104 @@ _start:
     mov     $.Lsh_done_len, %edx
     syscall
 
+    /* P1-E COW fork: both sides start with the same old sentinel in stack
+     * slot 8(%rsp). After fork the parent writes a new value (COW break in
+     * the parent); the child must still read the old value. The child then
+     * writes its own value (COW break in the child); the parent must still
+     * see its new value after wait4 reaps exit status 12. */
+    movabs  $0x1111222233334444, %rax
+    mov     %rax, 8(%rsp)
+    mov     $57, %eax                 /* fork */
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lcow_child
+    mov     %rax, %r12                /* child pid */
+    movabs  $0x9999AAAABBBBCCCC, %rax
+    mov     %rax, 8(%rsp)             /* parent write: must not reach child */
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0xC00, %eax              /* WIFEXITED and exit status 12 */
+    jne     .Lfail
+    mov     8(%rsp), %rax             /* child write must not reach parent */
+    movabs  $0x9999AAAABBBBCCCC, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lcow_parent_msg(%rip), %rsi
+    mov     $.Lcow_parent_msg_len, %edx
+    syscall
+
+    /* P1-E COW leaf release: the child unmaps a COW-shared mmap page and
+     * then exits, so teardown releases its other COW-shared leaves. The
+     * parent must still own that page and its stack with the same bytes
+     * and write access. */
+    xor     %rdi, %rdi               /* mmap(NULL, 4096, RW, ANON|PRIVATE) */
+    mov     $0x1000, %esi
+    mov     $3, %edx
+    mov     $0x22, %r10d
+    mov     $-1, %r8
+    xor     %r9d, %r9d
+    mov     $9, %eax
+    syscall
+    test    %rax, %rax
+    jle     .Lfail
+    test    $0xfff, %rax
+    jnz     .Lfail
+    mov     %rax, 16(%rsp)            /* shared mmap page */
+    mov     16(%rsp), %rcx
+    movabs  $0x1234ABCD5678EF90, %rax
+    mov     %rax, (%rcx)              /* page sentinel in both views */
+    movabs  $0x0FEDCBA987654321, %rax
+    mov     %rax, 8(%rsp)             /* stack sentinel in both views */
+    mov     $57, %eax                 /* fork */
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lcow_unmap_child
+    mov     %rax, %r12                /* child pid */
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0xE00, %eax              /* WIFEXITED and exit status 14 */
+    jne     .Lfail
+    mov     16(%rsp), %rcx
+    mov     (%rcx), %rax              /* child's munmap must not touch parent */
+    movabs  $0x1234ABCD5678EF90, %rdx
+    cmp     %rdx, %rax
+    jne     .Lfail
+    mov     8(%rsp), %rax             /* child exit must not touch parent stack */
+    movabs  $0x0FEDCBA987654321, %rdx
+    cmp     %rdx, %rax
+    jne     .Lfail
+    movabs  $0x6A6B6C6D6E6F7071, %rax /* both parent mappings stay writable */
+    mov     16(%rsp), %rcx
+    mov     %rax, (%rcx)
+    mov     %rax, 8(%rsp)
+    cmp     %rax, (%rcx)
+    jne     .Lfail
+    cmp     %rax, 8(%rsp)
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lcow_unmap_parent_msg(%rip), %rsi
+    mov     $.Lcow_unmap_parent_msg_len, %edx
+    syscall
+
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lok(%rip), %rsi
@@ -607,6 +706,44 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lcow_child:
+    mov     8(%rsp), %rax             /* child's view of the pre-fork slot */
+    movabs  $0x1111222233334444, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    movabs  $0x5555666677778888, %rax
+    mov     %rax, 8(%rsp)             /* child write: must not reach parent */
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lcow_child_msg(%rip), %rsi
+    mov     $.Lcow_child_msg_len, %edx
+    syscall
+    mov     $231, %eax                /* exit_group(12) */
+    mov     $12, %edi
+    syscall
+    jmp     .Lfail
+
+.Lcow_unmap_child:
+    mov     8(%rsp), %rax             /* child's pre-fork stack sentinel */
+    movabs  $0x0FEDCBA987654321, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    mov     16(%rsp), %rdi            /* munmap(shared page, 4096) */
+    mov     $0x1000, %esi
+    mov     $11, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lcow_unmap_child_msg(%rip), %rsi
+    mov     $.Lcow_unmap_child_msg_len, %edx
+    syscall
+    mov     $231, %eax                /* exit_group(14) */
+    mov     $14, %edi
+    syscall
+    jmp     .Lfail
+
 .Lsh_child:
     sub     $128, %rsp
     mov     $1, %eax
@@ -839,6 +976,14 @@ _start:
 .Lsh_wait_ok_len = . - .Lsh_wait_ok
 .Lsh_done: .ascii "E7LOOP-OK\n"
 .Lsh_done_len = . - .Lsh_done
+.Lcow_child_msg: .ascii "E7COW-CHILD-OK\n"
+.Lcow_child_msg_len = . - .Lcow_child_msg
+.Lcow_parent_msg: .ascii "E7COW-PARENT-OK\n"
+.Lcow_parent_msg_len = . - .Lcow_parent_msg
+.Lcow_unmap_child_msg: .ascii "E7COW-UNMAP-CHILD\n"
+.Lcow_unmap_child_msg_len = . - .Lcow_unmap_child_msg
+.Lcow_unmap_parent_msg: .ascii "E7COW-UNMAP-PARENT-OK\n"
+.Lcow_unmap_parent_msg_len = . - .Lcow_unmap_parent_msg
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

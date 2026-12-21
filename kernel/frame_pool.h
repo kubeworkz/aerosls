@@ -267,6 +267,15 @@ uint64_t partition_get_frame_quota(uint32_t partition_id);
 int free_physical_ram_frame(void* frame);
 int free_physical_ram_frame_for_partition(void* frame, uint32_t partition_id);
 
+/* P1-E COW fork: per-frame mapping reference count. A frame with no entry
+ * (count 0) has one owner, the ordinary unshared case. The first share
+ * records total owners 2; each further share increments it. A teardown or
+ * COW-break calls frame_pool_cow_put(): it returns 1 when the caller must
+ * free the frame (it was the last owner), and 0 while another mapping still
+ * owns it. A frame freed through free_raw_frame() clears its count. */
+void frame_pool_cow_share(void* frame);
+int  frame_pool_cow_put(void* frame);
+
 /* POSIX-Environments E3: free a run of `nframes` contiguous frames starting
  * at `base_addr`, the counterpart to allocate_contiguous_frames_for_partition().
  * Frees each frame (bitmap-clear + owner reset) and decrements partition_id's

@@ -361,9 +361,11 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                         f = linux_user_page_frame(
                                             cur->cr3, va);
                                         user_unmap_page(pml4, va);
-                                        if (f) free_physical_ram_frame_for_partition(
-                                            (void *)(uintptr_t)f,
-                                            cur->partition_id);
+                                        if (f && frame_pool_cow_put(
+                                                (void *)(uintptr_t)f))
+                                            free_physical_ram_frame_for_partition(
+                                                (void *)(uintptr_t)f,
+                                                cur->partition_id);
                                         done--;
                                     }
                                     kernel_serial_printf(
@@ -467,9 +469,11 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                                 linux_user_page_frame(
                                                     cur->cr3, va);
                                             user_unmap_page(pml4, va);
-                                            if (old) free_physical_ram_frame_for_partition(
-                                                (void *)(uintptr_t)old,
-                                                cur->partition_id);
+                                            if (old && frame_pool_cow_put(
+                                                    (void *)(uintptr_t)old))
+                                                free_physical_ram_frame_for_partition(
+                                                    (void *)(uintptr_t)old,
+                                                    cur->partition_id);
                                         }
                                         if (frame) {
                                             user_map_page(pml4, va,
@@ -493,9 +497,11 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                             f = linux_user_page_frame(
                                                 cur->cr3, va);
                                             user_unmap_page(pml4, va);
-                                            if (f) free_physical_ram_frame_for_partition(
-                                                (void *)(uintptr_t)f,
-                                                cur->partition_id);
+                                            if (f && frame_pool_cow_put(
+                                                    (void *)(uintptr_t)f))
+                                                free_physical_ram_frame_for_partition(
+                                                    (void *)(uintptr_t)f,
+                                                    cur->partition_id);
                                             if (v.replace)
                                                 user_invlpg(va);
                                             backed--;
@@ -574,9 +580,11 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                         if (f) {
                                             user_unmap_page(pml4, va);
                                             user_invlpg(va);
-                                            free_physical_ram_frame_for_partition(
-                                                (void *)(uintptr_t)f,
-                                                cur->partition_id);
+                                            if (frame_pool_cow_put(
+                                                    (void *)(uintptr_t)f))
+                                                free_physical_ram_frame_for_partition(
+                                                    (void *)(uintptr_t)f,
+                                                    cur->partition_id);
                                             freed++;
                                         }
                                         va += 4096;

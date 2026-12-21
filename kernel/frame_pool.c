@@ -124,6 +124,33 @@ uint32_t frame_pool_frame_owner(uint64_t frame_index) {
     return frame_owner[frame_index];
 }
 
+/* P1-E COW fork: 0 means one mapping (the unshared default); a nonzero value
+ * is the total number of mappings sharing this frame. */
+static uint32_t frame_cow_refs[TOTAL_FRAMES];
+
+void frame_pool_cow_share(void* frame) {
+    uint64_t a = (uint64_t)(uintptr_t)frame;
+    if (a == 0 || (a % FRAME_SIZE) != 0) return;
+    uint64_t f = a / FRAME_SIZE;
+    if (f == 0 || f >= TOTAL_FRAMES) return;
+    if (frame_cow_refs[f] == 0) frame_cow_refs[f] = 2;
+    else if (frame_cow_refs[f] != 0xFFFFFFFFu) frame_cow_refs[f]++;
+}
+
+int frame_pool_cow_put(void* frame) {
+    uint64_t a = (uint64_t)(uintptr_t)frame;
+    if (a == 0 || (a % FRAME_SIZE) != 0) return 1;
+    uint64_t f = a / FRAME_SIZE;
+    if (f == 0 || f >= TOTAL_FRAMES) return 1;
+    if (frame_cow_refs[f] == 0) return 1;
+    if (frame_cow_refs[f] == 1) {
+        frame_cow_refs[f] = 0;
+        return 1;
+    }
+    frame_cow_refs[f]--;
+    return 0;
+}
+
 static void fp_mark_used(uint64_t frame_index) {
     if (frame_index >= TOTAL_FRAMES) return;
     uint64_t word = frame_index / 64, bit = frame_index % 64;
@@ -273,7 +300,10 @@ int frame_pool_is_reserved(uint64_t frame_index) {
 
 void frame_pool_reset(void) {
     for (size_t i = 0; i < (TOTAL_FRAMES / 64); i++) physical_memory_bitmap[i] = 0;
-    for (size_t i = 0; i < TOTAL_FRAMES; i++) frame_owner[i] = 0;
+    for (size_t i = 0; i < TOTAL_FRAMES; i++) {
+        frame_owner[i] = 0;
+        frame_cow_refs[i] = 0;
+    }
     frames_reserved = 0;
     reserved_below  = 0;
     reserved_above  = TOTAL_FRAMES;
@@ -555,6 +585,7 @@ static int free_raw_frame(void* addr) {
     // on why that's safe) so a freed frame never carries a stale owner
     // into whatever the next allocate_*() call reuses it for.
     frame_owner[frame_index] = (uint8_t)PARTITION_SYSTEM;
+    frame_cow_refs[frame_index] = 0;
     return 0;
 }
 

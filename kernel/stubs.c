@@ -14,6 +14,7 @@
 #include "process.h"
 #include "fault_report.h"
 #include "qemu_sls_mmu.h"
+#include "../arch/x86/user_paging.h"
 
 // ─── C-library string functions (freestanding replacements) ──────────────────
 
@@ -170,6 +171,13 @@ int handle_page_fault(unsigned long error_code, unsigned long saved_rip,
          * means a SIGSEGV handler is told the fault was at NULL. It is set
          * here, before any decision, so even the kill path leaves an accurate
          * record for the crash line. */
+        if (fcur && fcur->active &&
+            (error_code & 0x7u) == 0x7u &&
+            user_cow_handle_fault(fcur->cr3,
+                                  (uint64_t)faulting_address) == 1) {
+            /* A COW write fault is resolved in place: retry the store. */
+            return 0;
+        }
         if (fcur && fcur->active) {
             int fi;
             fcur->linux_cr2 = faulting_address;

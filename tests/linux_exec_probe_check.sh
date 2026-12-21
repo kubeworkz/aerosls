@@ -87,6 +87,28 @@ grep -qF 'E7LOOP-WAIT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
 grep -qF 'E7LOOP-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the fixture carries the sh-shaped loop completion marker" \
     || sbad "e7_exec_probe.S no longer checks loop completion"
+grep -qF 'E7COW-CHILD-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && grep -qF 'E7COW-PARENT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries the COW parent-write/child-view markers" \
+    || sbad "e7_exec_probe.S no longer checks COW parent/child isolation"
+grep -qF 'E7COW-UNMAP-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && grep -qF 'E7COW-UNMAP-PARENT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries the COW child-unmap/exit markers" \
+    || sbad "e7_exec_probe.S no longer checks COW child unmap and exit"
+cow_put_uses=$(grep -cF 'frame_pool_cow_put(' kernel/syscall_dispatch.c)
+if [ "$cow_put_uses" -ge 4 ] && \
+   grep -qF 'frame_pool_cow_put(' arch/x86/user_paging.c && \
+   grep -qF 'frame_pool_cow_put(' kernel/frame_pool.c; then
+    sok "munmap, brk, MAP_FIXED and teardown release COW leaves through frame_pool_cow_put"
+else
+    sbad "a user-leaf free path does not release COW-shared frames through frame_pool_cow_put"
+fi
+grep -qF 'USER_PTE_COW' arch/x86/user_paging.h arch/x86/user_paging.c \
+    && grep -qF 'user_cow_handle_fault' arch/x86/user_paging.c kernel/stubs.c \
+    && grep -qF 'frame_pool_cow_share' arch/x86/user_paging.c kernel/frame_pool.c \
+    && grep -qF 'LAB_PTE_COW' kernel/linux_abi.c \
+    && sok "fork uses COW leaves with a write-fault break path" \
+    || sbad "the COW page-sharing path is missing"
 grep -qF 'SYS_SLS_LINUX_SIG_FUTEX' kernel/process.h kernel/process.c kernel/syscall_dispatch.c user/proto/src/kabi.rs \
     && sok "the futex SIGCHLD wake syscall is wired in kernel and proto" \
     || sbad "SYS_SLS_LINUX_SIG_FUTEX is missing from kernel or proto"
@@ -295,6 +317,26 @@ if [ -n "$l1" ] && [ -n "$l2" ] && [ -n "$l3" ] && [ -n "$l4" ] && \
     ok "the sh-shaped loop ran its 3 children one at a time in order"
 else
     bad "sh-shaped loop ordering wrong ($loop_lines ok=$l7 end=$l8)"
+fi
+grep -aqF 'E7COW-CHILD-OK' "$LOG" && ok "the fork child kept the pre-fork view after the parent wrote" || bad "E7COW-CHILD-OK is missing"
+grep -aqF 'E7COW-PARENT-OK' "$LOG" && ok "the fork parent kept its write after the child wrote" || bad "E7COW-PARENT-OK is missing"
+lcowc=$(marker_lines 'E7COW-CHILD-OK' | sed -n '1p')
+lcowp=$(marker_lines 'E7COW-PARENT-OK' | sed -n '1p')
+if [ -n "$l7" ] && [ -n "$l8" ] && [ -n "$lcowc" ] && [ -n "$lcowp" ] && \
+   [ "$l7" -lt "$lcowc" ] && [ "$lcowc" -lt "$lcowp" ] && [ "$lcowp" -lt "$l8" ]; then
+    ok "the COW child and parent markers ran in order before E7EX-OK"
+else
+    bad "COW marker ordering wrong (loop=$l7 child=$lcowc parent=$lcowp end=$l8)"
+fi
+grep -aqF 'E7COW-UNMAP-CHILD' "$LOG" && ok "the fork child unmapped its shared page and printed its marker" || bad "E7COW-UNMAP-CHILD is missing"
+grep -aqF 'E7COW-UNMAP-PARENT-OK' "$LOG" && ok "the parent kept its page and stack after the child unmapped and exited" || bad "E7COW-UNMAP-PARENT-OK is missing"
+lcowuc=$(marker_lines 'E7COW-UNMAP-CHILD' | sed -n '1p')
+lcowup=$(marker_lines 'E7COW-UNMAP-PARENT-OK' | sed -n '1p')
+if [ -n "$lcowp" ] && [ -n "$lcowuc" ] && [ -n "$lcowup" ] && [ -n "$l8" ] && \
+   [ "$lcowp" -lt "$lcowuc" ] && [ "$lcowuc" -lt "$lcowup" ] && [ "$lcowup" -lt "$l8" ]; then
+    ok "the COW unmap child and parent markers ran in order before E7EX-OK"
+else
+    bad "COW unmap marker ordering wrong (cow=$lcowp unmapc=$lcowuc unmapp=$lcowup end=$l8)"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"

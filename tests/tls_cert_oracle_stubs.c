@@ -34,6 +34,8 @@ unsigned long object_catalog_count = 0;
  * semantics (the fault path bails out). */
 struct ProcessDescriptor;
 struct ProcessDescriptor *process_find_current(void) { return 0; }
+/* kernel/stubs.c's COW fault hook; the oracle has no page tables. */
+int user_cow_handle_fault(uint64_t cr3, uint64_t va) { (void)cr3; (void)va; return 0; }
 char stack_bottom[1], stack_top[1];
 /* mbedtls_ms_time comes from the real tls_platform.c now. */
 void kernel_serial_print(const char *s);

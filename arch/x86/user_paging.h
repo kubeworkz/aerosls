@@ -19,6 +19,10 @@
  * still find it while every Ring-3 access faults. Bits 9-11 are software-
  * available on a 4 KiB PTE. */
 #define USER_PTE_SOFT_NONE (1ULL << 9)
+/* P1-E COW fork: a PRESENT user 4 KiB leaf with this bit set is shared by
+ * more than one address space and write-protected in each. A write fault
+ * copies the frame for the faulting task, restores W, and clears the bit. */
+#define USER_PTE_COW       (1ULL << 10)
 // NX bit: bit 63. We define EXEC as absence of NX.
 #define USER_PTE_EXEC     0ULL          // no NX bit set = executable
 #define USER_PTE_NOEXEC   (1ULL << 63)  // NX bit set = non-executable
@@ -168,17 +172,22 @@ void user_invlpg(uint64_t vaddr);
 // PTEs. See the definition in user_paging.c for the full safety argument.
 void user_destroy_page_table(uint64_t pml4_phys);
 
-/* P1-E fork: eager deep copy of every present user mapping in src_pml4_phys
- * into a fresh address space (all leaf frames and intermediate tables are
- * new frames charged to partition_id; the kernel half is shared from
- * p4_table). Returns 0 and writes the new PML4 physical address to
+/* P1-E fork: COW clone of src_pml4_phys. The child gets new intermediate
+ * tables charged to partition_id, and shares every present user leaf with
+ * the parent; writable leaves are write-protected and marked USER_PTE_COW
+ * in both. Returns 0 and writes the new PML4 physical address to
  * *out_dst_pml4_phys on success, -1 on frame exhaustion or an unsupported
- * large-page user leaf (nothing usable is left behind on failure: the
- * caller destroys the partial table). Host tests stub this like
- * user_clone_page_table. */
+ * large-page user leaf (the parent is unchanged and the partial child
+ * table is destroyed). Host tests stub this like user_clone_page_table. */
 int user_fork_copy_address_space(uint64_t src_pml4_phys,
                                  uint32_t partition_id,
                                  uint64_t* out_dst_pml4_phys);
+
+/* P1-E COW fork: resolve a Ring-3 write fault on a COW leaf by installing a
+ * private writable copy in pml4_phys. Returns 1 when the fault was resolved
+ * (the faulting instruction can be retried), 0 when the leaf is not COW or
+ * no copy frame is available (the caller takes its normal fault path). */
+int user_cow_handle_fault(uint64_t pml4_phys, uint64_t faulting_address);
 
 /* P1-E exec: an empty user address space (fresh user half, kernel half shared
  * from p4_table), charged to partition_id. Returns the PML4 physical address

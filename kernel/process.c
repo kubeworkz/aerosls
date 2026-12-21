@@ -1103,11 +1103,13 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
     cap_resume_linux_sig(pd);   /* noreturn: sysret at the new entry */
 }
 
-/* ─── P1-E: fork, the eager-copy child ───────────────────────────────────
+/* ─── P1-E: fork, the COW child ──────────────────────────────────────────
  * Linux's fork creates a new process with a copy of the caller's address
- * space, and the child returns from the same syscall with rax = 0. This
- * kernel has no COW, so the copy is eager: every present user leaf is copied
- * into a fresh frame charged to the parent's partition. The child gets its
+ * space, and the child returns from the same syscall with rax = 0. The
+ * address space is cloned copy-on-write: only the child's page tables are
+ * new, every present user leaf is shared, and each writable leaf is
+ * write-protected in both address spaces with USER_PTE_COW until a store
+ * faults and copies that one frame. The child gets its
  * own thread group (one process, one address space), its own cap table with
  * one forward pair to the same sidecar, and a distinct name registered with
  * that sidecar through k_linux_fork_announce so its fd table, signal state

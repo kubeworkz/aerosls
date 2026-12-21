@@ -439,6 +439,15 @@ struct LinuxFdWritePlan linux_fd_write_plan(uint64_t num,
 #define LAB_PTE_FRAME    0x000FFFFFFFFFF000ULL
 #define LAB_PTE_SOFT     (1ULL << 9)  /* E7 §10.15: PRESENT, U=0,
                                        * soft-protected leaf */
+#define LAB_PTE_COW      (1ULL << 10) /* P1-E COW: writable leaf after
+                                       * breaking its shared mapping */
+
+/* P1-E COW fork: a kernel copy-in to a COW leaf must break the sharing
+ * before writing, or it would mutate the other address space's frame.
+ * Weak so host tests that link only linux_abi.c need no page-table stub;
+ * the kernel links the strong user_paging.c definition. */
+extern int user_cow_handle_fault(uint64_t pml4_phys,
+                                 uint64_t faulting_address) __attribute__((weak));
 
 /* The copy. Read-ONLY by construction: every level is checked before the
  * next pointer is followed, and nothing anywhere writes a table — the
@@ -484,6 +493,8 @@ static int lab_walk_leaf(uint64_t root, uint64_t va, uint64_t *leaf_out,
         if (!(e & LAB_PTE_USER) &&
             !(lvl == 3 && accept_soft && (e & LAB_PTE_SOFT)))
             return -LINUX_EFAULT;
+        /* A COW leaf is logically writable (the write breaks it first). */
+        if (require_rw && lvl == 3 && (e & LAB_PTE_COW)) e |= LAB_PTE_RW;
         if (require_rw && !(e & LAB_PTE_RW)) return -LINUX_EFAULT;
         leaf = e;
         if (lvl < 3) tbl = (const uint64_t *)(uintptr_t)(e & LAB_PTE_FRAME);
@@ -981,6 +992,12 @@ int linux_user_copy_in(const uint8_t *src, uint64_t root, uint64_t va,
         uint32_t i;
         uint8_t *dst;
         if (lab_walk_leaf_rw(root, v, &leaf) != 0) return -LINUX_EFAULT;
+        if (leaf & LAB_PTE_COW) {
+            if (!user_cow_handle_fault ||
+                user_cow_handle_fault(root, v) != 1)
+                return -LINUX_EFAULT;
+            if (lab_walk_leaf_rw(root, v, &leaf) != 0) return -LINUX_EFAULT;
+        }
         dst = (uint8_t *)(uintptr_t)((leaf & LAB_PTE_FRAME) + off);
         for (i = 0; i < take; i++) dst[i] = src[i];
         src += take;
