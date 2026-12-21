@@ -86,6 +86,66 @@ _start:
     mov     $.Lwait_ok_len, %edx
     syscall
 
+    /* vfork phase 1: the child delays before execve. The parent must stay
+     * blocked until exec, then resume with the child pid. */
+    mov     $58, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lvfork_exec_child
+    mov     %rax, %r12
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exec_parent(%rip), %rsi
+    mov     $.Lvfork_exec_parent_len, %edx
+    syscall
+    mov     $61, %eax
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0x700, %eax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exec_wait_ok(%rip), %rsi
+    mov     $.Lvfork_exec_wait_ok_len, %edx
+    syscall
+
+    /* vfork phase 2: the child exits without exec. The parent must stay
+     * blocked until the child exits, then resume with the child pid. */
+    mov     $58, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lvfork_exit_child
+    mov     %rax, %r12
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exit_parent(%rip), %rsi
+    mov     $.Lvfork_exit_parent_len, %edx
+    syscall
+    mov     $61, %eax
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0xB00, %eax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exit_wait_ok(%rip), %rsi
+    mov     $.Lvfork_exit_wait_ok_len, %edx
+    syscall
+
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lok(%rip), %rsi
@@ -229,6 +289,105 @@ _start:
     mov     $1, %edi
     syscall
 
+.Lvfork_exec_child:
+    sub     $128, %rsp
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exec_child_msg(%rip), %rsi
+    mov     $.Lvfork_exec_child_msg_len, %edx
+    syscall
+
+    /* Pause this child so an incorrectly unsuspended parent would get the
+     * CPU and print its marker before this child reaches execve. */
+    movq    $0, 64(%rsp)
+    movq    $1, 72(%rsp)              /* 1 second timeout */
+    movq    $0, 80(%rsp)
+    mov     $202, %eax                /* futex(WAIT_PRIVATE, timeout) */
+    lea     64(%rsp), %rdi
+    mov     $128, %esi
+    xor     %edx, %edx
+    lea     72(%rsp), %r10
+    syscall
+    cmp     $-110, %rax               /* -ETIMEDOUT */
+    je      .Lvfork_exec_delay_done
+    cmp     $-11, %rax                /* -EAGAIN (no other runnable) */
+    je      .Lvfork_exec_delay_done
+    jmp     .Lfail
+
+.Lvfork_exec_delay_done:
+    /* Same signal setup as the fork child so the second stage can check
+     * its post-exec state. */
+    mov     $0x1DECAF, %r12
+    mov     %r12, %rdi
+    mov     $218, %eax
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    movq    $524288, 64(%rsp)
+    mov     $14, %eax
+    xor     %edi, %edi
+    lea     64(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    mov     $200, %eax
+    mov     %r12, %rdi
+    mov     $20, %esi
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    lea     .Lalpha(%rip), %rax
+    mov     %rax, 8(%rsp)
+    lea     .Lbeta(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+
+    mov     $59, %eax
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lexec_fail(%rip), %rsi
+    mov     $.Lexec_fail_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $1, %edi
+    syscall
+
+.Lvfork_exit_child:
+    sub     $128, %rsp
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_exit_child_msg(%rip), %rsi
+    mov     $.Lvfork_exit_child_msg_len, %edx
+    syscall
+    /* Give an incorrectly unsuspended parent time to run and print first. */
+    movq    $0, 64(%rsp)
+    movq    $1, 72(%rsp)
+    movq    $0, 80(%rsp)
+    mov     $202, %eax
+    lea     64(%rsp), %rdi
+    mov     $128, %esi
+    xor     %edx, %edx
+    lea     72(%rsp), %r10
+    syscall
+    mov     $231, %eax                /* exit_group(11) */
+    mov     $11, %edi
+    syscall
+    jmp     .Lfail
+
 .Lfail:
     mov     $1, %eax
     mov     $1, %edi
@@ -251,6 +410,18 @@ _start:
 .Lexec_fail_len = . - .Lexec_fail
 .Lbadexec_ok:   .ascii "E7EX-BADEXEC-OK\n"
 .Lbadexec_ok_len = . - .Lbadexec_ok
+.Lvfork_exec_child_msg: .ascii "E7VF-EXEC-CHILD\n"
+.Lvfork_exec_child_msg_len = . - .Lvfork_exec_child_msg
+.Lvfork_exec_parent: .ascii "E7VF-EXEC-PARENT\n"
+.Lvfork_exec_parent_len = . - .Lvfork_exec_parent
+.Lvfork_exec_wait_ok: .ascii "E7VF-EXEC-WAIT-OK\n"
+.Lvfork_exec_wait_ok_len = . - .Lvfork_exec_wait_ok
+.Lvfork_exit_child_msg: .ascii "E7VF-EXIT-CHILD\n"
+.Lvfork_exit_child_msg_len = . - .Lvfork_exit_child_msg
+.Lvfork_exit_parent: .ascii "E7VF-EXIT-PARENT\n"
+.Lvfork_exit_parent_len = . - .Lvfork_exit_parent
+.Lvfork_exit_wait_ok: .ascii "E7VF-EXIT-WAIT-OK\n"
+.Lvfork_exit_wait_ok_len = . - .Lvfork_exit_wait_ok
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

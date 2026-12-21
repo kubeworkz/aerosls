@@ -3,9 +3,10 @@
 //! The sidecar stages `fixtures/e7_exec_stage.elf` into the VFS and spawns
 //! `fixtures/e7_exec_probe.flat` through the real Linux create path. The
 //! first stage forks; the child calls execve with argv and envp; the parent
-//! waits with wait4 and requires exit status 7. The second stage checks its
-//! initial stack (argc, argv[1], argv[2], two envp strings), prints
-//! E7EX-STAGE-OK, and exits with status 7.
+//! waits with wait4 and requires exit status 7. It then checks vfork parent
+//! suspension through child exec and through child exit without exec. The
+//! second stage checks its initial stack (argc, argv[1], argv[2], two envp
+//! strings), prints E7EX-STAGE-OK, and exits with status 7.
 
 use aerosls_proto::manifest::{
     build_manifest, crc32, ArgEnv, Bootstrap, Budget, Cpu, Image, Limits,

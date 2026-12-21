@@ -20,6 +20,10 @@
 /* In-file prototype: the definition lives far below, and P1-A's lease
  * retirement removed the declaration block it used to sit beside. */
 struct ProcessDescriptor* process_find_current(void);
+static void linux_park_return_frame(struct ProcessDescriptor* pd, uint64_t rax,
+                                    uint64_t rip);
+static int linux_vfork_wake_parent(uint32_t parent_pid, uint32_t child_pid,
+                                   const char* why);
 
 /* E7_SELFKILL: the gate's deferred-kill arm (`make x86-iso-e3 E7_SELFKILL=1`,
  * never a shipped build). The Makefile puts the define in AB_DEFS, so it is
@@ -121,6 +125,7 @@ static void proc_clear_resume_state(struct ProcessDescriptor* pd) {
         pc[i] = 0;
     pd->park_req       = 0;
     pd->park_syscall   = 0;
+    pd->vfork_parent_pid = 0;
     pd->waiting_chan   = CAP_NONE;
     pd->waiting_nchans = 0;
     pd->waiting_deadline = 0;
@@ -1082,6 +1087,13 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
     kernel_serial_printf(
         "[E7] execve: pid=%u entry=0x%lx rsp=0x%lx image=%u bytes\n",
         pd->pid, (unsigned long)info.entry, (unsigned long)rsp, len);
+    /* P1-E vfork: a successful exec ends the parent's suspension. Log the
+     * exec line first so the serial order is child exec, then parent wake. */
+    if (pd->vfork_parent_pid != 0) {
+        uint32_t vfp = pd->vfork_parent_pid;
+        pd->vfork_parent_pid = 0;
+        (void)linux_vfork_wake_parent(vfp, pd->pid, "exec");
+    }
     cap_resume_linux_sig(pd);   /* noreturn: sysret at the new entry */
 }
 
@@ -1120,7 +1132,8 @@ static void fork_child_name(char* out, size_t outsz, const char* parent,
 }
 
 int linux_fork_process(struct ProcessDescriptor* parent,
-                       uint64_t parent_rip, uint32_t* out_pid) {
+                       uint64_t parent_rip, uint32_t vfork_parent_pid,
+                       uint32_t* out_pid) {
     struct LinuxThreadGroup* pg;
     struct ProcessDescriptor* child = 0;
     uint64_t new_cr3 = 0;
@@ -1167,6 +1180,7 @@ int linux_fork_process(struct ProcessDescriptor* parent,
     child->user_rsp = proc_read_user_rsp();
     child->owner_uid = parent->owner_uid;
     child->parent_pid = parent->tgid;
+    child->vfork_parent_pid = vfork_parent_pid;
     child->partition_id = parent->partition_id;
     child->priority = parent->priority;
     child->personality = PROC_PERSONALITY_LINUX;
@@ -1648,6 +1662,12 @@ static int linux_descriptor_release(struct ProcessDescriptor* pd) {
      * and a last thread destroys it after linux_group_release_all(). */
     linux_thread_exit_glue(pd);
     linux_stack_maybe_report(pd, "exit");
+    /* P1-E vfork: a child that exits without exec ends the parent's wait. */
+    if (pd->vfork_parent_pid != 0) {
+        uint32_t vfp = pd->vfork_parent_pid;
+        pd->vfork_parent_pid = 0;
+        (void)linux_vfork_wake_parent(vfp, pd->pid, "exit");
+    }
     proc_clear_resume_state(pd);
     /* E7 TG-1 I3: a departing thread cannot still be a futex waiter. A block
      * is only reachable while the descriptor is BLOCKED, so this is the
@@ -1895,6 +1915,11 @@ static void linux_group_release_all(struct LinuxThreadGroup* g) {
          * through linux_descriptor_release() spent them even earlier, which
          * is the no-op the consumption rule buys. */
         linux_stack_maybe_report(pd, "exit");
+        if (pd->vfork_parent_pid != 0) {
+            uint32_t vfp = pd->vfork_parent_pid;
+            pd->vfork_parent_pid = 0;
+            (void)linux_vfork_wake_parent(vfp, pd->pid, "exit");
+        }
         proc_clear_resume_state(pd);
         proc_free_syscall_stack(pd);
         pd->state = PROC_ZOMBIE;
@@ -2701,6 +2726,7 @@ static void proc_strand_diag_tick(void) {
                         pd->resume_control);
         int strand_b = !paused && !pd->is_control_plane &&
                        pd->state == PROC_BLOCKED &&
+                       pd->park_syscall != SYS_LINUX_VFORK_RESUME &&
                        pd->waiting_nchans == 0 &&
                        pd->waiting_chan == CAP_NONE &&
                        pd->waiting_deadline == 0;
@@ -3197,6 +3223,33 @@ static void linux_park_return_frame(struct ProcessDescriptor* pd, uint64_t rax,
     pd->user_rsp      = p->user_rsp;
 }
 
+/* P1-E vfork: resume a parent parked in linux_vfork_block(). The parent
+ * gets the child pid in rax and returns to the instruction after vfork's
+ * `syscall`, exactly like the futex deadline/wake resume. Called after the
+ * kernel accepts the child's exec image, or when the child leaves without
+ * exec. Returns 1 if a parked parent was resumed. */
+static int linux_vfork_wake_parent(uint32_t parent_pid, uint32_t child_pid,
+                                   const char* why) {
+    if (parent_pid == 0 || child_pid == 0) return 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        struct ProcessDescriptor* pd = &proc_table[i];
+        if (!pd->active || pd->pid != parent_pid) continue;
+        if (pd->state != PROC_BLOCKED ||
+            pd->park_syscall != SYS_LINUX_VFORK_RESUME)
+            return 0;
+        linux_park_return_frame(pd, (uint64_t)child_pid,
+                                pd->park_ctx.rcx);
+        pd->park_syscall = 0;
+        pd->park_req = 0;
+        pd->state = PROC_SUSPENDED;
+        kernel_serial_printf(
+            "[E7] vfork resume: parent=%u child=%u after %s\n",
+            parent_pid, child_pid, why ? why : "event");
+        return 1;
+    }
+    return 0;
+}
+
 static int linux_futex_resume_thread(uint32_t tid, int32_t result) {
     for (int i = 0; i < PROC_MAX; i++) {
         struct ProcessDescriptor* pd = &proc_table[i];
@@ -3309,6 +3362,37 @@ int linux_futex_block(struct ProcessDescriptor* cur, uint32_t group_id,
         (unsigned long)deadline);
     kernel_switch_next(next);   /* noreturn */
     return -LINUX_EAGAIN;       /* unreachable */
+}
+
+/* P1-E vfork: park the calling parent until the child execs or exits. The
+ * child was just created and is runnable, so it runs next. Capture the
+ * syscall-entry registers now: the wake rebuilds a ring-3 return frame with
+ * rax = child pid and the instruction after `syscall` as RIP. */
+int linux_vfork_block(struct ProcessDescriptor* parent, uint32_t child_pid) {
+    struct ProcessDescriptor* next;
+
+    if (!parent || child_pid == 0) return 0;
+    proc_capture_entry_regs(&parent->park_ctx);
+    parent->park_req = 0;
+    parent->park_syscall = SYS_LINUX_VFORK_RESUME;
+    parent->state = PROC_BLOCKED;
+
+    next = pick_next_runnable();
+    if (!next || next == parent) {
+        /* The child is runnable by construction, so this is defensive only:
+         * leave the parent running rather than strand it with no switch. */
+        parent->park_syscall = 0;
+        parent->state = PROC_RUNNING;
+        kernel_serial_printf(
+            "[E7] vfork: parent %u could not park for child %u\n",
+            parent->pid, child_pid);
+        return 0;
+    }
+    kernel_serial_printf(
+        "[E7] vfork: parent %u parked until child %u execs or exits\n",
+        parent->pid, child_pid);
+    kernel_switch_next(next);   /* noreturn */
+    return 0;                   /* unreachable */
 }
 
 /* E7 P1-A: the group-wide forward lease is GONE. It existed because the

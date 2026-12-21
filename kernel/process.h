@@ -382,6 +382,9 @@ struct ProcessDescriptor {
      * is set_robust_list's (273) head and takes the same path. Both are
      * re-stamped rather than inherited: proc_clear_resume_state() zeroes them
      * so a reused slot never writes its predecessor's word or walks its list. */
+    uint32_t   vfork_parent_pid;      /* P1-E: nonzero when this child was
+                                       * made by vfork and its parent is parked
+                                       * until this child execs or exits. */
     uint64_t   linux_clear_tid;
     uint64_t   linux_robust_list;
     /* P1-A: this thread's OWN forward pair. The group owns one pair and the
@@ -784,7 +787,13 @@ __attribute__((noreturn)) void linux_thread_exit(struct ProcessDescriptor* pd,
  * The child is schedulable before this returns; the caller's rax becomes the
  * child pid while the child's synthetic context returns 0 from the same RIP. */
 int linux_fork_process(struct ProcessDescriptor* parent,
-                       uint64_t parent_rip, uint32_t* out_pid);
+                       uint64_t parent_rip, uint32_t vfork_parent_pid,
+                       uint32_t* out_pid);
+/* P1-E vfork parent suspension: park the calling parent until the child
+ * with child_pid execs (linux_exec_apply) or exits (descriptor release).
+ * On success this never returns; the child runs and the parent wakes later
+ * with rax = child_pid. Returns 0 only if no switch target exists. */
+int linux_vfork_block(struct ProcessDescriptor* parent, uint32_t child_pid);
 
 /* P1-E execve: apply a compact ELF64 image to the calling task. Builds a new
  * address space, maps the image, builds the argv/envp/auxv stack from the

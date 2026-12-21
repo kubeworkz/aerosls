@@ -171,7 +171,7 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * because the wrmsr is the dangerous half. */
 #define LINUX_CLONE           56u            /* E7 TG-1 I2: kernel-local clone */
 #define LINUX_FORK            57u            /* P1-E: eager-copy process fork */
-#define LINUX_VFORK           58u            /* P1-E: fork, parent suspension deferred */
+#define LINUX_VFORK           58u            /* P1-E: fork; parent parks until the child execs or exits */
 #define LINUX_EXECVE          59u            /* P1-E: replace the calling image */
 #define LINUX_WAIT4           61u            /* P1-E: wait4, sidecar child table */
 #define LINUX_WAITID          247u           /* P1-E: waitid, siginfo reply */
@@ -1095,6 +1095,10 @@ void linux_syscall_describe(struct SLSLinuxSyscallRequest *req,
  * Distinct from LINR because cap_maybe_handoff and the resume arm must not
  * treat this park as an in-flight forward. */
 #define SYS_LINUX_LEASE_RESUME 0x4C4C5345u /* "LLSE" */
+/* P1-E vfork: park_syscall while a parent waits for its child to exec or
+ * exit. The wake builds a ring-3 return frame with rax = child pid, so the
+ * resumed parent sees vfork's normal return value without re-running a trap. */
+#define SYS_LINUX_VFORK_RESUME 0x4C564652u /* "LVFR" */
 
 /* 1 iff a trap at the resume sentinel may be treated as the resume re-run of
  * an in-flight forward: the personality takes the branch AND the arm is set.

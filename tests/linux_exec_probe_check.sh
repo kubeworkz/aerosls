@@ -48,9 +48,18 @@ grep -qF 'E7EX-PEND-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
 grep -qF 'E7EX-BADEXEC-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the first stage checks a failed execve leaves state unchanged" \
     || sbad "e7_exec_probe.S no longer checks the failed execve path"
+grep -qF 'E7VF-EXEC-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the first stage checks vfork parent suspension through exec" \
+    || sbad "e7_exec_probe.S no longer checks vfork through exec"
+grep -qF 'E7VF-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the first stage checks vfork parent suspension through exit" \
+    || sbad "e7_exec_probe.S no longer checks vfork through exit"
 grep -qF 'LINUX_EXEC_COMMIT_TAG' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
     && sok "exec cleanup is gated on the kernel commit tag" \
     || sbad "the kernel commit tag for exec cleanup is missing"
+grep -qF 'SYS_LINUX_VFORK_RESUME' kernel/linux_abi.h kernel/process.c kernel/syscall_dispatch.c \
+    && sok "vfork parent suspension uses its kernel park state" \
+    || sbad "the vfork parent park state is missing"
 grep -qF 'pub mod e7_exec_probe;' user/sidecar/src/lib.rs \
     && sok "the sidecar declares the exec-probe module" \
     || sbad "user/sidecar/src/lib.rs does not declare e7_exec_probe"
@@ -120,6 +129,8 @@ done
 fails=0
 ok()  { echo "ok:   $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
+line_of() { grep -anF -- "$1" "$LOG" | head -n1 | cut -d: -f1; }
+resume_line() { grep -anF 'vfork resume:' "$LOG" | grep -F -- "$1" | head -n1 | cut -d: -f1; }
 
 [ "$saw" -eq 1 ] || {
     echo "FAIL: the exec probe did not reach E7EX-OK in 300s"
@@ -138,6 +149,30 @@ grep -aqF 'E7EX-IGN-OK' "$LOG" && ok "the ignored SIGUSR2 disposition survived e
 grep -aqF 'E7EX-MASK-OK' "$LOG" && ok "the blocked signal mask survived exec" || bad "E7EX-MASK-OK is missing"
 grep -aqF 'E7EX-PEND-OK' "$LOG" && ok "the pending signal survived exec" || bad "E7EX-PEND-OK is missing"
 grep -aqF 'E7EX-BADEXEC-OK' "$LOG" && ok "a failed execve left descriptors and signal state unchanged" || bad "E7EX-BADEXEC-OK is missing"
+grep -aqF 'E7VF-EXEC-CHILD' "$LOG" && ok "the vfork exec child printed before exec" || bad "E7VF-EXEC-CHILD is missing"
+grep -aqF 'E7VF-EXEC-PARENT' "$LOG" && ok "the vfork exec parent resumed" || bad "E7VF-EXEC-PARENT is missing"
+grep -aqF 'E7VF-EXEC-WAIT-OK' "$LOG" && ok "the vfork exec parent reaped status 7" || bad "E7VF-EXEC-WAIT-OK is missing"
+grep -aqF 'E7VF-EXIT-CHILD' "$LOG" && ok "the vfork exit child printed before exit" || bad "E7VF-EXIT-CHILD is missing"
+grep -aqF 'E7VF-EXIT-PARENT' "$LOG" && ok "the vfork exit parent resumed" || bad "E7VF-EXIT-PARENT is missing"
+grep -aqF 'E7VF-EXIT-WAIT-OK' "$LOG" && ok "the vfork exit parent reaped status 11" || bad "E7VF-EXIT-WAIT-OK is missing"
+lexec=$(line_of 'E7VF-EXEC-CHILD')
+rexec=$(resume_line 'after exec')
+pexec=$(line_of 'E7VF-EXEC-PARENT')
+if [ -n "$lexec" ] && [ -n "$rexec" ] && [ -n "$pexec" ] && \
+   [ "$lexec" -lt "$rexec" ] && [ "$rexec" -lt "$pexec" ]; then
+    ok "the vfork parent stayed blocked until the child exec"
+else
+    bad "vfork parent was not suspended until exec (child=$lexec resume=$rexec parent=$pexec)"
+fi
+lexit=$(line_of 'E7VF-EXIT-CHILD')
+rexit=$(resume_line 'after exit')
+pexit=$(line_of 'E7VF-EXIT-PARENT')
+if [ -n "$lexit" ] && [ -n "$rexit" ] && [ -n "$pexit" ] && \
+   [ "$lexit" -lt "$rexit" ] && [ "$rexit" -lt "$pexit" ]; then
+    ok "the vfork parent stayed blocked until the child exit"
+else
+    bad "vfork parent was not suspended until exit (child=$lexit resume=$rexit parent=$pexit)"
+fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"
 if grep -aqF 'E7EX-FAIL' "$LOG"; then bad "the probe reported E7EX-FAIL"; else ok "no E7EX-FAIL marker"; fi

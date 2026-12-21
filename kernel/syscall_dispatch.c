@@ -723,18 +723,22 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 /* P1-E: fork/vfork are kernel-local process creation. The
                  * child is born with a copied address space and returns 0
                  * from this same RIP; the parent receives the child pid in
-                 * rax. vfork uses the same eager copy in this first slice:
-                 * the parent suspension until exec/exit is not yet wired. */
+                 * rax. vfork uses the same eager copy and then parks the
+                 * parent until the child execs or exits; the wake delivers
+                 * the child pid as the parent's vfork return value. */
                 if (num == LINUX_FORK || num == LINUX_VFORK) {
                     uint64_t parent_rip = 0;
                     uint32_t child_pid = 0;
+                    int is_vfork = (num == LINUX_VFORK);
                     int frc;
                     if (!proc_read_linux_return_rip(&parent_rip)) {
                         kernel_serial_printf(
                             "[E7] fork refused: no syscall entry capture\n");
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
                     }
-                    frc = linux_fork_process(cur, parent_rip, &child_pid);
+                    frc = linux_fork_process(cur, parent_rip,
+                                             is_vfork ? cur->pid : 0u,
+                                             &child_pid);
                     if (frc != 0) {
                         kernel_serial_printf(
                             "[E7] fork refused: %s (%d)\n",
@@ -742,6 +746,8 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                                  : "invalid fork state", frc);
                         return (uint64_t)(int64_t)frc;
                     }
+                    if (is_vfork)
+                        (void)linux_vfork_block(cur, child_pid);
                     return (uint64_t)child_pid;
                 }
                 if (num == LINUX_EXIT) {
