@@ -462,11 +462,11 @@ int main(void)
     CHECK(LINUX_STAGE_DESC_BYTES == 16u &&
               LINUX_STAGE_DESC_MAGIC == 0x534C5345u &&
               LINUX_STAGE_RELEASE_TAG == 0x4C53524Cull &&
-              LINUX_EXEC_IMAGE_CAP == 524288u &&
+              LINUX_EXEC_IMAGE_CAP == 1048576u &&
               LINUX_MMAP_FILE_CAP == 1048576u &&
               LINUX_STAGE_MMAP == 8u,
           "the stage descriptor constants are the twin of the sidecar's: "
-          "      16 bytes, SLSE magic, LSRL release tag, 512 KiB exec / "
+          "      16 bytes, SLSE magic, LSRL release tag, 1 MiB exec / "
           "      1 MiB file-mmap caps");
     {   uint8_t d[16] = { 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
                          0x34, 0x12, 0x00, 0x00, 0x45, 0x53, 0x4C, 0x53 };

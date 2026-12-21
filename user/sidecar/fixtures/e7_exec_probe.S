@@ -10,7 +10,8 @@
  * Markers: E7EX-START, E7EX-WAIT-OK, E7LOOP-CHILD, E7LOOP-WAIT-OK,
  * E7LOOP-OK, E7COW-CHILD-OK, E7COW-PARENT-OK, E7COW-UNMAP-CHILD,
  * E7COW-UNMAP-PARENT-OK, E7COW-STRESS-CHILD, E7COW-STRESS-PARENT-OK,
- * E7DYN-WAIT-OK, E7DYN-EXEC-FAIL, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ * E7DYN-WAIT-OK, E7DYN-EXEC-FAIL, E7STD-WAIT-OK, E7STD-EXEC-FAIL,
+ * E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
  */
     .text
     .globl _start
@@ -560,7 +561,7 @@ _start:
     lea     .Ldyn_wait_msg(%rip), %rsi
     mov     $.Ldyn_wait_msg_len, %edx
     syscall
-    jmp     .Ldyn_done
+    jmp     .Lstd_phase
 
 .Ldyn_child:
     sub     $32, %rsp
@@ -577,6 +578,54 @@ _start:
     mov     $1, %edi
     lea     .Ldyn_fail_msg(%rip), %rsi
     mov     $.Ldyn_fail_msg_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $2, %edi
+    syscall
+
+.Lstd_phase:
+    /* M2 standard /lib interpreter path: fork, the child execs the PIE main
+     * whose PT_INTERP is /lib/ld-musl-x86_64.so.1, the parent waits for
+     * exit status 0 and prints E7STD-WAIT-OK. */
+    mov     $57, %eax                 /* fork */
+    syscall
+    test    %rax, %rax
+    jz      .Lstd_child
+    js      .Lfail
+    mov     %rax, %r12                /* child pid */
+    mov     $61, %eax                 /* wait4(pid, &status, 0, NULL) */
+    mov     %r12, %rdi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax                /* reaped the waited child */
+    jne     .Lfail
+    mov     (%rsp), %eax              /* raw status: WIFEXITED, exit 0 */
+    test    %eax, %eax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lstd_wait_msg(%rip), %rsi
+    mov     $.Lstd_wait_msg_len, %edx
+    syscall
+    jmp     .Ldyn_done
+
+.Lstd_child:
+    sub     $32, %rsp
+    lea     .Lstd_main_path(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    mov     $59, %eax                 /* execve("/tmp/e7-std/main", argv, envp) */
+    lea     .Lstd_main_path(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     8(%rsp), %rdx
+    syscall
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lstd_fail_msg(%rip), %rsi
+    mov     $.Lstd_fail_msg_len, %edx
     syscall
     mov     $231, %eax
     mov     $2, %edi
@@ -1148,6 +1197,11 @@ _start:
 .Ldyn_fail_msg: .ascii "E7DYN-EXEC-FAIL\n"
 .Ldyn_fail_msg_len = . - .Ldyn_fail_msg
 .Ldyn_main_path: .asciz "/tmp/e7-dyn/main"
+.Lstd_wait_msg: .ascii "E7STD-WAIT-OK\n"
+.Lstd_wait_msg_len = . - .Lstd_wait_msg
+.Lstd_fail_msg: .ascii "E7STD-EXEC-FAIL\n"
+.Lstd_fail_msg_len = . - .Lstd_fail_msg
+.Lstd_main_path: .asciz "/tmp/e7-std/main"
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

@@ -415,8 +415,8 @@ const E_2BIG: i32 = -36;       /* CAP_E2BIG -> -E2BIG */
 const LINUX_EXECVE: u64 = 59;
 const LINUX_STAGE_RELEASE_TAG: u64 = 0x4C53524C; /* "LSRL" */
 pub const LINUX_STAGE_ARENA_BYTES: usize = 1024 * 1024;
-const LINUX_EXEC_IMAGE_CAP: usize = 524288;
-const LINUX_EXEC_FILE_MAX: usize = 524288;
+const LINUX_EXEC_IMAGE_CAP: usize = 1048576;
+const LINUX_EXEC_FILE_MAX: usize = 1048576;
 const LINUX_MMAP_FILE_CAP: usize = 1048576;
 const LINUX_STAGE_DESC_BYTES: usize = 16;
 const LINUX_STAGE_DESC_MAGIC: u32 = 0x534C5345; /* "SLSE" */
@@ -6498,6 +6498,9 @@ mod tests {
         let n = exec_pack_elf(stage, &mut out).expect("pack e7_exec_stage");
         assert!(n >= 64 && n <= LINUX_EXEC_IMAGE_CAP, "stage packed len {}", n);
         assert_eq!(ex_rd64(&out, 24), 0x400000);
+        assert_eq!(LINUX_EXEC_IMAGE_CAP, 1024 * 1024);
+        assert_eq!(LINUX_EXEC_FILE_MAX, 1024 * 1024);
+        assert_eq!(LINUX_STAGE_ARENA_BYTES, 1024 * 1024);
         let d = stage_desc(0x1122_3344_5566_7788, 0x1234);
         assert_eq!(&d[0..8], &0x1122_3344_5566_7788u64.to_le_bytes());
         assert_eq!(&d[8..12], &0x1234u32.to_le_bytes());
@@ -6511,10 +6514,16 @@ mod tests {
         let main = include_bytes!("../fixtures/e7_dyn_main.elf");
         let ldso = include_bytes!("../fixtures/e7_dyn_ldso.elf");
         let lib = include_bytes!("../fixtures/e7_dyn_lib.elf");
+        let libgnu = include_bytes!("../fixtures/e7_dyn_libgnu.elf");
+        let std_main = include_bytes!("../fixtures/e7_std_main.elf");
         assert_eq!(ex_rd16(main, 16), 3, "main is ET_DYN");
+        assert_eq!(ex_rd16(std_main, 16), 3, "std main is ET_DYN");
         assert_eq!(ex_rd16(ldso, 16), 3, "ld.so is ET_DYN");
         assert_eq!(ex_rd16(lib, 16), 3, "lib.so is ET_DYN");
+        assert_eq!(ex_rd16(libgnu, 16), 3, "libgnu.so is ET_DYN");
         assert_eq!(exec_interp_path(main).unwrap(), Some(&b"/tmp/e7-dyn/ld.so"[..]));
+        assert_eq!(exec_interp_path(std_main).unwrap(),
+                   Some(&b"/lib/ld-musl-x86_64.so.1"[..]));
         assert_eq!(exec_interp_path(ldso).unwrap(), None);
         assert_eq!(exec_interp_path(lib).unwrap(), None);
         let mut out = vec![0u8; LINUX_EXEC_IMAGE_CAP];
@@ -6526,6 +6535,8 @@ mod tests {
                 LINUX_EXEC_IMAGE_CAP);
         let mut libout = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         assert!(exec_pack_elf(lib, &mut libout).is_ok());
+        assert!(exec_pack_elf(libgnu, &mut libout).is_ok());
+        assert!(exec_pack_elf(std_main, &mut libout).is_ok());
         let mut bad = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         assert_eq!(exec_pack_elf(b"not an elf", &mut bad), Err(E_NOEXEC));
     }

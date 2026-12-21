@@ -10,7 +10,8 @@
 //! 2. `boot()` connects the block cache to the ramdisk channel and
 //!    handshakes (`RD_INFO` — the device geometry is fixed here);
 //! 3. mounts `/` (aerofs-lite, superblock validated through the cache),
-//!    `/dev` (the console + `/dev/null`), and `/tmp` (ramfs);
+//!    `/dev` (the console + `/dev/null`), `/tmp` (ramfs), and `/lib`
+//!    (ramfs: the standard interpreter and shared-library layout);
 //! 4. installs the built-in applet registry, spawns init — the boot script
 //!    runner (`applets::init`, which executes `/etc/init.rc`, one forked
 //!    child per command) — as task 0's program, and opens `/dev/console` on
@@ -284,6 +285,10 @@ pub fn boot<K: Kernel, A: BufferAlloc>(
     vfs.mount_devfs("/dev", console.clone())
         .map_err(BootErr::Mount)?;
     vfs.mount_ramfs("/tmp").map_err(BootErr::Mount)?;
+    // Standard interpreter layout: real musl binaries ask for
+    // /lib/ld-musl-x86_64.so.1. The root aerofs image is read-only, so /lib
+    // gets its own writable ramfs mount beside /tmp.
+    vfs.mount_ramfs("/lib").map_err(BootErr::Mount)?;
 
     // 4. System applets, with console stdio on fds 0,1,2.
     let mut proc = ProcManager::new(vfs);

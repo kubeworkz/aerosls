@@ -12,8 +12,13 @@
 //! argv[2], two envp strings), prints E7EX-STAGE-OK, and exits with status 7.
 //! The probe's last phase forks, execs the dynamically linked PIE fixture
 //! /tmp/e7-dyn/main (ET_DYN + PT_INTERP /tmp/e7-dyn/ld.so), the guest ld.so
-//! relocates the main image and loads /tmp/e7-dyn/lib.so, and the parent
-//! waits for exit status 0 (E7DYN-WAIT-OK).
+//! relocates the main image and loads /tmp/e7-dyn/lib.so, then follows the
+//! main DT_RUNPATH to open /tmp/e7-dyn/lib2/libgnu.so with old open and
+//! fstat, maps its multiple PT_LOAD segments and resolves gnu_answer via
+//! DT_GNU_HASH. The parent waits for exit status 0 (E7DYN-WAIT-OK). It then
+//! forks and execs /tmp/e7-std/main, whose PT_INTERP is the standard musl
+//! path /lib/ld-musl-x86_64.so.1, staged there with the same guest ld.so,
+//! and waits for exit status 0 (E7STD-WAIT-OK).
 
 use aerosls_proto::manifest::{
     build_manifest, crc32, ArgEnv, Bootstrap, Budget, Cpu, Image, Limits,
@@ -28,6 +33,8 @@ static STAGE: &[u8] = include_bytes!("../fixtures/e7_exec_stage.elf");
 static DYN_MAIN: &[u8] = include_bytes!("../fixtures/e7_dyn_main.elf");
 static DYN_LDSO: &[u8] = include_bytes!("../fixtures/e7_dyn_ldso.elf");
 static DYN_LIB: &[u8] = include_bytes!("../fixtures/e7_dyn_lib.elf");
+static DYN_LIBGNU: &[u8] = include_bytes!("../fixtures/e7_dyn_libgnu.elf");
+static STD_MAIN: &[u8] = include_bytes!("../fixtures/e7_std_main.elf");
 
 pub const PROBE_NAME: &str = "e7.exec.probe.0";
 pub const PROBE_RESERVE: u64 = 64 * 1024;
@@ -37,6 +44,11 @@ const DYN_DIR: &str = "/tmp/e7-dyn";
 const DYN_MAIN_PATH: &str = "/tmp/e7-dyn/main";
 const DYN_LDSO_PATH: &str = "/tmp/e7-dyn/ld.so";
 const DYN_LIB_PATH: &str = "/tmp/e7-dyn/lib.so";
+const DYN_GNU_DIR: &str = "/tmp/e7-dyn/lib2";
+const DYN_GNU_PATH: &str = "/tmp/e7-dyn/lib2/libgnu.so";
+const STD_DIR: &str = "/tmp/e7-std";
+const STD_MAIN_PATH: &str = "/tmp/e7-std/main";
+const STD_INTERP_PATH: &str = "/lib/ld-musl-x86_64.so.1";
 
 const IMAGE_VBASE: u64 = 0x4000_0000_0000;
 const HEAP_GUARD_BYTES: u64 = 4096;
@@ -86,9 +98,20 @@ pub fn stage<K: Kernel, A: BufferAlloc>(
         Ok(()) | Err(Errno::EExist) => {}
         Err(e) => return Err(e),
     }
+    match vfs.mkdir(task, DYN_GNU_DIR, 0o755) {
+        Ok(()) | Err(Errno::EExist) => {}
+        Err(e) => return Err(e),
+    }
+    match vfs.mkdir(task, STD_DIR, 0o755) {
+        Ok(()) | Err(Errno::EExist) => {}
+        Err(e) => return Err(e),
+    }
     stage_file(vfs, task, DYN_LDSO_PATH, DYN_LDSO)?;
     stage_file(vfs, task, DYN_MAIN_PATH, DYN_MAIN)?;
     stage_file(vfs, task, DYN_LIB_PATH, DYN_LIB)?;
+    stage_file(vfs, task, DYN_GNU_PATH, DYN_LIBGNU)?;
+    stage_file(vfs, task, STD_INTERP_PATH, DYN_LDSO)?;
+    stage_file(vfs, task, STD_MAIN_PATH, STD_MAIN)?;
     Ok(())
 }
 

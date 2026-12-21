@@ -788,9 +788,11 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 /* File-backed mmap: the 16-byte reply payload is a stage descriptor naming
  * bytes the sidecar placed in its identity-mapped stage arena. */
 #define LINUX_STAGE_MMAP     8u
-/* P1-E execve: compact image bytes that fit one channel message beside the
- * 72-byte header (CAP_MSG_MAX_PAYLOAD 4096 - 72 = 4024; 3900 leaves slack). */
-#define LINUX_EXEC_IMAGE_CAP 524288u  /* 512 KiB: staged by physical pointer */
+/* P1-E execve: compact image staged in the sidecar arena and mapped by
+ * physical pointer; the reply carries a 16-byte stage descriptor. 1 MiB
+ * covers a measured musl 1.2.5 ld.so (649,832-byte file, 644,716-byte
+ * packed container). */
+#define LINUX_EXEC_IMAGE_CAP 1048576u /* 1 MiB: staged by physical pointer */
 #define LINUX_MMAP_FILE_CAP   1048576u /* 1 MiB: file-backed mmap stage cap */
 #define LINUX_STAGE_DESC_BYTES 16u
 #define LINUX_STAGE_DESC_MAGIC 0x534C5345u /* "SLSE": {u64 kaddr,u32 len,u32 magic} */

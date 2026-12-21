@@ -12,6 +12,7 @@ use aerosls_vfs::aerofs::ImageBuilder;
 /// Minimum contents:
 /// - `/etc/init.rc` — boot script (run by the `init` applet)
 /// - `/bin/` directory (for future applets)
+/// - `/lib` directory (mounted as ramfs by the sidecar for interpreters)
 /// - `/tmp` directory (mounted as ramfs by the sidecar)
 /// - `/root` directory (the shell's HOME)
 ///
@@ -25,6 +26,7 @@ pub fn build_rootfs(quiet: bool) -> Vec<u8> {
     // Root directory structure
     b.add_dir("/etc", 0o755);
     b.add_dir("/bin", 0o755);
+    b.add_dir("/lib", 0o755);
     b.add_dir("/tmp", 0o755);
     b.add_dir("/dev", 0o755);
     b.add_dir("/root", 0o755);

@@ -7,8 +7,14 @@
  * reservation followed by page-aligned MAP_PRIVATE|MAP_FIXED file maps of
  * each PT_LOAD segment with the segment's own protections. It then applies
  * the library's RELA relocations, resolves and calls lib_answer through
- * DT_HASH, prints E7DYN-FMAP-OK and E7DYN-LDSO-OK, and returns the main
- * entry. Any failure exits with its code. */
+ * DT_HASH, and prints E7DYN-FMAP-OK and E7DYN-LIB-OK.
+ * Next it follows the main image's DT_NEEDED entry in the directory named
+ * by DT_RUNPATH, opens it with old open(2), checks its size with fstat(5),
+ * maps all of its file-backed PT_LOAD segments (three or more in the
+ * separate-code build), resolves gnu_answer through DT_GNU_HASH and calls
+ * it. Prints E7DYN-RUNPATH-OK, E7DYN-MSEG-OK, E7DYN-GNU-HASH-OK and
+ * E7DYN-LDSO-OK, then returns the main entry. Any failure exits with its
+ * code. */
 #include "e7_dyn_sys.h"
 struct Ph { u32 type, flags; u64 off, vaddr, paddr, filesz, memsz, align; };
 struct Dy { i64 tag; u64 val; };
@@ -22,6 +28,40 @@ static u32 read32(const u8 *p){return (u32)p[0]|((u32)p[1]<<8)|((u32)p[2]<<16)|(
 static void write64(u8 *p, u64 v){for(int i=0;i<8;i++){p[i]=(u8)(v&255);v>>=8;}}
 static __attribute__((noreturn)) void die(long c){ sys1(60, c); for(;;){} }
 static int streq(const char*a,const char*b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
+static int copystr(char *dst, int lim, u64 base, u64 strtab, u64 off){
+  const char *s=(const char*)(base+strtab+off); int n=0;
+  while(s[n] && n<lim-1){ dst[n]=s[n]; n++; }
+  dst[n]=0; return n;
+}
+static int appends(char *dst, int n, const char *s, int lim){
+  while(*s && n<lim-1) dst[n++]=*s++;
+  dst[n]=0; return n;
+}
+static u32 gnu_hash(const char *s){
+  u32 h=5381; for(;*s;s++) h=h*33u+(u8)*s; return h;
+}
+static u64 lookup_gnu(u64 base, u64 symtab, u64 strtab, u64 syment, u64 gh,
+                      const char *want){
+  u32 nb=read32((u8*)(base+gh)), symoff=read32((u8*)(base+gh+4));
+  u32 bloom_sz=read32((u8*)(base+gh+8));
+  const u8 *buckets=(u8*)(base+gh+16)+8*(u64)bloom_sz;
+  const u8 *chains=buckets+4*(u64)nb;
+  if(!nb) return 0;
+  u32 h=gnu_hash(want);
+  u32 bi=read32(buckets+4*(u64)(h%nb));
+  if(bi<symoff) return 0;
+  for(u32 i=bi;;i++){
+    u32 ch=read32(chains+4*(u64)(i-symoff));
+    if((ch|1u)==(h|1u)){
+      u8 *sym=(u8*)(base+symtab+(u64)i*syment);
+      u32 no=read32(sym);
+      if(no && streq((const char*)(base+strtab+no),want))
+        return base+read64(sym+8);
+    }
+    if(ch&1u) break;
+  }
+  return 0;
+}
 static int apply_rela(u64 base, u8 *dynp){
   u64 rela=0, relasz=0, relaent=24; int bad=0;
   for(;;){ i64 tag=(i64)read64(dynp); u64 val=read64(dynp+8); dynp+=16;
@@ -119,6 +159,93 @@ __attribute__((visibility("hidden"))) u64 ldso_main(u64 *sp){
   }
   long (*f)(void)=(long(*)(void))fn;
   if(f()!=42) die(26);
+  wr(1,"E7DYN-LIB-OK\n",13);
+  /* RUNPATH lookup: follow the main image's DT_NEEDED entry in the
+   * directory named by DT_RUNPATH, using old open(2) and fstat(5). */
+  u64 m_strtab=0, m_runpath=0, m_needed=0;
+  { u8 *d=(u8*)(main_base+main_dyn);
+    for(;;){ i64 t=(i64)read64(d); u64 v=read64(d+8); d+=16;
+      if(t==0) break;
+      if(t==5) m_strtab=v;
+      else if(t==1 && !m_needed) m_needed=v;
+      else if(t==29) m_runpath=v; } }
+  if(!m_strtab||!m_needed||!m_runpath) die(31);
+  char gneed[64], grpath[128], gpath[192];
+  copystr(gneed,64,main_base,m_strtab,m_needed);
+  copystr(grpath,128,main_base,m_strtab,m_runpath);
+  if(!gneed[0]||!grpath[0]) die(31);
+  int gn=0;
+  gn=appends(gpath,gn,grpath,sizeof(gpath));
+  gn=appends(gpath,gn,"/",sizeof(gpath));
+  appends(gpath,gn,gneed,sizeof(gpath));
+  long gfd=sys6(2,(long)gpath,0,0,0,0,0);   /* old open(gpath, O_RDONLY) */
+  if(gfd<0) die(32);
+  u8 gst[144];
+  if(sys6(5,gfd,(long)gst,0,0,0,0)!=0) die(33);  /* fstat(gfd, &gst) */
+  if(read64(gst+48)==0) die(33);
+  wr(1,"E7DYN-RUNPATH-OK\n",17);
+  u8 ghdr[64];
+  if(sys3(0,gfd,(long)ghdr,64)!=64) die(34);
+  u64 gphoff=read64(ghdr+32);
+  u16 glphnum=(u16)(ghdr[56]|(ghdr[57]<<8));
+  u16 glphent=(u16)(ghdr[54]|(ghdr[55]<<8));
+  if(glphnum>16||glphent!=56) die(35);
+  u8 gphbuf[16*56];
+  if(sys3(8,gfd,(long)gphoff,0)<0) die(36);
+  if(sys3(0,gfd,(long)gphbuf,(long)glphnum*56)!=(long)glphnum*56) die(36);
+  u64 glo=~0ULL, ghi=0, gdyn=0;
+  for(u64 i=0;i<glphnum;i++){
+    u8 *ph=gphbuf+i*56; u32 typ=read32(ph);
+    if(typ==PT_LOAD){ u64 v=read64(ph+16), m=read64(ph+40);
+      u64 a=v&~0xfffULL, b=(v+m+0xfff)&~0xfffULL;
+      if(a<glo) glo=a; if(b>ghi) ghi=b; }
+    else if(typ==PT_DYNAMIC) gdyn=read64(ph+16);
+  }
+  if(glo>=ghi||!gdyn) die(37);
+  long gma=sys6(9,0,(long)(ghi-glo),0,0x22,-1,0);
+  if(gma<0) die(38);
+  u64 gmaps=0;
+  for(u64 i=0;i<glphnum;i++){
+    u8 *ph=gphbuf+i*56; if(read32(ph)!=PT_LOAD) continue;
+    u64 off=read64(ph+8), v=read64(ph+16), m=read64(ph+40);
+    u32 fl=read32(ph+4);
+    u64 va=v&~0xfffULL, end=(v+m+0xfff)&~0xfffULL, ml=end-va;
+    if(!ml) continue;
+    if(off < (v-va)) die(39);
+    u64 fo=off-(v-va);
+    if(fo & 0xfffULL) die(39);
+    long prot=((fl&4)?1:0)|((fl&2)?2:0)|((fl&1)?4:0);
+    if(!prot) prot=1;
+    long r=sys6(9,(long)((u64)gma+(va-glo)),(long)ml,prot,0x12,gfd,(long)fo);
+    if(r!=(long)((u64)gma+(va-glo))) die(39);
+    gmaps++;
+  }
+  sys3(3,gfd,0,0);
+  if(gmaps<3) die(40);
+  wr(1,"E7DYN-MSEG-OK\n",14);
+  u64 glbase=(u64)gma-glo;
+  if(apply_rela(glbase,(u8*)(glbase+gdyn))!=0) die(41);
+  u64 gsymtab=0, gstrtab=0, gsyment=24, ghash=0;
+  { u8 *d=(u8*)(glbase+gdyn);
+    for(;;){ i64 t=(i64)read64(d); u64 v=read64(d+8); d+=16;
+      if(t==0) break;
+      if(t==6) gsymtab=v; else if(t==5) gstrtab=v;
+      else if(t==11) gsyment=v; else if(t==0x6ffffef5LL) ghash=v; } }
+  if(!gsymtab||!gstrtab||!ghash) die(42);
+  u64 gfn=lookup_gnu(glbase,gsymtab,gstrtab,gsyment,ghash,"gnu_answer");
+  if(!gfn) die(43);
+  for(u64 i=0;i<glphnum;i++){
+    u8 *ph=gphbuf+i*56; if(read32(ph)!=PT_LOAD) continue;
+    if(read32(ph+4)&1){
+      u64 v=read64(ph+16), m=read64(ph+40);
+      u64 a=(u64)gma+((v&~0xfffULL)-glo);
+      u64 b=((v+m+0xfff)&~0xfffULL)-glo;
+      if(sys3(10,(long)a,(long)(b-(a-(u64)gma)),5)!=0) die(44);
+    }
+  }
+  long (*gf)(void)=(long(*)(void))gfn;
+  if(gf()!=43) die(45);
+  wr(1,"E7DYN-GNU-HASH-OK\n",18);
   wr(1,"E7DYN-LDSO-OK\n",14);
   return entry;
 }
