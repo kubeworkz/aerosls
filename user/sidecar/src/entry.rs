@@ -443,14 +443,27 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     } else {
         0
     };
+    /* The last slice before the gate/probe tail is the Linux stage arena:
+     * identity-mapped budget pages the kernel can read for large exec images
+     * and file-backed mmap payloads. The bump heap must stop before it. */
+    let arena_len = if caps.budget_len
+        > REQ_BUF_ARENA + gate_reserve + crate::linux::LINUX_STAGE_ARENA_BYTES as u64
+    {
+        crate::linux::LINUX_STAGE_ARENA_BYTES as u64
+    } else {
+        0u64
+    };
+    let arena_base = caps.budget_base + caps.budget_len - gate_reserve - arena_len;
     unsafe {
         HEAP.init(
             (caps.budget_base + REQ_BUF_ARENA) as usize,
             caps.budget_len
                 .saturating_sub(REQ_BUF_ARENA)
-                .saturating_sub(gate_reserve) as usize,
+                .saturating_sub(gate_reserve)
+                .saturating_sub(arena_len) as usize,
         );
     }
+    crate::linux::set_stage_arena(arena_base as usize, arena_len as usize);
     let alloc = BudgetAlloc::new(caps.budget_slot, caps.budget_base, REQ_BUF_ARENA);
 
     // Debug: log ramdisk caps found in BIB.

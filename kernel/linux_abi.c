@@ -764,12 +764,14 @@ int linux_mem_mmap_refusal(const struct LinuxMmapReq *req,
     /* W|X first: mprotect's own §5.4 rule over a prot word (the twin at
      * both ends), so W|X reads EPERM wherever it arrives. */
     if (linux_mprotect_refuses_wx(req->prot)) return -LINUX_EPERM;
-    if (req->prot & LINUX_PROT_EXEC) return -LINUX_ENOSYS;
 
-    if (!(req->flags & LINUX_MAP_ANONYMOUS)) return -LINUX_ENOSYS;
     if (!(req->flags & LINUX_MAP_PRIVATE))   return -LINUX_ENOSYS;
     if (req->flags & LINUX_MAP_SHARED)       return -LINUX_ENOSYS;
     if (req->flags & ~LINUX_MAP_V1_ALLOW)    return -LINUX_ENOSYS;
+    /* Executable ANONYMOUS memory stays the named ENOSYS limit; executable
+     * FILE-backed private memory is the loader's PT_LOAD path and passes. */
+    if ((req->flags & LINUX_MAP_ANONYMOUS) &&
+        (req->prot & LINUX_PROT_EXEC)) return -LINUX_ENOSYS;
 
     /* FIXED asks for an exact address; Linux requires it page-aligned
      * and the shim bounds it by the stamped span — outside the budget is
@@ -797,6 +799,7 @@ linux_mem_mmap_verdict(uint64_t heap_base, uint64_t heap_limit,
     v.malformed = 0;
     v.replace = 0;
     v.prot_write = 0;
+    v.prot_exec = 0;
     v.map_va = 0;
     v.range_pages = 0;
     v.map_pages = 0;
@@ -858,6 +861,7 @@ linux_mem_mmap_verdict(uint64_t heap_base, uint64_t heap_limit,
     v.map_pages = (req->prot == LINUX_PROT_NONE)
                 ? 0 : v.range_pages;
     v.prot_write = (req->prot & LINUX_PROT_WRITE) ? 1 : 0;
+    v.prot_exec  = (req->prot & LINUX_PROT_EXEC) ? 1 : 0;
     /* A non-fixed addr is a hint, not the anonymous-map cursor: Linux
      * leaves the cursor alone and keeps serving NULL maps elsewhere. The
      * Go gate depends on that (its arena hint 0xc000000000 is followed by
@@ -1283,7 +1287,7 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
             p.refuse = -LINUX_EFAULT;
             return p;
         }
-        p.len  = LINUX_EXEC_IMAGE_CAP;
+        p.len  = LINUX_STAGE_DESC_BYTES;
         p.aux  = 0;
         p.kind = LINUX_STAGE_EXEC;
     } else if (num == LINUX_READ) {
@@ -1334,6 +1338,13 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = LINUX_SIGDELIVER_BYTES;
         p.aux  = LINUX_SIGDELIVER_BYTES;
         p.kind = LINUX_STAGE_SIGFRAME;
+    } else if (num == LINUX_MMAP) {
+        /* File-backed mmap's reply may carry one 16-byte stage descriptor;
+         * anonymous maps carry zero bytes (linux_reply_zero_ok allows it). */
+        p.dst  = 0;
+        p.len  = LINUX_STAGE_DESC_BYTES;
+        p.aux  = 0;
+        p.kind = LINUX_STAGE_MMAP;
     } else {
         return p;   /* not a reply-payload number (total function) */
     }
@@ -1611,6 +1622,9 @@ int linux_reply_zero_ok(uint64_t num)
     /* wait4 with a NULL status pointer and waitid's WNOHANG no-child case
      * are successes that owe no bytes at the staged span. */
     if (num == LINUX_WAIT4 || num == LINUX_WAITID) return 1;
+    /* mmap's anonymous grants carry no payload; file-backed grants carry the
+     * 16-byte stage descriptor in shape 2. */
+    if (num == LINUX_MMAP) return 1;
     return 0;
 }
 
@@ -1672,8 +1686,30 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     if (num == LINUX_WAITID)
         return ret == 0 && n == LINUX_WAIT_SIGINFO_BYTES;
     if (num == LINUX_EXECVE)
-        return ret == 0 && n >= 64u && n <= LINUX_EXEC_IMAGE_CAP;
+        return ret == 0 && n == LINUX_STAGE_DESC_BYTES;
+    if (num == LINUX_MMAP)
+        return ret > 0 && n == LINUX_STAGE_DESC_BYTES;
     return ret == 0;
+}
+
+int linux_stage_desc_decode(const uint8_t *pay, uint32_t n,
+                            uint32_t min_len, uint64_t max_len,
+                            uint64_t *kaddr, uint32_t *len)
+{
+    uint64_t a = 0;
+    uint32_t l = 0, m = 0;
+    int i;
+    if (!pay || !kaddr || !len) return 0;
+    if (n != LINUX_STAGE_DESC_BYTES) return 0;
+    for (i = 0; i < 8; i++) a |= (uint64_t)pay[i] << (8 * i);
+    for (i = 0; i < 4; i++) l |= (uint32_t)pay[8 + i] << (8 * i);
+    for (i = 0; i < 4; i++) m |= (uint32_t)pay[12 + i] << (8 * i);
+    if (m != LINUX_STAGE_DESC_MAGIC) return 0;
+    if (a == 0 || a > UINT64_MAX - (uint64_t)l) return 0;
+    if ((uint64_t)l < (uint64_t)min_len || (uint64_t)l > max_len) return 0;
+    *kaddr = a;
+    *len = l;
+    return 1;
 }
 
 /* ─── The personality (E7 increment 2) ───────────────────────────────────── */

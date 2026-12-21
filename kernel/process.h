@@ -206,6 +206,12 @@ struct ProcessDescriptor {
                                        // forwards beside mem_stage_a0.
     uint8_t    mem_stage_valid;        // 1 between that forward's arming and its
                                        // reply (or refusal)
+    /* File-backed mmap staging: the sidecar's 16-byte reply descriptor set at
+     * the deliver and consumed by the mmap apply. Cleared at slot reuse, at
+     * every first trap, and at the apply. */
+    uint64_t   mmap_file_kaddr;
+    uint32_t   mmap_file_len;
+    uint8_t    mmap_file_valid;
     uint64_t   reply_stage_num;        // E7 increment 12 (§10.13's step 3): the
                                        // reply payload's DESTINATION captured at
                                        // the first trap — the copy-in aims where

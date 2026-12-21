@@ -459,6 +459,43 @@ int main(void)
     CHECK(LINUX_PROT_WRITE == 0x2u && LINUX_PROT_EXEC == 0x4u,
           "the PROT bits are Linux mman.h's ABI: WRITE 0x2, EXEC 0x4 — "
           "      the literals the sidecar's twin repeats");
+    CHECK(LINUX_STAGE_DESC_BYTES == 16u &&
+              LINUX_STAGE_DESC_MAGIC == 0x534C5345u &&
+              LINUX_STAGE_RELEASE_TAG == 0x4C53524Cull &&
+              LINUX_EXEC_IMAGE_CAP == 524288u &&
+              LINUX_MMAP_FILE_CAP == 1048576u &&
+              LINUX_STAGE_MMAP == 8u,
+          "the stage descriptor constants are the twin of the sidecar's: "
+          "      16 bytes, SLSE magic, LSRL release tag, 512 KiB exec / "
+          "      1 MiB file-mmap caps");
+    {   uint8_t d[16] = { 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+                         0x34, 0x12, 0x00, 0x00, 0x45, 0x53, 0x4C, 0x53 };
+        uint64_t ka = 0; uint32_t ln = 0;
+        CHECK(linux_stage_desc_decode(d, 16, 0, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 1 &&
+                  ka == 0x1122334455667788ull && ln == 0x1234u,
+              "the 16-byte descriptor decodes {kaddr, len, magic} little-endian");
+        CHECK(linux_stage_desc_decode(d, 12, 0, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 0,
+              "a short descriptor is refused");
+        d[15] = 0x52;
+        CHECK(linux_stage_desc_decode(d, 16, 0, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 0,
+              "a descriptor with the wrong magic is refused");
+        d[15] = 0x53;
+        CHECK(linux_stage_desc_decode(d, 16, 0x2000u, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 0,
+              "a descriptor shorter than the caller's minimum is refused");
+        CHECK(linux_stage_desc_decode(d, 16, 0, 0x1000u, &ka, &ln) == 0,
+              "a descriptor longer than the caller's cap is refused");
+        d[0] = 0; d[1] = 0; d[2] = 0; d[3] = 0; d[4] = 0; d[5] = 0; d[6] = 0; d[7] = 0;
+        CHECK(linux_stage_desc_decode(d, 16, 0, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 0,
+              "a zero physical base is refused");
+        CHECK(linux_stage_desc_decode(NULL, 16, 0, LINUX_EXEC_IMAGE_CAP,
+                                      &ka, &ln) == 0,
+              "a NULL descriptor is refused");
+    }
 
     /* ─── mprotect's W|X refusal, as a total predicate ───────────────── */
     CHECK(linux_mprotect_refuses_wx(0x6) == 1 &&
@@ -732,11 +769,19 @@ int main(void)
         req.prot = LINUX_PROT_READ; req.len = 0;
         CHECK(linux_mem_mmap_refusal(&req, BASE, LIMIT) == -LINUX_EINVAL,
               "a zero length is EINVAL — Linux's own number");
-        /* file-backed, shared, unknown flag bits: ENOSYS by name */
-        req.len = 4096; req.flags = LINUX_MAP_PRIVATE;
-        CHECK(linux_mem_mmap_refusal(&req, BASE, LIMIT) == -LINUX_ENOSYS,
-              "a file-backed map (no ANONYMOUS) is refused ENOSYS by "
-              "      name — the file class's own half of the path plan");
+        /* file-backed private is the loader's PT_LOAD path: it passes
+         * the word ladder (the sidecar checks fd/offset); shared and
+         * unknown flags stay ENOSYS by name. */
+        req.len = 4096; req.prot = LINUX_PROT_READ;
+        req.flags = LINUX_MAP_PRIVATE;
+        CHECK(linux_mem_mmap_refusal(&req, BASE, LIMIT) == 0,
+              "a file-backed private map passes the first trap — the "
+              "      shared-library loader's shape");
+        req.prot = LINUX_PROT_READ | LINUX_PROT_EXEC;
+        CHECK(linux_mem_mmap_refusal(&req, BASE, LIMIT) == 0,
+              "a file-backed RX map passes — executable PT_LOAD is the "
+              "      loader path, while anonymous EXEC stays ENOSYS");
+        req.prot = LINUX_PROT_READ;
         req.flags = LINUX_MAP_ANONYMOUS | LINUX_MAP_SHARED;
         CHECK(linux_mem_mmap_refusal(&req, BASE, LIMIT) == -LINUX_ENOSYS,
               "a shared map is refused ENOSYS by name");
@@ -787,7 +832,7 @@ int main(void)
         CHECK(v.malformed == 0 && v.replace == 0 &&
                   v.map_va == LIMIT - 0x1000 &&
                   v.range_pages == 1 && v.map_pages == 1 &&
-                  v.prot_write == 1 &&
+                  v.prot_write == 1 && v.prot_exec == 0 &&
                   v.new_mmap_top == LIMIT - 0x1000,
               "a granted arena maps exactly the pages the cursor gave "
               "      and descends the kernel's own cursor beside it");
@@ -834,6 +879,18 @@ int main(void)
               "the guard echo: FIXED PROT_NONE at the brk heap's base "
               "      replaces one page, backs none, moves no cursor — "
               "      the measured allocator's guard, as Linux maps it");
+        /* a file-backed RX FIXED grant sets the executable PTE flag and
+         * does not set write, with no cursor move. */
+        req.prot = LINUX_PROT_READ | LINUX_PROT_EXEC;
+        req.flags = LINUX_MAP_PRIVATE | LINUX_MAP_FIXED;
+        v = linux_mem_mmap_verdict(BASE, LIMIT, BASE, LIMIT, &req, BASE);
+        CHECK(v.malformed == 0 && v.replace == 1 && v.map_va == BASE &&
+                  v.map_pages == 1 && v.prot_write == 0 &&
+                  v.prot_exec == 1 && v.new_mmap_top == LIMIT,
+              "a file-backed RX FIXED grant maps one executable non-write "
+              "      page and moves no cursor — the PT_LOAD apply shape");
+        req.prot = LINUX_PROT_NONE;
+        req.flags = LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | LINUX_MAP_FIXED;
         v = linux_mem_mmap_verdict(BASE, LIMIT, BASE, LIMIT, &req,
                                    BASE + 0x1000);   /* wrong echo */
         CHECK(v.malformed == 1 && v.range_pages == 0 && v.replace == 0,

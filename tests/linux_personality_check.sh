@@ -1177,10 +1177,10 @@ else
 fi
 mmap_arm=$(grep -nF '        9 => {' "$LRS" | head -1 | cut -d: -f1)
 if [ -n "$mmap_arm" ] && \
-   sed -n "$((mmap_arm + 1)),$((mmap_arm + 60))p" "$LRS" | grep -qF 'MAP_ALLOW' && \
-   sed -n "$((mmap_arm + 1)),$((mmap_arm + 60))p" "$LRS" | grep -qF 'checked_add(0xFFF)' && \
-   sed -n "$((mmap_arm + 1)),$((mmap_arm + 60))p" "$LRS" | grep -qF 'checked_sub(len_r)' && \
-   sed -n "$((mmap_arm + 1)),$((mmap_arm + 60))p" "$LRS" | grep -qF 'Answer::Reply(0, E_NOMEM)' && \
+   [ "$(sed -n "$((mmap_arm + 1)),$((mmap_arm + 90))p" "$LRS" | grep -cF 'MAP_ALLOW')" -gt 0 ] && \
+   [ "$(sed -n "$((mmap_arm + 1)),$((mmap_arm + 90))p" "$LRS" | grep -cF 'checked_add(0xFFF)')" -gt 0 ] && \
+   [ "$(sed -n "$((mmap_arm + 1)),$((mmap_arm + 90))p" "$LRS" | grep -cF 'checked_sub(len_r)')" -gt 0 ] && \
+   [ "$(sed -n "$((mmap_arm + 1)),$((mmap_arm + 90))p" "$LRS" | grep -cF 'Answer::Reply(0, E_NOMEM)')" -gt 0 ] && \
    grep -qF 'mtop: u64,' "$LRS" && \
    grep -qF 't.brk_mtop = heap_limit;' "$LRS" && \
    grep -qF 'want > brk.cur && want <= brk.mtop' "$LRS" && \

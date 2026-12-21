@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # build_dyn_probe.sh — reproduce fixtures/e7_dyn_main.elf,
 # fixtures/e7_dyn_ldso.elf and fixtures/e7_dyn_lib.elf from their .c sources.
-# The three images are small on purpose: the packed main + interpreter must
-# fit one exec reply container (LINUX_EXEC_IMAGE_CAP 3900).
+# The packed main + interpreter is larger than the old 3900-byte inline
+# reply cap: the sidecar stages it in the arena and sends a descriptor
+# (LINUX_EXEC_IMAGE_CAP 512 KiB). lib.so is loaded by file-backed mmap.
 set -eu
 cd "$(dirname "$0")"
 DYN_CFLAGS="-nostdlib -ffreestanding -fPIC -fno-stack-protector \

@@ -4022,6 +4022,9 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
     pd->mem_stage_a1     = 0;
     pd->mem_stage_a2     = 0;
     pd->mem_stage_a3     = 0;
+    pd->mmap_file_kaddr  = 0;
+    pd->mmap_file_len    = 0;
+    pd->mmap_file_valid  = 0;
     if (personality == PROC_PERSONALITY_LINUX) {
         group_heap_base  = stack_base + (uint64_t)stk_pages * 4096;
         group_heap_limit = group_heap_base

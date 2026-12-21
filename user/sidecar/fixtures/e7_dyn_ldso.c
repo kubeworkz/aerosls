@@ -3,11 +3,12 @@
  * in %rbx and calls ldso_main, which returns the main image's entry.
  * ldso_main parses the auxv (AT_PHDR/AT_PHNUM/AT_ENTRY/AT_BASE), applies
  * the main image's RELA relocations, mprotects the main RELRO page to
- * PROT_READ, loads /tmp/e7-dyn/lib.so through openat/lseek/read +
- * mmap(anon RW), applies the library's RELA relocations, resolves and
- * calls lib_answer through DT_HASH, mprotects the library text RX, prints
- * E7DYN-LDSO-OK, and returns the main entry. Any failure exits with its
- * code. */
+ * PROT_READ, loads /tmp/e7-dyn/lib.so musl-style: a PROT_NONE anonymous
+ * reservation followed by page-aligned MAP_PRIVATE|MAP_FIXED file maps of
+ * each PT_LOAD segment with the segment's own protections. It then applies
+ * the library's RELA relocations, resolves and calls lib_answer through
+ * DT_HASH, prints E7DYN-FMAP-OK and E7DYN-LDSO-OK, and returns the main
+ * entry. Any failure exits with its code. */
 #include "e7_dyn_sys.h"
 struct Ph { u32 type, flags; u64 off, vaddr, paddr, filesz, memsz, align; };
 struct Dy { i64 tag; u64 val; };
@@ -60,7 +61,8 @@ __attribute__((visibility("hidden"))) u64 ldso_main(u64 *sp){
   if(apply_rela(main_base,(u8*)(main_base+main_dyn))!=0) die(12);
   /* RELRO: the page holding the main image's dynamic/data segment. */
   if(sys3(10,(long)(main_base+(main_dyn&~0xfffULL)),4096,1)!=0) die(27);
-  /* load lib.so */
+  /* load lib.so: reserve the range with PROT_NONE anon, then map each
+   * PT_LOAD segment's pages from the file with MAP_PRIVATE|MAP_FIXED. */
   const char lp[]="/tmp/e7-dyn/lib.so";
   long fd=sys6(257,(long)-100,(long)lp,0,0,0,0);
   if(fd<0) die(13);
@@ -78,16 +80,23 @@ __attribute__((visibility("hidden"))) u64 ldso_main(u64 *sp){
   }
   if(lo>=hi||!ldyn) die(18);
   u64 total=hi-lo;
-  long ma=sys6(9,0,(long)total,3,0x22,-1,0);
+  long ma=sys6(9,0,(long)total,0,0x22,-1,0);
   if(ma<0) die(19);
   for(u64 i=0;i<lphnum;i++){
     u8 *ph=phbuf+i*56; if(read32(ph)!=PT_LOAD) continue;
-    u64 off=read64(ph+8), v=read64(ph+16), fsz=read64(ph+32);
-    if(sys3(8,fd,(long)off,0)<0) die(20);
-    u8 *dst=(u8*)((u64)ma+(v-lo));
-    if(fsz>1024 || sys3(0,fd,(long)dst,(long)fsz)!=(long)fsz) die(21);
+    u64 off=read64(ph+8), v=read64(ph+16), m=read64(ph+40); u32 fl=read32(ph+4);
+    u64 va=v&~0xfffULL, end=(v+m+0xfff)&~0xfffULL, ml=end-va;
+    if(!ml) continue;
+    if(off < (v-va)) die(20);
+    u64 fo=off-(v-va);
+    if(fo & 0xfffULL) die(20);
+    long prot=((fl&4)?1:0)|((fl&2)?2:0)|((fl&1)?4:0);
+    if(!prot) prot=1;
+    long r=sys6(9,(long)((u64)ma+(va-lo)),(long)ml,prot,0x12,fd,(long)fo);
+    if(r!=(long)((u64)ma+(va-lo))) die(20);
   }
   sys3(3,fd,0,0);
+  wr(1,"E7DYN-FMAP-OK\n",14);
   u64 lbase=(u64)ma-lo;
   if(apply_rela(lbase,(u8*)(lbase+ldyn))!=0) die(22);
   /* dynsym lookup through DT_HASH + DT_STRTAB */

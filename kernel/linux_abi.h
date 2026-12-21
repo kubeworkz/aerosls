@@ -184,6 +184,9 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
 #define LINUX_EXEC_COMMIT_TAG 0x4C45434Bull  /* "LECK": kernel accepted execve image;
                                               * sidecar now closes CLOEXEC fds and
                                               * resets signal state. Never answered. */
+#define LINUX_STAGE_RELEASE_TAG 0x4C53524Cull /* "LSRL": the kernel consumed or
+                                              * refused the sidecar stage arena's
+                                              * bytes; the arena may be reused. */
 #define LINUX_WAIT_STATUS_BYTES 4u
 #define LINUX_WAIT_SIGINFO_BYTES 32u
 #define LINUX_SIGCHLD           17u
@@ -510,7 +513,8 @@ struct LinuxMemMmapVerdict {
     int      replace;      /* 1: MAP_FIXED — every present page in the
                             * range is unmapped first (frame returned),
                             * then the grant installs per prot        */
-    int      prot_write;   /* 1: map the granted pages RW-NX; 0: RO-NX */
+    int      prot_write;   /* 1: map the granted pages with WRITE     */
+    int      prot_exec;    /* 1: map the granted pages executable      */
     uint64_t map_va;       /* the range's first page: the one to back
                             * (map_pages > 0) or reserve (PROT_NONE)   */
     uint64_t range_pages;  /* pages in the granted range — the replace
@@ -781,9 +785,15 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 /* P1-E execve: the payload is a compact ELF64 image the kernel maps into a
  * fresh address space and enters. No user destination; dst stays 0. */
 #define LINUX_STAGE_EXEC     7u
+/* File-backed mmap: the 16-byte reply payload is a stage descriptor naming
+ * bytes the sidecar placed in its identity-mapped stage arena. */
+#define LINUX_STAGE_MMAP     8u
 /* P1-E execve: compact image bytes that fit one channel message beside the
  * 72-byte header (CAP_MSG_MAX_PAYLOAD 4096 - 72 = 4024; 3900 leaves slack). */
-#define LINUX_EXEC_IMAGE_CAP 3900u
+#define LINUX_EXEC_IMAGE_CAP 524288u  /* 512 KiB: staged by physical pointer */
+#define LINUX_MMAP_FILE_CAP   1048576u /* 1 MiB: file-backed mmap stage cap */
+#define LINUX_STAGE_DESC_BYTES 16u
+#define LINUX_STAGE_DESC_MAGIC 0x534C5345u /* "SLSE": {u64 kaddr,u32 len,u32 magic} */
 #define LINUX_EXEC_STACK_BASE 0x00007FFFFFE00000ULL
 #define LINUX_EXEC_STACK_PAGES 8u
 
@@ -874,6 +884,13 @@ int linux_path_measure(uint64_t root, uint64_t va, uint32_t cap,
  * number plans nothing and refuses nothing (total). */
 struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num,
                                             const uint64_t args[6]);
+
+/* Decode the 16-byte stage descriptor: little-endian {u64 kaddr, u32 len,
+ * u32 magic}. 1 iff n==16, magic matches, kaddr non-zero without overflow,
+ * and min_len <= len <= max_len. Pure over the bytes. */
+int linux_stage_desc_decode(const uint8_t *pay, uint32_t n,
+                            uint32_t min_len, uint64_t max_len,
+                            uint64_t *kaddr, uint32_t *len);
 
 /* readv's destination is INSIDE its iovec, so it cannot be planned from
  * (num, args) alone: the first trap copies the 16 bytes of ONE iovec

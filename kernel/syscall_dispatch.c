@@ -303,12 +303,18 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                         uint64_t sa1  = cur->mem_stage_a1;
                         uint64_t sa2  = cur->mem_stage_a2;
                         uint64_t sa3  = cur->mem_stage_a3;
+                        uint64_t mf_kaddr = cur->mmap_file_kaddr;
+                        uint32_t mf_len   = cur->mmap_file_len;
+                        int      mf_valid = cur->mmap_file_valid;
                         cur->mem_stage_valid = 0;
                         cur->mem_stage_num   = 0;
                         cur->mem_stage_a0    = 0;
                         cur->mem_stage_a1    = 0;
                         cur->mem_stage_a2    = 0;
                         cur->mem_stage_a3    = 0;
+                        cur->mmap_file_kaddr = 0;
+                        cur->mmap_file_len   = 0;
+                        cur->mmap_file_valid = 0;
                         if (snum == LINUX_BRK) {
                             struct LinuxMemBrkVerdict v =
                                 linux_mem_brk_verdict(
@@ -425,6 +431,23 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                     linux_group_heap_limit(cur),
                                     linux_group_brk(cur),
                                     linux_group_mmap_top(cur), &mreq, rax);
+                                {
+                                    int fb = !v.malformed &&
+                                        (mreq.flags & LINUX_MAP_ANONYMOUS) == 0 &&
+                                        mreq.prot != LINUX_PROT_NONE &&
+                                        (!mf_valid ||
+                                         (uint64_t)mf_len >
+                                             v.range_pages * 4096ull ||
+                                         mf_len > LINUX_MMAP_FILE_CAP);
+                                    if (fb) {
+                                        kernel_serial_printf(
+                                            "[E7] mmap file-backed grant "
+                                            "without valid staged bytes - "
+                                            "nothing mapped\n");
+                                        rax = (uint64_t)(int64_t)
+                                              (-LINUX_ENOMEM);
+                                    }
+                                }
                                 if (v.malformed) {
                                     kernel_serial_printf(
                                         "[E7] mmap reply 0x%lx for "
@@ -442,6 +465,15 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                         (unsigned long)linux_group_mmap_top(cur));
                                     rax = (uint64_t)(int64_t)
                                           (-LINUX_ENOMEM);
+                                } else if ((mreq.flags & LINUX_MAP_ANONYMOUS) == 0 &&
+                                           mreq.prot != LINUX_PROT_NONE &&
+                                           (!mf_valid ||
+                                            (uint64_t)mf_len >
+                                                v.range_pages * 4096ull ||
+                                            mf_len > LINUX_MMAP_FILE_CAP)) {
+                                    /* file-backed grant without staged bytes:
+                                     * the branch above already answered
+                                     * -ENOMEM; nothing maps */
                                 } else {
                                     uint64_t *pml4 =
                                         (uint64_t *)(uintptr_t)cur->cr3;
@@ -463,6 +495,20 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                                      zi++)
                                                     w[zi] = 0;
                                             }
+                                            if ((mreq.flags & LINUX_MAP_ANONYMOUS) == 0 &&
+                                                mf_valid) {
+                                                uint64_t foff = (uint64_t)idx * 4096ull;
+                                                uint32_t cn, bi;
+                                                if (foff < (uint64_t)mf_len) {
+                                                    cn = (uint32_t)((uint64_t)mf_len - foff);
+                                                    if (cn > 4096u) cn = 4096u;
+                                                    for (bi = 0; bi < cn; bi++)
+                                                        ((uint8_t*)frame)[bi] =
+                                                            ((const uint8_t*)
+                                                             (uintptr_t)
+                                                             (mf_kaddr + foff))[bi];
+                                                }
+                                            }
                                         }
                                         if (v.replace) {
                                             uint64_t old =
@@ -476,13 +522,13 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                                     cur->partition_id);
                                         }
                                         if (frame) {
+                                            uint64_t ptef = USER_PTE_PRESENT |
+                                                USER_PTE_USER |
+                                                (v.prot_write ? USER_PTE_WRITE : 0) |
+                                                (v.prot_exec ? 0 : USER_PTE_NOEXEC);
                                             user_map_page(pml4, va,
                                                 (uint64_t)(uintptr_t)frame,
-                                                USER_PTE_PRESENT |
-                                                USER_PTE_USER |
-                                                USER_PTE_NOEXEC |
-                                                (v.prot_write
-                                                     ? USER_PTE_WRITE : 0));
+                                                ptef);
                                             backed++;
                                         }
                                         if (v.replace)
@@ -694,6 +740,8 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                     }
                                 }
                             }
+                            if (mf_valid)
+                                (void)k_linux_stage_release(cur->pid);
                         }
                     return rax;
                 }
@@ -1447,6 +1495,9 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 cur->mem_stage_a1    = 0;
                 cur->mem_stage_a2    = 0;
                 cur->mem_stage_a3    = 0;
+                cur->mmap_file_kaddr = 0;
+                cur->mmap_file_len   = 0;
+                cur->mmap_file_valid = 0;
                 if (num == LINUX_BRK) {
                     cur->mem_stage_valid = 1;
                     cur->mem_stage_num   = num;

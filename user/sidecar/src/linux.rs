@@ -413,8 +413,13 @@ const E_CHILD: i32 = -34;      /* CAP_ECHILD -> -ECHILD */
 const E_NOEXEC: i32 = -35;     /* CAP_ENOEXEC -> -ENOEXEC */
 const E_2BIG: i32 = -36;       /* CAP_E2BIG -> -E2BIG */
 const LINUX_EXECVE: u64 = 59;
-const LINUX_EXEC_IMAGE_CAP: usize = 3900;
-const LINUX_EXEC_FILE_MAX: usize = 12288;
+const LINUX_STAGE_RELEASE_TAG: u64 = 0x4C53524C; /* "LSRL" */
+pub const LINUX_STAGE_ARENA_BYTES: usize = 1024 * 1024;
+const LINUX_EXEC_IMAGE_CAP: usize = 524288;
+const LINUX_EXEC_FILE_MAX: usize = 524288;
+const LINUX_MMAP_FILE_CAP: usize = 1048576;
+const LINUX_STAGE_DESC_BYTES: usize = 16;
+const LINUX_STAGE_DESC_MAGIC: u32 = 0x534C5345; /* "SLSE" */
 const LINUX_SIGINFO_BYTES: usize = 32;
 const CHILD_MAX: usize = 8;
 
@@ -1170,13 +1175,26 @@ fn answer(
                 Some(v) if len != 0 => v & !0xFFFu64,
                 _ => return Answer::Reply(0, E_INVAL),
             };
+            let is_anon = flags & MAP_ANONYMOUS != 0;
+            let file_fd_bad = !is_anon && match fd_slot(fds, args[4]) {
+                Some(s) if s.kind == FD_KIND_FILE => false,
+                _ => true,
+            };
             if prot & !PROT_MASK != 0 {
                 Answer::Reply(0, E_INVAL)
             } else if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
                 Answer::Reply(0, E_PERM)
-            } else if prot & PROT_EXEC != 0 || flags & MAP_ANONYMOUS == 0
-                   || flags & MAP_PRIVATE == 0 || flags & !MAP_ALLOW != 0 {
+            } else if flags & MAP_PRIVATE == 0 || flags & !MAP_ALLOW != 0 {
                 Answer::Reply(0, E_NOSYS)
+            } else if is_anon && prot & PROT_EXEC != 0 {
+                Answer::Reply(0, E_NOSYS)
+            } else if !is_anon && file_fd_bad {
+                Answer::Reply(0, E_BADF)
+            } else if !is_anon &&
+                       (args[5] & 0xFFF != 0 || args[5] > i64::MAX as u64) {
+                Answer::Reply(0, E_INVAL)
+            } else if !is_anon && len_r > LINUX_MMAP_FILE_CAP as u64 {
+                Answer::Reply(0, E_NOMEM)
             } else if flags & MAP_FIXED != 0 {
                 if addr & 0xFFF != 0 {
                     Answer::Reply(0, E_INVAL)
@@ -2982,12 +3000,41 @@ fn path_arg(payload: &[u8], which: usize) -> Option<&str> {
 }
 
 static mut EXEC_FILE: [u8; LINUX_EXEC_FILE_MAX] = [0; LINUX_EXEC_FILE_MAX];
-static mut EXEC_PACK: [u8; LINUX_EXEC_IMAGE_CAP] = [0; LINUX_EXEC_IMAGE_CAP];
-static mut EXEC_PACK2: [u8; LINUX_EXEC_IMAGE_CAP] = [0; LINUX_EXEC_IMAGE_CAP];
 static mut EXEC_INTERP_PATH: [u8; LINUX_PATH_CAP + 1] =
     [0; LINUX_PATH_CAP + 1];
-static mut EXEC_SEND: [u8; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP] =
-    [0; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP];
+static mut STAGE_BASE: usize = 0;
+static mut STAGE_LEN: usize = 0;
+static mut STAGE_BUSY: bool = false;
+
+/// Install the identity-mapped sidecar budget arena used to stage large exec
+/// images and file-backed mmap payloads for the kernel. Called once from
+/// entry.rs before any Linux task can run.
+pub fn set_stage_arena(base: usize, len: usize) {
+    unsafe {
+        *core::ptr::addr_of_mut!(STAGE_BASE) = base;
+        *core::ptr::addr_of_mut!(STAGE_LEN) = len;
+    }
+}
+fn stage_base() -> u64 {
+    unsafe { *core::ptr::addr_of!(STAGE_BASE) as u64 }
+}
+fn stage_slice() -> Option<&'static mut [u8]> {
+    unsafe {
+        let b = *core::ptr::addr_of!(STAGE_BASE);
+        let l = *core::ptr::addr_of!(STAGE_LEN);
+        if b == 0 || l == 0 { None }
+        else { Some(core::slice::from_raw_parts_mut(b as *mut u8, l)) }
+    }
+}
+fn stage_busy() -> bool { unsafe { *core::ptr::addr_of!(STAGE_BUSY) } }
+fn set_stage_busy(v: bool) { unsafe { *core::ptr::addr_of_mut!(STAGE_BUSY) = v; } }
+fn stage_desc(kaddr: u64, len: u32) -> [u8; LINUX_STAGE_DESC_BYTES] {
+    let mut d = [0u8; LINUX_STAGE_DESC_BYTES];
+    d[0..8].copy_from_slice(&kaddr.to_le_bytes());
+    d[8..12].copy_from_slice(&len.to_le_bytes());
+    d[12..16].copy_from_slice(&LINUX_STAGE_DESC_MAGIC.to_le_bytes());
+    d
+}
 /// M2: the exec reply container's magic and header — the twin of
 /// kernel/elf64_load.h's ELF_EXEC_IMAGE_MAGIC / ELF_EXEC_IMAGE_HDR_BYTES.
 const EXEC_IMAGE_HDR: usize = 16;
@@ -3156,8 +3203,7 @@ fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
                                          path: &str) -> Result<usize, i32> {
     let file = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_FILE) };
     let len = exec_read_file(vfs, vt, path, file)?;
-    let pack = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_PACK) };
-    let pack2 = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_PACK2) };
+    let pack = stage_slice().ok_or(E_NOMEM)?;
     let ipath_buf = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_INTERP_PATH) };
 
     let mut has_interp = false;
@@ -3176,6 +3222,7 @@ fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
     if len < 64 || pack.len() < EXEC_IMAGE_HDR + 64 { return Err(E_NOEXEC); }
     let ml = exec_pack_elf(&file[..len], &mut pack[EXEC_IMAGE_HDR..])?;
     if !has_interp {
+        if ml > LINUX_EXEC_IMAGE_CAP { return Err(E_2BIG); }
         pack.copy_within(EXEC_IMAGE_HDR..EXEC_IMAGE_HDR + ml, 0);
         return Ok(ml);
     }
@@ -3183,12 +3230,11 @@ fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
     let ipath = core::str::from_utf8(&ipath_buf[..interp_len])
         .map_err(|_| E_NOEXEC)?;
     let ilen = exec_read_file(vfs, vt, ipath, file)?;
-    let il = exec_pack_elf(&file[..ilen], pack2)?;
+    let il = exec_pack_elf(&file[..ilen], &mut pack[EXEC_IMAGE_HDR + ml..])?;
     let total = EXEC_IMAGE_HDR + ml + il;
-    if total > LINUX_EXEC_IMAGE_CAP {
+    if total > LINUX_EXEC_IMAGE_CAP || total > pack.len() {
         return Err(E_2BIG);
     }
-    pack[EXEC_IMAGE_HDR + ml..total].copy_from_slice(&pack2[..il]);
     pack[0..8].copy_from_slice(&EXEC_IMAGE_MAGIC);
     pack[8..12].copy_from_slice(&(ml as u32).to_le_bytes());
     pack[12..16].copy_from_slice(&(il as u32).to_le_bytes());
@@ -3231,17 +3277,43 @@ fn exec_signal_reset(sig: &mut SigState) {
 /// Send execve's success reply: the 72-byte header plus the packed image from
 /// EXEC_PACK, through the one static send buffer (single-threaded sidecar).
 fn send_exec_reply<K: Kernel>(k: &K, ch_w: u32, tag: u32, len: usize) {
-    let send = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_SEND) };
-    let pack = unsafe { &*core::ptr::addr_of!(EXEC_PACK) };
-    let n = len.min(LINUX_EXEC_IMAGE_CAP);
-    for b in send[..LINUX_SYSCALL_REQ_BYTES + n].iter_mut() { *b = 0; }
-    send[0..8].copy_from_slice(&LINUX_EXECVE.to_le_bytes());
-    send[LINUX_SYSCALL_REQ_BYTES..LINUX_SYSCALL_REQ_BYTES + n]
-        .copy_from_slice(&pack[..n]);
-    if k.send(ch_w, tag, 0, &send[..LINUX_SYSCALL_REQ_BYTES + n], &[],
-              aerosls_proto::kabi::TIMEOUT_NONE).is_err() {
-        enosys_log(0xF1F2, b"", b"[POSIX] execve reply send failed\n");
+    let desc = stage_desc(stage_base(), len as u32);
+    set_stage_busy(true);
+    reply_bytes(k, ch_w, tag, LINUX_EXECVE, 0, &desc);
+}
+
+/// Read `len_r` bytes from a file descriptor's backing VFS file starting at
+/// `off` into the identity-mapped stage arena, preserving the fd's offset.
+fn stage_mmap_file<K: Kernel, A: BufferAlloc>(
+    vfs: &mut Vfs<K, A>, vt: u32, fds: &[FdSlot], fd: u64, off: u64,
+    len_r: u64,
+) -> Result<u32, i32> {
+    let slot = match fd_slot(fds, fd) {
+        Some(s) if s.kind == FD_KIND_FILE => *s,
+        _ => return Err(E_BADF),
+    };
+    if len_r > LINUX_MMAP_FILE_CAP as u64 { return Err(E_NOMEM); }
+    let st = stage_slice().ok_or(E_NOMEM)?;
+    if len_r as usize > st.len() { return Err(E_NOMEM); }
+    let saved = vfs.offset_of(vt, slot.vfs_fd);
+    if vfs.lseek(vt, slot.vfs_fd, off as i64, 0).is_err() {
+        return Err(E_INVAL);
     }
+    let want = len_r as usize;
+    let mut done = 0usize;
+    let mut err: Option<i32> = None;
+    while done < want {
+        match vfs.read(vt, slot.vfs_fd, &mut st[done..want]) {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(e) => { err = Some(cap_of(e)); break; }
+        }
+    }
+    if let Some(sv) = saved {
+        let _ = vfs.lseek(vt, slot.vfs_fd, sv as i64, 0);
+    }
+    if let Some(e) = err { return Err(e); }
+    Ok(done as u32)
 }
 
 fn path_pair(payload: &[u8]) -> Option<(&str, &str)> {
@@ -4389,7 +4461,12 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 tasks()[i].brk_mtop = args[1];
             }
             exec_signal_reset(&mut tasks()[i].sig);
+            set_stage_busy(false);
             enosys_log(num as u32, &name_buf[..nlen], b" exec committed\n");
+            continue;
+        }
+        if num == LINUX_STAGE_RELEASE_TAG {
+            set_stage_busy(false);
             continue;
         }
 
@@ -4429,6 +4506,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         if num == LINUX_EXECVE {
             let mut elen = 0usize;
             let mut code = E_INVAL;
+            if stage_busy() {
+                reply(k, ch_w, rr.tag, num, 0, E_AGAIN);
+                continue;
+            }
             if let Some(path) = path_arg(payload, 0) {
                 match exec_load(vfs, tasks()[i].vfs_task, path) {
                     Ok(n) => elen = n,
@@ -4469,7 +4550,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * read (0) joins the bridge here — the fd table lives in this
          * module, so the fd class's read arm cannot stay kernel-side
          * (its data crosses back as the reply's payload, count-truth). */
-        let ans = match num {
+        let old_mtop = tasks()[i].brk_mtop;
+        let mut ans = match num {
             /* M1: the network class's eight numbers route to their own
              * translation over SocketOps; the file class below is
              * unchanged. */
@@ -4496,6 +4578,37 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                             &mut net, payload, console, now_ns, tasks()[i].gate),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
         };
+        /* File-backed mmap: the grant decision (address, refusals) is in the
+         * 9 arm; here the sidecar stages the file bytes into the arena and
+         * sends a 16-byte physical descriptor. Anonymous maps stay payload-
+         * free. A staging failure rolls the mmap cursor back before any
+         * state is written back. */
+        let mut mmap_stage: Option<(u64, u32)> = None;
+        if num == LINUX_MMAP && args[3] & 0x20 == 0 {
+            let file_ret = match &ans {
+                Answer::Reply(ret, st) if *st == STATUS_OK && *ret != 0 => Some(*ret),
+                _ => None,
+            };
+            if let Some(ret) = file_ret {
+                if stage_busy() {
+                    mem.mtop = old_mtop;
+                    ans = Answer::Reply(0, E_AGAIN);
+                } else if args[2] != 0 {
+                    let len_r = match args[1].checked_add(0xFFF) {
+                        Some(v) if args[1] != 0 => v & !0xFFFu64,
+                        _ => 0u64,
+                    };
+                    match stage_mmap_file(vfs, tasks()[i].vfs_task, &fds,
+                                          args[4], args[5], len_r) {
+                        Ok(n) => { mmap_stage = Some((ret, n)); }
+                        Err(e) => {
+                            mem.mtop = old_mtop;
+                            ans = Answer::Reply(0, e);
+                        }
+                    }
+                }
+            }
+        }
         tasks()[i].fds = fds;
         /* The ledger survives the reply: only a granted growth moves it
          * (the arm's own rule), and the KERNEL's brk_cur is its own
@@ -4513,6 +4626,16 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * carries exactly the change that was granted. A SignalKill then
          * spends the whole entry below — the state goes with the slot. */
         tasks()[i].sig = sigstate;
+
+        if let Some((ret, n)) = mmap_stage {
+            let mut ex = [0u8; 96];
+            let nlog = fmt_mmap_grant_line(&mut ex, ret, args[1], args[2]);
+            enosys_log(num as u32, &name_buf[..nlen], &ex[..nlog]);
+            let desc = stage_desc(stage_base(), n);
+            set_stage_busy(true);
+            reply_bytes(k, ch_w, rr.tag, num, ret, &desc);
+            continue;
+        }
 
         match ans {
             Answer::WaitBlock(which, pid_word, opts) => {
@@ -6044,11 +6167,31 @@ mod tests {
         let a = answer(9, &[0, u64::MAX, 3, 0x22, 0, 0],
                        &fds(), &mut b, &mut fresh(), &[]);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "overflow: {:?}", a);
-        /* file-backed (no ANONYMOUS), shared, and unknown flag bits:
-         * ENOSYS by name — the flags ride the log line */
-        let a = answer(9, &[0, 0x1000, 3, 0x02, 0, 0],
+        /* file-backed private is the loader's path: it needs a FILE fd
+         * and a page-aligned offset; shared and unknown flags stay ENOSYS. */
+        let a = answer(9, &[0, 0x1000, 3, 0x02, 3, 0],
                        &fds(), &mut b, &mut fresh(), &[]);
-        assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "file: {:?}", a);
+        assert!(matches!(a, Answer::Reply(0, E_BADF)), "file no fd: {:?}", a);
+        let cf = console_fds();
+        let a = answer(9, &[0, 0x1000, 3, 0x02, 1, 0],
+                       &cf, &mut b, &mut fresh(), &[]);
+        assert!(matches!(a, Answer::Reply(0, E_BADF)), "file console: {:?}", a);
+        let mut ff = fds();
+        ff[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
+                         flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+        let a = answer(9, &[0, 0x1000, 3, 0x02, 3, 0x123],
+                       &ff, &mut b, &mut fresh(), &[]);
+        assert!(matches!(a, Answer::Reply(0, E_INVAL)), "file offset: {:?}", a);
+        let a = answer(9, &[0, LINUX_MMAP_FILE_CAP as u64 + 1, 3, 0x02, 3, 0],
+                       &ff, &mut b, &mut fresh(), &[]);
+        assert!(matches!(a, Answer::Reply(0, E_NOMEM)), "file too big: {:?}", a);
+        let mut b2 = span();
+        let a = answer(9, &[0, 0x1000, 5, 0x02, 3, 0],
+                       &ff, &mut b2, &mut fresh(), &[]);
+        assert!(matches!(a, Answer::Reply(ret, STATUS_OK)
+                         if ret == SPAN_LIMIT - 0x1000),
+                "file rx grant: {:?}", a);
+        assert_eq!(b2.mtop, SPAN_LIMIT - 0x1000, "file grant moves cursor");
         let a = answer(9, &[0, 0x1000, 3, 0x23, 0, 0],
                        &fds(), &mut b, &mut fresh(), &[]);
         assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "shared: {:?}", a);
@@ -6343,7 +6486,7 @@ mod tests {
     #[test]
     fn exec_pack_keeps_header_and_compacts_loads() {
         let file = include_bytes!("../fixtures/app_hello.elf");
-        let mut out = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let mut out = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         let n = exec_pack_elf(file, &mut out).expect("pack app_hello");
         assert!(n >= 64 && n <= LINUX_EXEC_IMAGE_CAP, "packed len {}", n);
         assert_eq!(&out[0..4], b"\x7fELF");
@@ -6355,6 +6498,12 @@ mod tests {
         let n = exec_pack_elf(stage, &mut out).expect("pack e7_exec_stage");
         assert!(n >= 64 && n <= LINUX_EXEC_IMAGE_CAP, "stage packed len {}", n);
         assert_eq!(ex_rd64(&out, 24), 0x400000);
+        let d = stage_desc(0x1122_3344_5566_7788, 0x1234);
+        assert_eq!(&d[0..8], &0x1122_3344_5566_7788u64.to_le_bytes());
+        assert_eq!(&d[8..12], &0x1234u32.to_le_bytes());
+        assert_eq!(&d[12..16], &LINUX_STAGE_DESC_MAGIC.to_le_bytes());
+        set_stage_arena(0, 0);
+        assert!(!stage_busy());
     }
 
     #[test]
@@ -6368,16 +6517,16 @@ mod tests {
         assert_eq!(exec_interp_path(main).unwrap(), Some(&b"/tmp/e7-dyn/ld.so"[..]));
         assert_eq!(exec_interp_path(ldso).unwrap(), None);
         assert_eq!(exec_interp_path(lib).unwrap(), None);
-        let mut out = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let mut out = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         let m = exec_pack_elf(main, &mut out[EXEC_IMAGE_HDR..]).expect("pack main");
-        let mut out2 = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let mut out2 = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         let l = exec_pack_elf(ldso, &mut out2).expect("pack ld.so");
         assert!(EXEC_IMAGE_HDR + m + l <= LINUX_EXEC_IMAGE_CAP,
                 "exec container {} > {}", EXEC_IMAGE_HDR + m + l,
                 LINUX_EXEC_IMAGE_CAP);
-        let mut libout = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let mut libout = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         assert!(exec_pack_elf(lib, &mut libout).is_ok());
-        let mut bad = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let mut bad = vec![0u8; LINUX_EXEC_IMAGE_CAP];
         assert_eq!(exec_pack_elf(b"not an elf", &mut bad), Err(E_NOEXEC));
     }
 

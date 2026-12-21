@@ -5,8 +5,10 @@
 #   E7EX-START       first stage ran and forked
 #   E7EX-STAGE-OK    second stage reached its entry and saw argv/envp
 #   E7EX-WAIT-OK     parent wait4 returned exit status 7
+#   E7DYN-FMAP-OK    the guest ld.so mapped lib.so with file-backed mmap
 #   E7DYN-LIB-OK     the guest ld.so loaded lib.so and called lib_answer
 #   E7DYN-LDSO-OK    the guest ld.so applied relocations and RELRO
+#   E7DYN-BIG-OK     the relocated PIE main read its large rodata blob
 #   E7DYN-MAIN-OK    the relocated PIE main ran
 #   E7DYN-WAIT-OK    the probe reaped the dynamic main with exit status 0
 #   E7EX-OK          probe completed; E7EX-FAIL and E7EX-EXEC-FAIL absent
@@ -138,8 +140,9 @@ grep -qF 'crate::e7_exec_probe::spawn' user/sidecar/src/entry.rs \
 grep -qF 'LINUX_EXECVE' kernel/linux_abi.c user/sidecar/src/linux.rs \
     && sok "execve is wired in kernel and sidecar" \
     || sbad "execve is no longer named in both kernel and sidecar"
-for m in E7DYN-LIB-OK E7DYN-LDSO-OK E7DYN-SYS-OK E7DYN-MAIN-OK; do
+for m in E7DYN-FMAP-OK E7DYN-LIB-OK E7DYN-LDSO-OK E7DYN-SYS-OK E7DYN-BIG-OK E7DYN-MAIN-OK; do
     case "$m" in
+        E7DYN-FMAP-OK) f=user/sidecar/fixtures/e7_dyn_ldso.c ;;
         E7DYN-LIB-OK) f=user/sidecar/fixtures/e7_dyn_lib.c ;;
         E7DYN-LDSO-OK) f=user/sidecar/fixtures/e7_dyn_ldso.c ;;
         *) f=user/sidecar/fixtures/e7_dyn_main.c ;;
@@ -156,6 +159,22 @@ for f in user/sidecar/fixtures/e7_dyn_main.elf user/sidecar/fixtures/e7_dyn_ldso
     [ -s "$f" ] && sok "the M2 fixture $f is present" \
         || sbad "$f is missing/empty"
 done
+[ "$(wc -c < user/sidecar/fixtures/e7_dyn_main.elf)" -gt 4096 ] \
+    && sok "the dynamic main fixture is larger than the old inline exec cap" \
+    || sbad "e7_dyn_main.elf is still small enough to hide the arena path"
+grep -qF '0x12,fd' user/sidecar/fixtures/e7_dyn_ldso.c \
+    && grep -qF 'stage_mmap_file' user/sidecar/src/linux.rs \
+    && grep -qF 'LINUX_MMAP_FILE_CAP' kernel/linux_abi.h user/sidecar/src/linux.rs \
+    && sok "file-backed private mmap staging is wired in fixture, sidecar and ABI" \
+    || sbad "file-backed mmap staging is missing from fixture, sidecar or ABI"
+grep -qF 'LINUX_STAGE_DESC_MAGIC' kernel/linux_abi.h kernel/linux_abi.c user/sidecar/src/linux.rs \
+    && grep -qF 'LINUX_STAGE_RELEASE_TAG' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
+    && sok "the staged-image descriptor and release tag span kernel and sidecar" \
+    || sbad "the stage descriptor or release tag is missing from kernel or sidecar"
+grep -qF 'LINUX_EXEC_IMAGE_CAP 524288u' kernel/linux_abi.h \
+    && grep -qF 'LINUX_EXEC_IMAGE_CAP: usize = 524288' user/sidecar/src/linux.rs \
+    && sok "the exec image cap is 512 KiB at both ends" \
+    || sbad "the exec image cap is not 512 KiB at both ends"
 grep -qF 'int elf64_map_image(' kernel/elf64_load.h \
     && grep -qF 'elf64_map_image(' kernel/elf64_load.c kernel/process.c \
     && grep -qF 'ELF_EXEC_IMAGE_HDR_BYTES' kernel/elf64_load.h user/sidecar/src/linux.rs \
@@ -429,25 +448,29 @@ else
     bad "parent teardown frame count too small (max freed=$parent_tore_max) — shared heap frames leaked"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
+grep -aqF 'E7DYN-FMAP-OK' "$LOG" && ok "the guest ld.so mapped lib.so PT_LOAD segments from the file" || bad "E7DYN-FMAP-OK is missing"
 grep -aqF 'E7DYN-LIB-OK' "$LOG" && ok "the guest ld.so loaded lib.so and called lib_answer" || bad "E7DYN-LIB-OK is missing"
 grep -aqF 'E7DYN-LDSO-OK' "$LOG" && ok "the guest ld.so relocated the main image and printed its marker" || bad "E7DYN-LDSO-OK is missing"
 grep -aqF 'E7DYN-SYS-OK' "$LOG" && ok "the dynamic main passed the M2 syscall checks" || bad "E7DYN-SYS-OK is missing"
+grep -aqF 'E7DYN-BIG-OK' "$LOG" && ok "the dynamic main read its large rodata blob from the staged exec image" || bad "E7DYN-BIG-OK is missing"
 grep -aqF 'E7DYN-MAIN-OK' "$LOG" && ok "the relocated PIE main ran and read its relocated pointer" || bad "E7DYN-MAIN-OK is missing"
 grep -aqF 'E7DYN-WAIT-OK' "$LOG" && ok "the probe reaped the dynamic main with exit status 0" || bad "E7DYN-WAIT-OK is missing"
 if grep -aqF 'E7DYN-EXEC-FAIL' "$LOG"; then bad "the dynamic child reported E7DYN-EXEC-FAIL"; else ok "no E7DYN-EXEC-FAIL marker"; fi
+l_fmap=$(marker_lines 'E7DYN-FMAP-OK' | sed -n '1p')
 l_lib=$(marker_lines 'E7DYN-LIB-OK' | sed -n '1p')
 l_ldso=$(marker_lines 'E7DYN-LDSO-OK' | sed -n '1p')
 l_sys=$(marker_lines 'E7DYN-SYS-OK' | sed -n '1p')
+l_big=$(marker_lines 'E7DYN-BIG-OK' | sed -n '1p')
 l_main=$(marker_lines 'E7DYN-MAIN-OK' | sed -n '1p')
 l_dynw=$(marker_lines 'E7DYN-WAIT-OK' | sed -n '1p')
-if [ -n "$l_lib" ] && [ -n "$l_ldso" ] && [ -n "$l_sys" ] && \
-   [ -n "$l_main" ] && [ -n "$l_dynw" ] && [ -n "$lsp" ] && [ -n "$l8" ] && \
-   [ "$lsp" -lt "$l_lib" ] && [ "$l_lib" -lt "$l_ldso" ] && \
-   [ "$l_ldso" -lt "$l_sys" ] && [ "$l_sys" -lt "$l_main" ] && \
+if [ -n "$l_fmap" ] && [ -n "$l_lib" ] && [ -n "$l_ldso" ] && [ -n "$l_sys" ] && \
+   [ -n "$l_big" ] && [ -n "$l_main" ] && [ -n "$l_dynw" ] && [ -n "$lsp" ] && [ -n "$l8" ] && \
+   [ "$lsp" -lt "$l_fmap" ] && [ "$l_fmap" -lt "$l_lib" ] && [ "$l_lib" -lt "$l_ldso" ] && \
+   [ "$l_ldso" -lt "$l_sys" ] && [ "$l_sys" -lt "$l_big" ] && [ "$l_big" -lt "$l_main" ] && \
    [ "$l_main" -lt "$l_dynw" ] && [ "$l_dynw" -lt "$l8" ]; then
     ok "the dynamic linking phase ran in order after the COW stress and before E7EX-OK"
 else
-    bad "dynamic linking order wrong (lib=$l_lib ldso=$l_ldso sys=$l_sys main=$l_main wait=$l_dynw)"
+    bad "dynamic linking order wrong (fmap=$l_fmap lib=$l_lib ldso=$l_ldso sys=$l_sys big=$l_big main=$l_main wait=$l_dynw)"
 fi
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"
 if grep -aqF 'E7EX-FAIL' "$LOG"; then bad "the probe reported E7EX-FAIL"; else ok "no E7EX-FAIL marker"; fi

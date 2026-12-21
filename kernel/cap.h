@@ -1267,6 +1267,9 @@ int      k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
  * now close FD_CLOEXEC descriptors and reset signal state. Never answered. */
 int      k_linux_exec_commit(uint32_t pid, uint64_t heap_base,
                              uint64_t heap_limit);
+/* Release the sidecar's identity-mapped stage arena after the kernel has
+ * consumed or refused a staged exec image or file-backed mmap payload. */
+int      k_linux_stage_release(uint32_t pid);
 uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num);
 int      cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
                                  uint16_t* out_ch_r);
@@ -1474,7 +1477,12 @@ uint32_t sys_sls_sidecar_pid(struct SLSSidecarPidRequest* req);
  * connecting channels. A peer named "kernel.*" is a kernel-owned service
  * (e.g. "kernel.debug.console"): the kernel context (pid 0) is the peer.
  * Registrations are dropped when the sidecar's cap table is torn down. */
-#define SIDECAR_REGISTRY_MAX      16
+/* 32, not 16: a normal boot registers six system sidecars (init, device
+ * manager, ramdisk, network, posix, wasm) plus fifteen probe sidecars
+ * (21 names). The old 16-slot table filled at the tenth probe, so later
+ * probes (the fault-reveal arm) could not register by name and a
+ * name->pid kill answered NOT-FOUND. 32 leaves room for the boot set. */
+#define SIDECAR_REGISTRY_MAX      32
 #define SIDECAR_REGISTRY_NAME_LEN 64
 
 void     sidecar_registry_init(void);

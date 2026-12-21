@@ -224,6 +224,9 @@ static void proc_clear_resume_state(struct ProcessDescriptor* pd) {
     pd->mem_stage_a2 = 0;
     pd->mem_stage_a3 = 0;
     pd->mem_stage_valid = 0;
+    pd->mmap_file_kaddr = 0;
+    pd->mmap_file_len = 0;
+    pd->mmap_file_valid = 0;
     /* E7 increment 12 (§10.13's step 3): the reply payload's staged
      * destination clears here for the same reason as every other stage —
      * an unanswered copy-in destination must not survive into a slot whose

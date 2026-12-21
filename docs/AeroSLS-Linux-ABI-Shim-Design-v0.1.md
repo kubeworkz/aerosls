@@ -438,8 +438,8 @@ answer stays "more syscalls", exactly as §6 says, now with the list.
 **Landed as M2 (see §6.2):** the syscall rows above, the `AT_BASE` auxv entry
 and the packed main + `PT_INTERP` exec container are now in the tree, and a
 live boot runs a PIE `main` through a guest `ld.so` that relocates it, loads
-`lib.so` through `openat`/`read`/`mmap`/`mprotect`, and exits 0. The
-`ld.so`-less limits are named in §6.2.
+`lib.so` through file-backed `MAP_PRIVATE|MAP_FIXED` `mmap` of its `PT_LOAD`
+segments, and exits 0. The `ld.so`-less limits are named in §6.2.
 
 **Cost (before M2):** 4–6 increments in the P1 plan's units (each one a kernel/sidecar
 change with a host test, a guard clause with teeth and one live arm), plus a
@@ -465,13 +465,18 @@ The reopen condition fired (the work item "dynamic linking: only static,
 non-PIE programs load") and M2 landed the minimal real flow:
 
 - **Exec image container.** The sidecar's execve reply keeps its 72-byte
-  header and carries either one legacy packed ELF (static `ET_EXEC`) or the
-  `SLSEXE2\0` container: 8-byte magic, `u32 main_len`, `u32 interp_len`, then
-  the packed main image and the packed interpreter (`LINUX_EXEC_IMAGE_CAP`
-  3900, inside the 4096-byte channel payload). `exec_pack_elf` now accepts
-  `ET_DYN`; `exec_load` reads the main file, finds `PT_INTERP`, resolves that
-  path in the same VFS, reads and packs the interpreter, and packs the pair
-  (a total over the cap is `E2BIG`).
+  header and carries a 16-byte physical stage descriptor
+  `{u64 kaddr, u32 len, u32 magic=SLSE}` pointing into a 1 MiB identity-mapped
+  budget arena. The arena holds either one legacy packed ELF (static
+  `ET_EXEC`) or the `SLSEXE2\0` container: 8-byte magic, `u32 main_len`,
+  `u32 interp_len`, then the packed main image and the packed interpreter.
+  `LINUX_EXEC_IMAGE_CAP` is now 512 KiB (and the sidecar read buffer 512 KiB);
+  the kernel copies from the arena on commit and answers the sidecar with
+  `LINUX_STAGE_RELEASE_TAG` on refusal, so the single arena stays busy until
+  either event. `exec_pack_elf` accepts `ET_DYN`; `exec_load` reads the main
+  file, finds `PT_INTERP`, resolves that path in the same VFS, reads and packs
+  the interpreter, and packs the pair into the arena (a total over the cap is
+  `E2BIG`).
 - **Mapper.** `elf64_map_image` maps the main image (`ET_EXEC` at bias 0, or
   `ET_DYN` at `ELF_DYN_MAIN_BASE 0x555555554000`) and the interpreter
   (`ET_DYN` at `ELF_DYN_INTERP_BASE 0x7ffff7fc0000`), refuses container
@@ -482,6 +487,14 @@ non-PIE programs load") and M2 landed the minimal real flow:
   the mprotect window.
 - **Initial stack.** `LinuxInitStackParams.base_vaddr` is `AT_BASE` (0 for a
   static image); `AT_PHDR`/`AT_PHNUM`/`AT_ENTRY` stay the main image's values.
+- **File-backed mmap.** `MAP_PRIVATE` without `MAP_ANONYMOUS` is accepted
+  for a `FD_KIND_FILE` descriptor with a page-aligned offset and a
+  page-rounded length up to `LINUX_MMAP_FILE_CAP` (1 MiB). The sidecar reads
+  the file range into the stage arena (preserving the fd offset), sends the
+  16-byte descriptor, and the kernel copies those bytes into the granted
+  frames (zero-filling the tail) and sets the executable PTE from
+  `PROT_EXEC`. Shared maps, unknown flag bits, anonymous `PROT_EXEC` and
+  W|X stay refused as before; `PROT_NONE` file maps stage nothing.
 - **Syscalls (five new rows beside the already-landed `getrandom` and
   `set_robust_list`).** `sched_getaffinity` (204, 8-byte one-CPU mask),
   `newfstatat` (262, path `args[1]`, stat to `args[2]`), `readlinkat` (267,
@@ -493,23 +506,26 @@ non-PIE programs load") and M2 landed the minimal real flow:
   write and execute.
 - **Live proof.** `tests/linux_exec_probe_check.sh` boots and requires, in
   order after `E7COW-STRESS-PARENT-OK` and before `E7EX-OK`:
-  `E7DYN-LIB-OK` (the guest `ld.so` loaded `/tmp/e7-dyn/lib.so` through
-  `openat`/`read`/`mmap` and called its `DT_HASH`-resolved `lib_answer`),
+  `E7DYN-FMAP-OK` (the guest `ld.so` reserved `lib.so` then mapped each
+  `PT_LOAD` segment with file-backed `MAP_PRIVATE|MAP_FIXED`), `E7DYN-LIB-OK`
+  (the guest `ld.so` called the `DT_HASH`-resolved `lib_answer`),
   `E7DYN-LDSO-OK` (main relocated with its `R_X86_64_RELATIVE` entry, the
-  main RELRO page set to read-only, the library text set to RX),
-  `E7DYN-SYS-OK` (the PIE main passed the five syscall checks),
-  `E7DYN-MAIN-OK` (the relocated pointer read back correctly), and
-  `E7DYN-WAIT-OK` (the probe reaped exit status 0). Fixtures:
+  main RELRO page set to read-only), `E7DYN-SYS-OK` (the PIE main passed the
+  five syscall checks), `E7DYN-BIG-OK` (the PIE main read its 16 KiB rodata
+  blob through the 512 KiB staged exec path), `E7DYN-MAIN-OK` (the relocated
+  pointer read back correctly), and `E7DYN-WAIT-OK` (the probe reaped exit
+  status 0). Fixtures:
   `user/sidecar/fixtures/e7_dyn_main.c`, `e7_dyn_ldso.c`, `e7_dyn_lib.c`,
   reproduced by `build_dyn_probe.sh`.
-- **Named limits.** This is a real guest `ld.so` flow for the fixture pair,
-  not a claim that glibc or musl `ld.so` runs yet: the exec reply container
-  is capped at 3900 bytes (a full glibc or musl interpreter plus its main
-  image does not fit), file-backed `mmap` is still refused (the guest loader
-  reads the library and maps anonymous memory itself), and `ld.so.cache`,
-  `DT_NEEDED` dependency resolution and symbol-version handling are the
-  guest loader's work, absent from this minimal fixture. Those are the next
-  named gaps, not silent gaps.
+- **Named limits.** This is enough of the shared-library loading path for a
+  minimal musl-style `ld.so` flow (staged exec images up to 512 KiB and
+  file-backed `MAP_PRIVATE|MAP_FIXED` `mmap` of `PT_LOAD` segments with
+  `PROT_EXEC`), not a claim that a full musl or glibc `ld.so` runs yet:
+  there is no full libc image or toolchain in the tree, `MAP_SHARED` and
+  writable file mappings are not served, and `ld.so.cache`, `DT_NEEDED`
+  dependency resolution and symbol-version handling remain the guest
+  loader's work beyond this minimal fixture. Those are the next named gaps,
+  not silent gaps.
 
 ---
 
@@ -734,7 +750,7 @@ sidecar deliberately still owed. What exists now:
   takes exactly the path it always took.
 
 **Host test** (`tests/linux_personality_host_test.c`, 19 checks at
-increment 2; 274 `CHECK` sites today): the predicate's truth table including
+increment 2; 284 `CHECK` sites today): the predicate's truth table including
 the "an unrecognised personality intercepts nothing" case (§10.3's
 inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
@@ -4997,7 +5013,7 @@ a foreign `how` writing neither output, and the tag being one number for both
 ends. Clause **AD** pins the crossing and its order (the stage is armed
 before the describe, the commit sits after the payload copy, the sidecar's
 file has exactly ONE `sig.mask = new_mask;`, which is the ordinary arm's).
-`tests/linux_personality_host_test.c` (249 checks in that run; 274
+`tests/linux_personality_host_test.c` (249 checks in that run; 284
 `CHECK` sites today) carries the prerequisite
 the arm needed: tkill's three payloadless successes are 0-byte successes
 alongside read and getdents64, while a staged struct number still refuses
@@ -5687,4 +5703,4 @@ Everything this document asserts about the tree, with its source:
 | No namespaces of any kind: no PID, UTS, mount, net, user or IPC namespace, no `/proc`, and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **OPEN, out of scope by name (P1-E)** — the closer needs three parts: `set_tid` acceptance with a per-group PID space in `kernel/linux_thread.c`, a `/proc` provider behind the fd class, and a fixture that reads `/proc/self/stat` and gets its own group's identity; the host half starts in `tests/linux_clone_host_test.c` (the refusal is already pinned there) and the boot half needs that fixture's committed serial |
 | Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, a pair is not reclaimed until the group is destroyed, and the six shared clone flags are all-or-nothing | a workable pool is refused or degraded: a 13th thread forwards on the group pair (the logged `DEGRADED` arm), and a per-bit clone request is refused although the group already shares that state | **OPEN** — three fixtures close three halves: `tests/linux_clone_host_test.c` plus a `user/sidecar/fixtures/e7_thread_probe.S`-shaped boot requesting a subset of the six flags (per-bit acceptance), a `>8`-member clone fixture with `PROC_MAX`'s budget stated beside the raised cap, and a 13-pair fixture that exercises the drop line; each limit moves only with its own committed run, never by enlarging an array |
 | Process lifecycle: `fork` (57), `vfork` (58), `execve` from a running task (59), `wait4` (61) and `waitid` (247) landed, with child exit status and `SIGCHLD` delivery | a program can start, exec, wait for and supervise a child; the live probe forks, execs its own second stage, reaps exit status 7, and checks the futex `SIGCHLD` path | **LANDED — P1-E** — `user/sidecar/fixtures/e7_exec_probe.S` and `tests/linux_exec_probe_check.sh` prove the fork/exec/wait chain (exit status 7), the COW fork parent-write/child-view and child-write/parent-view isolation check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`), the `vfork` parent suspension cases, the `vfork` shared-cr3 write checks through exec (`E7VF-SHARED-EXEC-CHILD`, `E7VF-SHARED-EXEC-OK`) and exit (`E7VF-SHARED-EXIT-CHILD`, `E7VF-SHARED-EXIT-OK`), the parked `poll`/`read` `SIGCHLD` handler run, and the `SIGCHLD` handler run while the parent is futex-blocked (commit `666c824`); `tests/linux_signal_probe_check.sh` and `tests/linux_personality_check.sh` hold their clauses; the same fixture's sh-shaped fork/exec/wait loop runs three sequential `fork` -> `execve(stage.elf)` -> `wait4(-1)` iterations and requires exit status 7 each time (`E7LOOP-CHILD`, `E7LOOP-WAIT-OK`, `E7LOOP-OK`); the sidecar host test `wait4_and_waitid_pin_wait_status_and_options` in `user/sidecar/src/linux.rs` pins wait status encoding, reaping, pid matching, `WNOHANG`, `waitid`'s `siginfo_t` fields, and `EINVAL`/`ECHILD` refusals directly. **Remaining limits, named:** `SIGCHLD` delivery wakes a parent only when it is parked in `poll`/`read` or blocked in `futex`, not every blocked state or a parent running in userspace; the live COW check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`) proves a parent write after `fork` does not change the child's view and a child write does not change the parent's view, (`E7COW-UNMAP-CHILD`, `E7COW-UNMAP-PARENT-OK`) proves a child unmap plus exit after `fork` does not corrupt the parent's page or stack, and (`E7COW-STRESS-CHILD`, `E7COW-STRESS-PARENT-OK`) proves four fork/exit/write cycles across 15 touched heap pages keep the parent's bytes intact and let teardown free the shared frames only on the last owner; `munmap`, `brk` unwind, `MAP_FIXED` replace, `exec` and process teardown release a COW-shared frame only on its last owner through `frame_pool_cow_put()` |
-| Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **LANDED (M2, §6.2)** — `elf64_map_image` maps `ET_DYN` main + `PT_INTERP` interpreter from the `SLSEXE2` exec container; `AT_BASE` is emitted; rows 204/262/267/302/334 landed in `kernel/linux_abi.c`, `tests/linux_syscall_table_host_test.c` and `user/sidecar/src/linux.rs`; the live `tests/linux_exec_probe_check.sh` boot requires `E7DYN-LIB-OK`, `E7DYN-LDSO-OK`, `E7DYN-SYS-OK`, `E7DYN-MAIN-OK`, `E7DYN-WAIT-OK` in order with exit status 0. **Named limits:** the 3900-byte exec container and no file-backed `mmap` keep full glibc/musl `ld.so` out; the guest loader in the fixture loads one library itself |
+| Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **LANDED (M2, §6.2)** — `elf64_map_image` maps `ET_DYN` main + `PT_INTERP` interpreter staged in a 1 MiB arena (512 KiB `SLSEXE2` container descriptor); `AT_BASE` is emitted; rows 204/262/267/302/334 landed; file-backed `MAP_PRIVATE\|MAP_FIXED` `mmap` stages file bytes with executable PTEs; the live `tests/linux_exec_probe_check.sh` boot requires `E7DYN-FMAP-OK`, `E7DYN-LIB-OK`, `E7DYN-LDSO-OK`, `E7DYN-SYS-OK`, `E7DYN-BIG-OK`, `E7DYN-MAIN-OK`, `E7DYN-WAIT-OK` in order with exit status 0. **Named limits:** no full musl/glibc image or toolchain, no `MAP_SHARED`; the minimal guest loader loads one library itself |
