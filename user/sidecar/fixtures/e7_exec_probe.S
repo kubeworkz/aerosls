@@ -90,13 +90,26 @@ _start:
     syscall
 
     /* vfork phase 1: the child delays before execve. The parent must stay
-     * blocked until exec, then resume with the child pid. */
+     * blocked until exec, then resume with the child pid. The child shares
+     * the parent's address space, so it reads the sentinel at 8(%rsp) and
+     * writes the replacement before exec; the resumed parent checks it. */
+    movabs  $0x1122334455667788, %rax
+    mov     %rax, 8(%rsp)
     mov     $58, %eax
     syscall
     test    %rax, %rax
     js      .Lfail
     jz      .Lvfork_exec_child
     mov     %rax, %r12
+    mov     8(%rsp), %rax
+    movabs  $0x55AA55AA11223344, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_shared_exec_ok(%rip), %rsi
+    mov     $.Lvfork_shared_exec_ok_len, %edx
+    syscall
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lvfork_exec_parent(%rip), %rsi
@@ -120,13 +133,26 @@ _start:
     syscall
 
     /* vfork phase 2: the child exits without exec. The parent must stay
-     * blocked until the child exits, then resume with the child pid. */
+     * blocked until the child exits, then resume with the child pid. The
+     * shared address space must survive until the child exits, so the
+     * child's write is visible when the parent resumes. */
+    movabs  $0x8877665544332211, %rax
+    mov     %rax, 8(%rsp)
     mov     $58, %eax
     syscall
     test    %rax, %rax
     js      .Lfail
     jz      .Lvfork_exit_child
     mov     %rax, %r12
+    mov     8(%rsp), %rax
+    movabs  $0x0F1E2D3C4B5A6978, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_shared_exit_ok(%rip), %rsi
+    mov     $.Lvfork_shared_exit_ok_len, %edx
+    syscall
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lvfork_exit_parent(%rip), %rsi
@@ -459,6 +485,17 @@ _start:
 
 .Lvfork_exec_child:
     sub     $128, %rsp
+    mov     136(%rsp), %rax          /* parent's 8(%rsp) in the shared stack */
+    movabs  $0x1122334455667788, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    movabs  $0x55AA55AA11223344, %rax
+    mov     %rax, 136(%rsp)
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_shared_exec_child_msg(%rip), %rsi
+    mov     $.Lvfork_shared_exec_child_msg_len, %edx
+    syscall
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lvfork_exec_child_msg(%rip), %rsi
@@ -655,6 +692,17 @@ _start:
 
 .Lvfork_exit_child:
     sub     $128, %rsp
+    mov     136(%rsp), %rax          /* parent's 8(%rsp) in the shared stack */
+    movabs  $0x8877665544332211, %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    movabs  $0x0F1E2D3C4B5A6978, %rax
+    mov     %rax, 136(%rsp)
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lvfork_shared_exit_child_msg(%rip), %rsi
+    mov     $.Lvfork_shared_exit_child_msg_len, %edx
+    syscall
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lvfork_exit_child_msg(%rip), %rsi
@@ -761,6 +809,14 @@ _start:
 .Lvfork_exit_parent_len = . - .Lvfork_exit_parent
 .Lvfork_exit_wait_ok: .ascii "E7VF-EXIT-WAIT-OK\n"
 .Lvfork_exit_wait_ok_len = . - .Lvfork_exit_wait_ok
+.Lvfork_shared_exec_child_msg: .ascii "E7VF-SHARED-EXEC-CHILD\n"
+.Lvfork_shared_exec_child_msg_len = . - .Lvfork_shared_exec_child_msg
+.Lvfork_shared_exec_ok: .ascii "E7VF-SHARED-EXEC-OK\n"
+.Lvfork_shared_exec_ok_len = . - .Lvfork_shared_exec_ok
+.Lvfork_shared_exit_child_msg: .ascii "E7VF-SHARED-EXIT-CHILD\n"
+.Lvfork_shared_exit_child_msg_len = . - .Lvfork_shared_exit_child_msg
+.Lvfork_shared_exit_ok: .ascii "E7VF-SHARED-EXIT-OK\n"
+.Lvfork_shared_exit_ok_len = . - .Lvfork_shared_exit_ok
 .Lchld_child_msg: .ascii "E7CHLD-CHILD\n"
 .Lchld_child_msg_len = . - .Lchld_child_msg
 .Lchld_handler_msg: .ascii "E7CHLD-HANDLER\n"

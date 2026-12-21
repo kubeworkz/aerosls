@@ -171,7 +171,7 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * because the wrmsr is the dangerous half. */
 #define LINUX_CLONE           56u            /* E7 TG-1 I2: kernel-local clone */
 #define LINUX_FORK            57u            /* P1-E: eager-copy process fork */
-#define LINUX_VFORK           58u            /* P1-E: fork; parent parks until the child execs or exits */
+#define LINUX_VFORK           58u            /* P1-E: shares parent's cr3; parent parks until the child execs or exits */
 #define LINUX_EXECVE          59u            /* P1-E: replace the calling image */
 #define LINUX_WAIT4           61u            /* P1-E: wait4, sidecar child table */
 #define LINUX_WAITID          247u           /* P1-E: waitid, siginfo reply */

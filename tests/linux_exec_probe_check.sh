@@ -60,6 +60,15 @@ grep -qF 'E7VF-BADEXEC-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/
 grep -qF 'E7VF-EXIT-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the first stage checks vfork parent suspension through exit" \
     || sbad "e7_exec_probe.S no longer checks vfork through exit"
+grep -qF 'E7VF-SHARED-EXEC-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the vfork exec child checks the shared-address-space write" \
+    || sbad "e7_exec_probe.S no longer checks vfork shared writes through exec"
+grep -qF 'E7VF-SHARED-EXIT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the vfork exit parent checks the shared-address-space write" \
+    || sbad "e7_exec_probe.S no longer checks vfork shared writes through exit"
+grep -qF 'linux_group_cr3_shared_by_other' kernel/linux_thread.c kernel/process.c \
+    && sok "vfork shares one cr3 until exec or exit and frees it once" \
+    || sbad "the shared-cr3 helper is missing from kernel/linux_thread.c or kernel/process.c"
 grep -qF 'E7CHLD-HANDLER' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the fixture carries an async SIGCHLD handler marker" \
     || sbad "e7_exec_probe.S no longer checks async SIGCHLD delivery"
@@ -185,6 +194,10 @@ grep -aqF 'E7VF-EXEC-WAIT-OK' "$LOG" && ok "the vfork exec parent reaped status 
 grep -aqF 'E7VF-EXIT-CHILD' "$LOG" && ok "the vfork exit child printed before exit" || bad "E7VF-EXIT-CHILD is missing"
 grep -aqF 'E7VF-EXIT-PARENT' "$LOG" && ok "the vfork exit parent resumed" || bad "E7VF-EXIT-PARENT is missing"
 grep -aqF 'E7VF-EXIT-WAIT-OK' "$LOG" && ok "the vfork exit parent reaped status 11" || bad "E7VF-EXIT-WAIT-OK is missing"
+grep -aqF 'E7VF-SHARED-EXEC-CHILD' "$LOG" && ok "the vfork exec child saw the parent sentinel and wrote the shared stack" || bad "E7VF-SHARED-EXEC-CHILD is missing"
+grep -aqF 'E7VF-SHARED-EXEC-OK' "$LOG" && ok "the vfork exec parent saw the child's shared write after resume" || bad "E7VF-SHARED-EXEC-OK is missing"
+grep -aqF 'E7VF-SHARED-EXIT-CHILD' "$LOG" && ok "the vfork exit child saw the parent sentinel and wrote the shared stack" || bad "E7VF-SHARED-EXIT-CHILD is missing"
+grep -aqF 'E7VF-SHARED-EXIT-OK' "$LOG" && ok "the vfork exit parent saw the child's shared write after resume" || bad "E7VF-SHARED-EXIT-OK is missing"
 lexec=$(line_of 'E7VF-EXEC-CHILD')
 lbadexec=$(line_of 'E7VF-BADEXEC-CHILD')
 rexec=$(resume_line 'after exec')
@@ -196,6 +209,15 @@ if [ -n "$lexec" ] && [ -n "$lbadexec" ] && [ -n "$rexec" ] && [ -n "$pexec" ] &
 else
     bad "vfork parent was not suspended until exec (child=$lexec badexec=$lbadexec resume=$rexec parent=$pexec)"
 fi
+ls_exec_child=$(line_of 'E7VF-SHARED-EXEC-CHILD')
+ls_exec_ok=$(line_of 'E7VF-SHARED-EXEC-OK')
+if [ -n "$ls_exec_child" ] && [ -n "$ls_exec_ok" ] && \
+   [ "$ls_exec_child" -lt "$rexec" ] && [ "$rexec" -lt "$ls_exec_ok" ] && \
+   [ "$ls_exec_ok" -lt "$pexec" ]; then
+    ok "the vfork exec shared write happened before exec and was seen by the parent after resume"
+else
+    bad "vfork exec shared-write ordering wrong (child=$ls_exec_child resume=$rexec ok=$ls_exec_ok parent=$pexec)"
+fi
 lexit=$(line_of 'E7VF-EXIT-CHILD')
 lbadexit=$(line_of 'E7VF-BADEXEC-EXIT-CHILD')
 rexit=$(resume_line 'after exit')
@@ -206,6 +228,15 @@ if [ -n "$lexit" ] && [ -n "$lbadexit" ] && [ -n "$rexit" ] && [ -n "$pexit" ] &
     ok "the vfork parent stayed blocked until the child exit"
 else
     bad "vfork parent was not suspended until exit (child=$lexit badexec=$lbadexit resume=$rexit parent=$pexit)"
+fi
+ls_exit_child=$(line_of 'E7VF-SHARED-EXIT-CHILD')
+ls_exit_ok=$(line_of 'E7VF-SHARED-EXIT-OK')
+if [ -n "$ls_exit_child" ] && [ -n "$ls_exit_ok" ] && \
+   [ "$ls_exit_child" -lt "$rexit" ] && [ "$rexit" -lt "$ls_exit_ok" ] && \
+   [ "$ls_exit_ok" -lt "$pexit" ]; then
+    ok "the vfork exit shared write happened before exit and was seen by the parent after resume"
+else
+    bad "vfork exit shared-write ordering wrong (child=$ls_exit_child resume=$rexit ok=$ls_exit_ok parent=$pexit)"
 fi
 grep -aqF 'E7CHLD-CHILD' "$LOG" && ok "the SIGCHLD child printed before exiting" || bad "E7CHLD-CHILD is missing"
 grep -aqF 'E7CHLD-HANDLER' "$LOG" && ok "the SIGCHLD handler ran while the parent was parked" || bad "E7CHLD-HANDLER is missing"

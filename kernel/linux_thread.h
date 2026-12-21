@@ -368,6 +368,13 @@ int linux_robust_word_addr(uint64_t entry, int64_t futex_offset, uint64_t* out);
  * cannot double-free the address space. */
 void linux_group_destroy(struct LinuxThreadGroup* g);
 
+/* P1-E vfork: true when another live Linux group still uses cr3. A vfork
+ * child runs on its parent's page table until exec or exit; the teardown
+ * and exec paths use this to destroy the root only when no group still
+ * shares it. */
+int linux_group_cr3_shared_by_other(const struct LinuxThreadGroup* g,
+                                    uint64_t cr3);
+
 /* Clear the descriptor's group identity after the group is destroyed or when
  * a slot is (re)initialised. Never touches group resources. */
 void linux_group_clear_identity(struct ProcessDescriptor* pd);

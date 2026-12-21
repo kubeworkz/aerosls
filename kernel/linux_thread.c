@@ -452,6 +452,17 @@ int linux_group_join_thread(struct LinuxThreadGroup* g,
  * linux_clone_thread() and announced to the sidecar by
  * k_linux_thread_pair_announce(). */
 
+int linux_group_cr3_shared_by_other(const struct LinuxThreadGroup* g,
+                                    uint64_t cr3) {
+    if (!cr3) return 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        const struct LinuxThreadGroup* o = &linux_group_table[i];
+        if (o == g || !o->used || o->cr3 != cr3) continue;
+        return 1;
+    }
+    return 0;
+}
+
 void linux_group_destroy(struct LinuxThreadGroup* g) {
     if (!g || !g->used) return;
     if (g->exiting) return;
@@ -461,8 +472,11 @@ void linux_group_destroy(struct LinuxThreadGroup* g) {
      * owner descriptor must still be active here — the callers destroy the
      * group before clearing the descriptor. */
     cap_table_teardown(g->cap_owner_pid);
-    /* The ONE address-space teardown for the group. */
-    if (g->cr3) user_destroy_page_table(g->cr3);
+    /* The ONE address-space teardown for the group. A vfork child's group
+     * shares the parent's cr3 until exec or exit; only the last group using
+     * that root frees it. */
+    if (!linux_group_cr3_shared_by_other(g, g->cr3))
+        user_destroy_page_table(g->cr3);
     g->used = 0;
     g->exiting = 0;
     g->live_threads = 0;

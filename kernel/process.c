@@ -938,6 +938,7 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
     struct LinuxInitStackParams sp;
     struct LinuxSigRegs entry;
     uint64_t old_cr3, new_cr3 = 0, stack_phys = 0, rsp = 0;
+    int old_cr3_shared = 0;
     uint64_t old_heap_base, old_heap_limit, heap_size, stack_top;
     uint8_t rnd[LINUX_AT_RANDOM_BYTES];
     uint32_t i, plen = 0;
@@ -952,6 +953,10 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
     if (!g || g->exiting) return -LINUX_EINVAL;
     old_cr3 = pd->cr3;
     if (!old_cr3) return -LINUX_EINVAL;
+    /* P1-E vfork: the child may be running on the parent's page table. The
+     * parent keeps that root after the child execs, so only a root no other
+     * live group uses is destroyed here. */
+    old_cr3_shared = linux_group_cr3_shared_by_other(g, old_cr3);
 
     r = exec_read_string(old_cr3, pd->exec_path_va, g_exec_path,
                          LINUX_PATH_CAP + 1, &plen);
@@ -1067,7 +1072,8 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
         uint64_t new_root = new_cr3;
         __asm__ volatile("mov %0, %%cr3" : : "r"(new_root) : "memory");
     }
-    user_destroy_page_table(old_cr3);
+    if (!old_cr3_shared)
+        user_destroy_page_table(old_cr3);
 
     /* Only now, after the kernel has accepted the image, tell the sidecar to
      * close CLOEXEC descriptors and reset signal state. A refusal earlier in
@@ -1137,6 +1143,7 @@ int linux_fork_process(struct ProcessDescriptor* parent,
     struct LinuxThreadGroup* pg;
     struct ProcessDescriptor* child = 0;
     uint64_t new_cr3 = 0;
+    int share_cr3;
     uint64_t sstop = 0;
     uint64_t child_rsp;
     uint32_t peer = 0;
@@ -1163,8 +1170,14 @@ int linux_fork_process(struct ProcessDescriptor* parent,
 
     sstop = alloc_proc_syscall_stack(parent->partition_id);
     if (!sstop) return -LINUX_EAGAIN;
-    if (user_fork_copy_address_space(parent->cr3, parent->partition_id,
-                                     &new_cr3) != 0) {
+    share_cr3 = (vfork_parent_pid != 0);
+    if (share_cr3) {
+        /* P1-E vfork: Linux shares the parent's mm until the child execs
+         * or exits. The parent is parked, so the child runs on the same
+         * page-table root and sees and changes the parent's memory. */
+        new_cr3 = parent->cr3;
+    } else if (user_fork_copy_address_space(parent->cr3, parent->partition_id,
+                                            &new_cr3) != 0) {
         if (new_cr3) user_destroy_page_table(new_cr3);
         { struct ProcessDescriptor tmp; for (int i = 0; i < (int)sizeof(tmp); i++) ((uint8_t*)&tmp)[i] = 0; tmp.syscall_stack_top = sstop; proc_free_syscall_stack(&tmp); }
         return -LINUX_ENOMEM;
@@ -1219,7 +1232,7 @@ int linux_fork_process(struct ProcessDescriptor* parent,
         child->active = 0;
         if (proc_count) proc_count--;
         proc_free_syscall_stack(child);
-        user_destroy_page_table(new_cr3);
+        if (!share_cr3) user_destroy_page_table(new_cr3);
         for (int i = 0; i < (int)sizeof(*child); i++) ((uint8_t*)child)[i] = 0;
         return -LINUX_EAGAIN;
     }

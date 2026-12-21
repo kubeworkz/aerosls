@@ -723,9 +723,10 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 /* P1-E: fork/vfork are kernel-local process creation. The
                  * child is born with a copied address space and returns 0
                  * from this same RIP; the parent receives the child pid in
-                 * rax. vfork uses the same eager copy and then parks the
-                 * parent until the child execs or exits; the wake delivers
-                 * the child pid as the parent's vfork return value. */
+                 * rax. vfork shares the parent's page table instead of
+                 * copying it, then parks the parent until the child execs
+                 * or exits; the wake delivers the child pid as the parent's
+                 * vfork return value. */
                 if (num == LINUX_FORK || num == LINUX_VFORK) {
                     uint64_t parent_rip = 0;
                     uint32_t child_pid = 0;

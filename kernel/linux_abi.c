@@ -202,7 +202,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  50, LSC_NET,    0 },   /* listen */
     {  56, LSC_THREAD, 0 },   /* clone — the Go thread shape, kernel-local (I2) */
     {  57, LSC_SPAWN,  0 },   /* fork — P1-E eager page-table copy, kernel-local */
-    {  58, LSC_SPAWN,  0 },   /* vfork — P1-E: eager copy; parent parks until exec/exit */
+    {  58, LSC_SPAWN,  0 },   /* vfork — P1-E: shares parent's cr3; parent parks until exec/exit */
     {  59, LSC_SPAWN,  0 },   /* execve — the spawn path */
     {  60, LSC_TASK,   0 },   /* exit — thread-local teardown (TG-1 I2) */
     {  61, LSC_TASK,   0 },   /* wait4 — P1-E: child exit status + zombie */
