@@ -281,6 +281,10 @@ for _ in $(seq 1 10); do
     fi
     sleep 1
 done
+# Strip stray NUL bytes from serial output before marker checks.
+CLEAN="$W/boot.clean.log"
+tr -d '\000' < "$LOG" > "$CLEAN"
+LOG="$CLEAN"
 
 fails=0
 ok()  { echo "ok:   $1"; }
