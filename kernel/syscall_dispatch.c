@@ -218,6 +218,13 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                                    (uint64_t)(uintptr_t)arg);
                     cur->park_syscall = 0;  /* in-flight closes HERE — the
                                             * next stray refuses again */
+                    /* P1-E: a failed execve leaves the task untouched; a
+                     * successful one already sysret'd at the new entry and
+                     * never reaches here. Clear the old pointers either way. */
+                    cur->exec_path_va = 0;
+                    cur->exec_argv_va = 0;
+                    cur->exec_envp_va = 0;
+                    cur->exec_stage_valid = 0;
                     /* I4: the reply is applied, so the group's one forward
                      * slot is free again. The release may grant the lease to
                      * a parked sibling and restart its syscall; that frame is
@@ -713,6 +720,30 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                     return (uint64_t)cur->tgid;
                 if (num == LINUX_GETTID)
                     return (uint64_t)cur->tid;
+                /* P1-E: fork/vfork are kernel-local process creation. The
+                 * child is born with a copied address space and returns 0
+                 * from this same RIP; the parent receives the child pid in
+                 * rax. vfork uses the same eager copy in this first slice:
+                 * the parent suspension until exec/exit is not yet wired. */
+                if (num == LINUX_FORK || num == LINUX_VFORK) {
+                    uint64_t parent_rip = 0;
+                    uint32_t child_pid = 0;
+                    int frc;
+                    if (!proc_read_linux_return_rip(&parent_rip)) {
+                        kernel_serial_printf(
+                            "[E7] fork refused: no syscall entry capture\n");
+                        return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                    }
+                    frc = linux_fork_process(cur, parent_rip, &child_pid);
+                    if (frc != 0) {
+                        kernel_serial_printf(
+                            "[E7] fork refused: %s (%d)\n",
+                            frc == -LINUX_EAGAIN ? "resources exhausted"
+                                                 : "invalid fork state", frc);
+                        return (uint64_t)(int64_t)frc;
+                    }
+                    return (uint64_t)child_pid;
+                }
                 if (num == LINUX_EXIT) {
                     struct LinuxThreadGroup* eg = linux_group_of(cur);
                     if (eg && !cur->is_group_leader)
@@ -1018,6 +1049,10 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 cur->reply_stage_len2  = 0;
                 cur->reply_stage_va3   = 0;
                 cur->reply_stage_valid = 0;
+                cur->exec_path_va      = 0;
+                cur->exec_argv_va      = 0;
+                cur->exec_envp_va      = 0;
+                cur->exec_stage_valid  = 0;
                 /* E7 increment 34: a reveal probe's stage lives for exactly
                  * one forward, so it is cleared here with the rest — a
                  * stage from a forward that never reached a reply must not
@@ -1649,6 +1684,14 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             fwd_len += plen2;
                         }
                     }
+                }
+                if (num == LINUX_EXECVE) {
+                    if (largs[1] == 0 || largs[2] == 0)
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    cur->exec_path_va = largs[0];
+                    cur->exec_argv_va = largs[1];
+                    cur->exec_envp_va = largs[2];
+                    cur->exec_stage_valid = 1;
                 }
                 {
                     struct SLSLinuxSyscallRequest *fwd_req =

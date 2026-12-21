@@ -236,6 +236,14 @@ struct ProcessDescriptor {
                                        // addrlen, recvfrom's sockaddr_in
     uint32_t   reply_stage_len2;       // bytes for va2 (4 or 16; 0 = none)
     uint64_t   reply_stage_va3;        // M1: recvfrom's addrlen destination
+    /* P1-E execve staging: the caller's old user pointers, captured at the
+     * first trap and read at the reply before the old address space is freed.
+     * Cleared at the top of every first trap, on a failed reply, and at slot
+     * reuse beside the other stages. */
+    uint64_t   exec_path_va;
+    uint64_t   exec_argv_va;
+    uint64_t   exec_envp_va;
+    uint8_t    exec_stage_valid;
     uint64_t   user_rip;              // entry point in user space
     uint64_t   user_rsp;              // current user-space stack pointer
     uint64_t   user_stack_vaddr;      // vaddr base of the 8-page user stack
@@ -770,6 +778,21 @@ void linux_thread_exit_glue(struct ProcessDescriptor* pd);
 
 __attribute__((noreturn)) void linux_thread_exit(struct ProcessDescriptor* pd,
                                                  uint32_t exit_code);
+
+/* P1-E fork: create an eager-copy child process from the current Linux task,
+ * returning 0 and the child's pid in *out_pid, or a negative Linux errno.
+ * The child is schedulable before this returns; the caller's rax becomes the
+ * child pid while the child's synthetic context returns 0 from the same RIP. */
+int linux_fork_process(struct ProcessDescriptor* parent,
+                       uint64_t parent_rip, uint32_t* out_pid);
+
+/* P1-E execve: apply a compact ELF64 image to the calling task. Builds a new
+ * address space, maps the image, builds the argv/envp/auxv stack from the
+ * caller's old user strings, frees the old address space, and resumes at the
+ * new entry with the new rsp. Never returns on success; on failure returns a
+ * negative Linux errno and leaves the task untouched. */
+int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
+                     uint32_t len);
 
 /* ─── E7 TG-1 I3: futex wait/wake ─────────────────────────────────────────
  * The table itself is kernel/linux_futex.h (pure, host-tested). These are the

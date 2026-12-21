@@ -53,7 +53,10 @@
 #define LINUX_ESRCH        3
 #define LINUX_EINTR        4
 #define LINUX_EIO          5
+#define LINUX_E2BIG        7
+#define LINUX_ENOEXEC      8
 #define LINUX_EBADF        9
+#define LINUX_ECHILD      10
 #define LINUX_EAGAIN      11
 #define LINUX_ENOMEM      12
 #define LINUX_EBUSY       16
@@ -167,9 +170,28 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * re-checks the address AT THE WRITE regardless of what the grant said,
  * because the wrmsr is the dangerous half. */
 #define LINUX_CLONE           56u            /* E7 TG-1 I2: kernel-local clone */
+#define LINUX_FORK            57u            /* P1-E: eager-copy process fork */
+#define LINUX_VFORK           58u            /* P1-E: fork, parent suspension deferred */
+#define LINUX_EXECVE          59u            /* P1-E: replace the calling image */
+#define LINUX_WAIT4           61u            /* P1-E: wait4, sidecar child table */
+#define LINUX_WAITID          247u           /* P1-E: waitid, siginfo reply */
 #define LINUX_GETPID          39u            /* E7 TG-1 I2: getpid — tgid */
 #define LINUX_EXIT            60u            /* E7 TG-1 I2: exit — thread-local */
 #define LINUX_GETTID          186u           /* E7 TG-1 I2: gettid — tid */
+#define LINUX_FORK_TAG        0x4C464B31ull  /* "LFK1": kernel->sidecar fork registration;
+                                              * args[0]=child pid, args[1]=far_r, args[2]=far_w,
+                                              * payload behind the 72-byte header = child name */
+#define LINUX_EXEC_COMMIT_TAG 0x4C45434Bull  /* "LECK": kernel accepted execve image;
+                                              * sidecar now closes CLOEXEC fds and
+                                              * resets signal state. Never answered. */
+#define LINUX_WAIT_STATUS_BYTES 4u
+#define LINUX_WAIT_SIGINFO_BYTES 32u
+#define LINUX_SIGCHLD           17u
+#define LINUX_WNOHANG           1u
+#define LINUX_WEXITED           4u
+#define LINUX_CLD_EXITED        1u
+#define LINUX_CLD_KILLED        2u
+#define LINUX_SIGINFO_OFFSET    0u
 #define LINUX_ARCH_PRCTL      158u           /* the census row (§5.6) */
 #define LINUX_ARCH_SET_FS     0x1002u        /* cmd word in args[0]    */
 #define LINUX_ARCH_SET_GS     0x1001u        /* no GSR in this kernel:
@@ -742,6 +764,14 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
  * bridge below, and the write it causes goes through linux_sig_deliver.
  * SIGFRAME takes 6 so the M1 stages keep their measured numbers. */
 #define LINUX_STAGE_SIGFRAME 6u
+/* P1-E execve: the payload is a compact ELF64 image the kernel maps into a
+ * fresh address space and enters. No user destination; dst stays 0. */
+#define LINUX_STAGE_EXEC     7u
+/* P1-E execve: compact image bytes that fit one channel message beside the
+ * 72-byte header (CAP_MSG_MAX_PAYLOAD 4096 - 72 = 4024; 3900 leaves slack). */
+#define LINUX_EXEC_IMAGE_CAP 3900u
+#define LINUX_EXEC_STACK_BASE 0x00007FFFFFE00000ULL
+#define LINUX_EXEC_STACK_PAGES 8u
 
 /* `struct stat`, musl x86-64 (144 bytes): field offsets the golden test
  * pins and the probe reads back on-target (§5.6). The sidecar's payload
@@ -1396,6 +1426,11 @@ int linux_fault_act_index(uint32_t signo);
  * simply not this path's business. */
 int linux_fault_act_record(struct LinuxFaultAct *slots, uint32_t signo,
                            const uint8_t act[LINUX_SIGACT_BYTES]);
+
+/* P1-E execve: reset recorded fault dispositions the Linux way. Caught
+ * handlers and default entries become SIG_DFL; an ignored (SIG_IGN)
+ * disposition is kept. */
+void linux_exec_clear_fault_acts(struct LinuxFaultAct *slots, uint32_t count);
 
 /* Decide and build, touching no user page: on 1, `frame` holds the
  * rt_sigframe to copy to entry->r[LINUX_SIGREG_RSP], `entry` is the

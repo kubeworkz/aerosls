@@ -381,6 +381,41 @@ const LINUX_POLL_PAYLOAD_BYTES: usize = LINUX_POLL_MAX_FDS * LINUX_POLLFD_BYTES;
 /// this sidecar learns a thread's own forward pair. Not a syscall number —
 /// the kernel's table never carries it, and nothing is answered for it.
 const LINUX_THREAD_PAIR_TAG: u64 = 0x4C54_5031;   /* "LTP1" */
+/// P1-E process lifecycle: kernel-local fork posts this tag on the parent's
+/// group pair with args[0]=child pid, args[1]=our recv handle, args[2]=our
+/// send handle, and the child's generated name behind the 72-byte header.
+/// The sidecar clones the parent's LinuxTask row (fd table, signal state,
+/// brk ledger, vfs task) into a fresh row so the child has its own state.
+const LINUX_FORK_TAG: u64 = 0x4C46_4B31;           /* "LFK1" */
+/// P1-E execve commit: the kernel accepted the image, so the sidecar now
+/// applies the exec cleanup. Sent before the new image runs, so a failed
+/// kernel apply leaves the sidecar's descriptors and signal state untouched.
+const LINUX_EXEC_COMMIT_TAG: u64 = 0x4C45_434B;     /* "LECK" */
+const LINUX_FORK: u64 = 57;
+const LINUX_VFORK: u64 = 58;
+const LINUX_WAIT4: u64 = 61;
+const LINUX_WAITID: u64 = 247;
+const LINUX_WNOHANG: u32 = 1;
+const LINUX_SIGCHLD: u64 = 17;
+const E_CHILD: i32 = -34;      /* CAP_ECHILD -> -ECHILD */
+const E_NOEXEC: i32 = -35;     /* CAP_ENOEXEC -> -ENOEXEC */
+const E_2BIG: i32 = -36;       /* CAP_E2BIG -> -E2BIG */
+const LINUX_EXECVE: u64 = 59;
+const LINUX_EXEC_IMAGE_CAP: usize = 3900;
+const LINUX_EXEC_FILE_MAX: usize = 12288;
+const LINUX_SIGINFO_BYTES: usize = 32;
+const CHILD_MAX: usize = 8;
+
+#[derive(Clone, Copy)]
+struct ChildState {
+    used: bool,
+    pid: u32,
+    exited: bool,
+    status: u32,
+}
+impl ChildState {
+    const EMPTY: ChildState = ChildState { used: false, pid: 0, exited: false, status: 0 };
+}
 
 /// What a parked task's pending exchange is (E7 increment 24): the
 /// request has been read and its reply is deliberately NOT sent yet —
@@ -388,6 +423,7 @@ const LINUX_THREAD_PAIR_TAG: u64 = 0x4C54_5031;   /* "LTP1" */
 const PENDING_NONE: u8 = 0;
 const PENDING_READ: u8 = 1;
 const PENDING_POLL: u8 = 2;
+const PENDING_WAIT: u8 = 3;
 
 /// The path cap — the twin of kernel/linux_abi.h's LINUX_PATH_CAP and
 /// the shim's NAMED divergence from PATH_MAX 4096 (the kernel refuses a
@@ -445,7 +481,7 @@ fn cap_of(e: Errno) -> i32 {
         Errno::EAgain => E_AGAIN,
         Errno::EBusy => E_CONFLICT,        /* -EBUSY                  */
         Errno::EMfile => E_TABLEFULL,      /* ENFILE: a fixed table   */
-        Errno::ENoexec => E_NOSYS,         /* execve is not landed    */
+        Errno::ENoexec => E_NOEXEC,
         Errno::ESPipe => E_SPIPE,
         Errno::EPipe => E_REVOKED,         /* no pipe fds yet; EIO    */
         Errno::ESRCH => E_TARGET,          /* -ESRCH                  */
@@ -552,6 +588,9 @@ enum Answer {
     PollWait([u8; LINUX_POLL_PAYLOAD_BYTES], usize, u64),
     /// exit_group: reap the task, reply nothing.
     Exit,
+    /// P1-E wait4/waitid: no matching zombie yet and not WNOHANG. `service`
+    /// holds the request on the forward until a child exits.
+    WaitBlock(u32, i32, u32),
     /// E7 increment 10 (the signal seam): a signal's DEFAULT ACTION ran —
     /// reap the task through exit_group's own path and reply nothing. On
     /// real Linux the process dies inside the delivering syscall and never
@@ -1631,7 +1670,8 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     const H: usize = LINUX_SYSCALL_REQ_BYTES;
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
-        LINUX_MKDIR | LINUX_READLINK => (H + 1, H + LINUX_PATH_CAP + 1),
+        LINUX_MKDIR | LINUX_READLINK | LINUX_EXECVE =>
+            (H + 1, H + LINUX_PATH_CAP + 1),
         LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
     }
@@ -1676,6 +1716,8 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
             && len <= FD_PAYLOAD_CAP,
         LINUX_GETDENTS64 => args[1] != 0 && len <= DENTS_PAYLOAD_CAP,
         LINUX_CLOCK_GETTIME => args[1] != 0 && len == TIMESPEC_BYTES,
+        LINUX_WAIT4 => len == 0 || (args[1] != 0 && len == 4),
+        LINUX_WAITID => args[2] != 0 && len == LINUX_SIGINFO_BYTES,
         /* M1: accept's reply is the fixed 20-byte address trailer when
          * the caller asked for an address; recvfrom's is its data plus
          * that trailer, and the data count is the return value (the
@@ -2845,6 +2887,178 @@ fn path_arg(payload: &[u8], which: usize) -> Option<&str> {
     core::str::from_utf8(&rest[..end]).ok()
 }
 
+static mut EXEC_FILE: [u8; LINUX_EXEC_FILE_MAX] = [0; LINUX_EXEC_FILE_MAX];
+static mut EXEC_PACK: [u8; LINUX_EXEC_IMAGE_CAP] = [0; LINUX_EXEC_IMAGE_CAP];
+static mut EXEC_SEND: [u8; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP] =
+    [0; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP];
+
+fn ex_rd16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+fn ex_rd32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+fn ex_rd64(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3],
+                        b[o + 4], b[o + 5], b[o + 6], b[o + 7]])
+}
+
+/// Pack an ELF64 ET_EXEC file into the compact image the kernel's one
+/// message can carry: the header and program headers at offset 0, then each
+/// PT_LOAD's file bytes packed with only 16-byte alignment between them. The
+/// kernel maps the result with elf64_map_blob, so p_offset is rewritten to
+/// the packed offset while p_vaddr, p_filesz and p_memsz stay unchanged.
+/// Refuses non-ELF64, ET_DYN, bad header tables, out-of-bounds segments, or
+/// a packed image over LINUX_EXEC_IMAGE_CAP.
+fn exec_pack_elf(file: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+    const PT_LOAD: u32 = 1;
+    if file.len() < 64 || out.len() < 64 { return Err(E_NOEXEC); }
+    if &file[0..4] != b"\x7fELF" || file[4] != 2 || file[5] != 1 {
+        return Err(E_NOEXEC);
+    }
+    if ex_rd16(file, 16) != 2 { return Err(E_NOEXEC); } /* ET_EXEC only */
+    if ex_rd16(file, 18) != 62 { return Err(E_NOEXEC); }
+    let phoff = ex_rd64(file, 32) as usize;
+    let phnum = ex_rd16(file, 56) as usize;
+    let phent = ex_rd16(file, 54) as usize;
+    if phnum == 0 || phnum > 32 || phent != 56 { return Err(E_NOEXEC); }
+    let hdr_size = 64 + phnum * 56;
+    if phoff.checked_add(phnum * 56).map_or(true, |e| e > file.len()) ||
+        hdr_size > out.len() {
+        return Err(E_NOEXEC);
+    }
+    let mut new_off = [0u64; 32];
+    let mut cur = 0usize;
+    let mut has_load0 = false;
+    /* First pass: a zero-offset LOAD carries the headers itself; keep it at
+     * offset 0 so e_phoff lies inside its file span (AT_PHDR's anchor). */
+    for ph in 0..phnum {
+        let o = phoff + ph * 56;
+        if ex_rd32(file, o) != PT_LOAD { continue; }
+        let off = ex_rd64(file, o + 8) as usize;
+        let fsz = ex_rd64(file, o + 32) as usize;
+        if off == 0 && fsz >= hdr_size {
+            if fsz > out.len() || fsz > file.len() { return Err(E_2BIG); }
+            out[..fsz].copy_from_slice(&file[..fsz]);
+            new_off[ph] = 0;
+            cur = fsz;
+            has_load0 = true;
+            break;
+        }
+    }
+    if !has_load0 {
+        if hdr_size > out.len() { return Err(E_2BIG); }
+        cur = hdr_size;
+    }
+    /* Append every other LOAD's file bytes. */
+    for ph in 0..phnum {
+        let o = phoff + ph * 56;
+        if ex_rd32(file, o) != PT_LOAD { new_off[ph] = ex_rd64(file, o + 8); continue; }
+        let off = ex_rd64(file, o + 8) as usize;
+        let fsz = ex_rd64(file, o + 32) as usize;
+        let msz = ex_rd64(file, o + 40) as usize;
+        if fsz == 0 { new_off[ph] = off as u64; continue; }
+        if msz < fsz || off.checked_add(fsz).map_or(true, |e| e > file.len()) {
+            return Err(E_NOEXEC);
+        }
+        if has_load0 && off == 0 && new_off[ph] == 0 { continue; }
+        let dst = (cur + 15) & !15usize;
+        if dst.checked_add(fsz).map_or(true, |e| e > out.len()) {
+            return Err(E_2BIG);
+        }
+        out[dst..dst + fsz].copy_from_slice(&file[off..off + fsz]);
+        new_off[ph] = dst as u64;
+        cur = dst + fsz;
+    }
+    /* Header + patched program headers at offset 0. */
+    out[0..64].copy_from_slice(&file[0..64]);
+    out[32..40].copy_from_slice(&64u64.to_le_bytes());
+    for ph in 0..phnum {
+        let src = phoff + ph * 56;
+        let dst = 64 + ph * 56;
+        out[dst..dst + 56].copy_from_slice(&file[src..src + 56]);
+        out[dst + 8..dst + 16].copy_from_slice(&new_off[ph].to_le_bytes());
+    }
+    Ok(cur.max(hdr_size))
+}
+
+/// Read the whole file through the task's VFS and pack it. Returns the packed
+/// image length (bytes in EXEC_PACK) or a CAP-family negative code.
+fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
+                                         path: &str) -> Result<usize, i32> {
+    let fd = match vfs.open(vt, path, 0, 0) {
+        Ok(f) => f,
+        Err(e) => return Err(cap_of(e)),
+    };
+    let file = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_FILE) };
+    let mut len = 0usize;
+    let mut fail: Option<i32> = None;
+    loop {
+        if len >= LINUX_EXEC_FILE_MAX {
+            fail = Some(E_2BIG);
+            break;
+        }
+        match vfs.read(vt, fd, &mut file[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) => { fail = Some(cap_of(e)); break; }
+        }
+    }
+    let _ = vfs.close(vt, fd);
+    if let Some(e) = fail { return Err(e); }
+    let pack = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_PACK) };
+    exec_pack_elf(&file[..len], pack)
+}
+
+/// P1-E execve: mark every used descriptor with FD_CLOEXEC closed and
+/// record its index in `out`. Epoll memberships naming a closed descriptor
+/// are removed from the remaining sets. Returns the number recorded.
+fn exec_cloexec_plan(fds: &mut [FdSlot], out: &mut [u32; LINUX_MAX_FDS]) -> usize {
+    let mut n = 0usize;
+    for i in 0..fds.len().min(LINUX_MAX_FDS) {
+        if !fds[i].used || fds[i].flags & LO_CLOEXEC == 0 { continue; }
+        out[n] = i as u32;
+        n += 1;
+        fds[i].used = false;
+        fds[i].members = 0;
+        for j in 0..fds.len().min(LINUX_MAX_FDS) {
+            if fds[j].kind == FD_KIND_EPOLL {
+                fds[j].members &= !(1u16 << i);
+            }
+        }
+    }
+    n
+}
+
+/// P1-E execve: apply Linux's signal rules for a new image. The task id, the
+/// blocked mask and pending signals stay. Active handler state clears (the
+/// new image is not inside a frame). Caught handlers reset to SIG_DFL; an
+/// ignored (SIG_IGN == 1) disposition is kept.
+fn exec_signal_reset(sig: &mut SigState) {
+    sig.saved_mask = 0;
+    sig.handler_active = false;
+    for no in 0..sig.act.len() {
+        if sig.act[no][0] == 1 { continue; } /* keep SIG_IGN */
+        sig.act[no] = [0u64; SIGACT_WORDS];
+    }
+}
+
+/// Send execve's success reply: the 72-byte header plus the packed image from
+/// EXEC_PACK, through the one static send buffer (single-threaded sidecar).
+fn send_exec_reply<K: Kernel>(k: &K, ch_w: u32, tag: u32, len: usize) {
+    let send = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_SEND) };
+    let pack = unsafe { &*core::ptr::addr_of!(EXEC_PACK) };
+    let n = len.min(LINUX_EXEC_IMAGE_CAP);
+    for b in send[..LINUX_SYSCALL_REQ_BYTES + n].iter_mut() { *b = 0; }
+    send[0..8].copy_from_slice(&LINUX_EXECVE.to_le_bytes());
+    send[LINUX_SYSCALL_REQ_BYTES..LINUX_SYSCALL_REQ_BYTES + n]
+        .copy_from_slice(&pack[..n]);
+    if k.send(ch_w, tag, 0, &send[..LINUX_SYSCALL_REQ_BYTES + n], &[],
+              aerosls_proto::kabi::TIMEOUT_NONE).is_err() {
+        enosys_log(0xF1F2, b"", b"[POSIX] execve reply send failed\n");
+    }
+}
+
 fn path_pair(payload: &[u8]) -> Option<(&str, &str)> {
     let old = path_arg(payload, 0)?;
     let new = path_arg(payload, 1)?;
@@ -2999,6 +3213,9 @@ struct LinuxTask {
      * pair (the one track() is handed); the rest are registered by the
      * kernel's LINUX_THREAD_PAIR_TAG message when a clone mints a pair. */
     fwd: [Forward; MAX_LINUX_FORWARDS],
+    pid: u32,
+    parent_idx: i8,   /* index of the forked child's parent task, -1 = root */
+    children: [ChildState; CHILD_MAX],
 }
 
 const MAX_LINUX_FORWARDS: usize = 12;
@@ -3017,6 +3234,10 @@ struct Forward {
     pending_len: usize, /* poll: array bytes (nfds * 8; 0 for a pure sleep) */
     pending_deadline: u64, /* poll: absolute ns, 0 = wait forever          */
     pending_bytes: [u8; LINUX_POLL_PAYLOAD_BYTES], /* poll: the snapshot */
+    pending_wait_which: u32, /* PENDING_WAIT: waitid which (0 for wait4) */
+    pending_wait_pid: i32,   /* PENDING_WAIT: pid word */
+    pending_wait_opts: u32,  /* PENDING_WAIT: options word */
+    pending_waitid: bool,    /* PENDING_WAIT: 1 = waitid, 0 = wait4 */
 }
 
 impl Forward {
@@ -3024,10 +3245,14 @@ impl Forward {
         used: false, ch_r: 0, ch_w: 0, pending: PENDING_NONE,
         pending_tag: 0, pending_arg: 0, pending_len: 0, pending_deadline: 0,
         pending_bytes: [0; LINUX_POLL_PAYLOAD_BYTES],
+        pending_wait_which: 0, pending_wait_pid: 0, pending_wait_opts: 0,
+        pending_waitid: false,
     };
 }
 
-const MAX_LINUX_TASKS: usize = 8;
+/* 16: the boot spawns more than eight Linux probes now, and a forked child
+ * needs a free row for its own registration and wait state. */
+const MAX_LINUX_TASKS: usize = 16;
 
 #[allow(static_mut_refs)]   /* single-threaded sidecar, entry-loop confined */
 fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
@@ -3049,6 +3274,9 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         brk_mtop: 0,
         sig: SigState::new(),
         gate: false,
+        pid: 0,
+        parent_idx: -1,
+        children: [ChildState::EMPTY; CHILD_MAX],
     }; MAX_LINUX_TASKS];
     unsafe { &mut TABLE }
 }
@@ -3108,6 +3336,9 @@ pub fn track(
          * next child, which is the stale-state failure this reset exists
          * to refuse (proc_clear_resume_state's discipline, sidecar side). */
         t.sig = SigState::new();
+        t.pid = 0;
+        t.parent_idx = -1;
+        t.children = [ChildState::EMPTY; CHILD_MAX];
         /* A reused slot must not inherit a parked exchange either: the
          * tag belongs to a child that is gone, and answering it would put
          * a reply on the next child's channel. Same discipline as sig. */
@@ -3157,6 +3388,87 @@ pub fn append_wait(chans: &mut [u32], n: &mut usize) {
 /// channel woke the loop, which is not the timeout the caller asked for.
 /// The kernel clock is ~10 ms granular, so a short deadline lands within
 /// one tick — a resolver, not a real-time guarantee.
+/// P1-E wait matching: 0 = any child (P_ALL / wait4 pid -1 or 0), 1 = exact
+/// P_PID (wait4 pid > 0 / waitid which P_PID). Other which values match
+/// nothing and are refused by the caller.
+fn child_matches(which: u32, pid_word: i32, child_pid: u32) -> bool {
+    match which {
+        0 => true,
+        1 => pid_word > 0 && pid_word as u32 == child_pid,
+        _ => false,
+    }
+}
+
+fn wait_status(status: u32) -> u32 {
+    (status & 0xff) << 8
+}
+
+/// The pure wait decision over the parent task's child records. A zombie is
+/// reaped here (its ChildState slot is cleared); a living match without
+/// WNOHANG asks service() to park; no match is ECHILD. wait4 returns the
+/// child pid and optionally writes the 16-bit wait status; waitid returns 0
+/// and always writes a 32-byte siginfo_t prefix (si_signo, si_code, pid,
+/// uid, status).
+fn wait_answer(i: usize, num: u64, which: u32, pid_word: i32,
+               options: u32, status_ptr: bool) -> Answer {
+    let is_waitid = num == LINUX_WAITID;
+    if !is_waitid && pid_word < -1 {
+        return Answer::Reply(0, E_CHILD);
+    }
+    if is_waitid && which > 1 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    let t = &mut tasks()[i];
+    let mut zombie: Option<usize> = None;
+    let mut live = false;
+    for (ci, c) in t.children.iter().enumerate() {
+        if !c.used || !child_matches(which, pid_word, c.pid) {
+            continue;
+        }
+        if c.exited {
+            if zombie.is_none() {
+                zombie = Some(ci);
+            }
+        } else {
+            live = true;
+        }
+    }
+    if let Some(ci) = zombie {
+        let c = t.children[ci];
+        t.children[ci].used = false;
+        let ws = wait_status(c.status);
+        if is_waitid {
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0..4].copy_from_slice(&(LINUX_SIGCHLD as u32).to_le_bytes());
+            b[8..12].copy_from_slice(&1u32.to_le_bytes()); /* CLD_EXITED */
+            b[16..20].copy_from_slice(&c.pid.to_le_bytes());
+            b[24..28].copy_from_slice(&(c.status & 0xff).to_le_bytes());
+            return Answer::ReplyBytes(0, LINUX_SIGINFO_BYTES, b);
+        }
+        if status_ptr {
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0..4].copy_from_slice(&ws.to_le_bytes());
+            return Answer::ReplyBytes(c.pid as u64, 4, b);
+        }
+        return Answer::Reply(c.pid as u64, STATUS_OK);
+    }
+    if options & LINUX_WNOHANG != 0 {
+        if is_waitid {
+            return Answer::ReplyBytes(0, LINUX_SIGINFO_BYTES, [0u8; FD_PAYLOAD_CAP]);
+        }
+        if status_ptr {
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0..4].copy_from_slice(&0u32.to_le_bytes());
+            return Answer::ReplyBytes(0, 4, b);
+        }
+        return Answer::Reply(0, STATUS_OK);
+    }
+    if live {
+        return Answer::WaitBlock(which, pid_word, options);
+    }
+    Answer::Reply(0, E_CHILD)
+}
+
 pub fn next_wait_ns<K: Kernel>(k: &K) -> u64 {
     let now = k.now_ns();
     let mut best = aerosls_proto::kabi::TIMEOUT_NONE;
@@ -3561,6 +3873,32 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         }
 
         match tasks()[i].fwd[f].pending {
+            PENDING_WAIT => {
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let which = tasks()[i].fwd[f].pending_wait_which;
+                let pid_word = tasks()[i].fwd[f].pending_wait_pid;
+                let opts = tasks()[i].fwd[f].pending_wait_opts;
+                let is_waitid = tasks()[i].fwd[f].pending_waitid;
+                let status_ptr = tasks()[i].fwd[f].pending_len != 0;
+                let wnum = if is_waitid { LINUX_WAITID } else { LINUX_WAIT4 };
+                match wait_answer(i, wnum, which, pid_word, opts, status_ptr) {
+                    Answer::Reply(ret, status) => {
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
+                        enosys_log(wnum as u32, &name_buf[..nlen], b" wait wake\n");
+                        reply(k, ch_w, tag, wnum, ret, status);
+                    }
+                    Answer::ReplyBytes(ret, len, bytes) => {
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
+                        enosys_log(wnum as u32, &name_buf[..nlen], b" wait wake\n");
+                        reply_bytes(k, ch_w, tag, wnum, ret, &bytes[..len]);
+                    }
+                    _ => {}
+                }
+                if tasks()[i].fwd[f].pending != PENDING_NONE {
+                    reap_pending_if_closed(k, i, f, vfs);
+                }
+                continue;
+            }
             PENDING_READ => {
                 let tag = tasks()[i].fwd[f].pending_tag;
                 let want = tasks()[i].fwd[f].pending_arg as usize;
@@ -3647,7 +3985,24 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                  * slot (step 4) — a respawned child re-registers and
                  * re-allocates fresh, like every other piece of state. */
                 if f == 0 {
-                    if let Some(vt) = tasks().get(i).filter(|t| t.used).map(|t| t.vfs_task) {
+                    let was_used = tasks().get(i).map(|t| t.used).unwrap_or(false);
+                    if was_used {
+                        let pidx = tasks()[i].parent_idx;
+                        let pid = tasks()[i].pid;
+                        if pidx >= 0 {
+                            let pi = pidx as usize;
+                            if pi < MAX_LINUX_TASKS && tasks()[pi].used {
+                                for c in tasks()[pi].children.iter_mut() {
+                                    if c.used && c.pid == pid && !c.exited {
+                                        c.exited = true;
+                                        c.status = 0;
+                                        break;
+                                    }
+                                }
+                                tasks()[pi].sig.pending |= 1u64 << (LINUX_SIGCHLD - 1);
+                            }
+                        }
+                        let vt = tasks()[i].vfs_task;
                         let _ = vfs.exit_task(vt);
                     }
                     tasks()[i].used = false;
@@ -3715,6 +4070,91 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             continue;
         }
 
+        /* P1-E: fork registration. The kernel posts this on the parent's
+         * group pair after it has copied the address space and minted the
+         * child's forward pair. There is no reply: the tag is not a syscall
+         * in flight. The child gets a full row copied from the parent (fd
+         * table and brk ledger included) with its own name, pid, signal
+         * state (pending cleared, tid = child pid), and forward pair. */
+        if num == LINUX_FORK_TAG {
+            let child_pid = args[0] as u32;
+            let far_r = args[1] as u32;
+            let far_w = args[2] as u32;
+            let name_bytes = if rr.len > LINUX_SYSCALL_REQ_BYTES {
+                &buf[LINUX_SYSCALL_REQ_BYTES..rr.len.min(LINUX_SYSCALL_REQ_BYTES + 48)]
+            } else {
+                &buf[0..0]
+            };
+            let mut registered = false;
+            if child_pid != 0 && far_r != 0 && far_w != 0 && far_r != far_w {
+                if let Some(j) = (0..MAX_LINUX_TASKS).find(|&x| !tasks()[x].used) {
+                    let mut nt = tasks()[i];
+                    if let Ok(vt) = vfs.add_task() {
+                        nt.used = true;
+                        nt.pid = child_pid;
+                        nt.parent_idx = i as i8;
+                        nt.vfs_task = vt;
+                        nt.name = [0u8; 48];
+                        let cl = name_bytes.len().min(48);
+                        nt.name[..cl].copy_from_slice(&name_bytes[..cl]);
+                        nt.name_len = cl;
+                        nt.fwd = [Forward::EMPTY; MAX_LINUX_FORWARDS];
+                        nt.fwd[0] = Forward { used: true, ch_r: far_r, ch_w: far_w,
+                                              ..Forward::EMPTY };
+                        nt.sig.tid = child_pid as u64;
+                        nt.sig.pending = 0;
+                        nt.sig.saved_mask = 0;
+                        nt.sig.handler_active = false;
+                        nt.children = [ChildState::EMPTY; CHILD_MAX];
+                        tasks()[j] = nt;
+                        for c in tasks()[i].children.iter_mut() {
+                            if !c.used {
+                                c.used = true;
+                                c.pid = child_pid;
+                                c.exited = false;
+                                c.status = 0;
+                                break;
+                            }
+                        }
+                        registered = true;
+                    }
+                }
+            }
+            let mut ex = [0u8; 48];
+            let n = fmt_sig_line(&mut ex, b" child=", child_pid as u64, if registered {
+                b" registered\n"
+            } else {
+                b" fork REFUSED (no slot)\n"
+            });
+            enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+            continue;
+        }
+
+        /* P1-E execve commit: the kernel accepted the image. Close
+         * FD_CLOEXEC descriptors and reset signal state now; a failed
+         * kernel apply never reaches this tag, so the old task keeps its
+         * descriptors and signal state. No reply. */
+        if num == LINUX_EXEC_COMMIT_TAG {
+            let old_fds = tasks()[i].fds;
+            let mut new_fds = old_fds;
+            let mut closed = [0u32; LINUX_MAX_FDS];
+            let nclosed = exec_cloexec_plan(&mut new_fds, &mut closed);
+            for ci in 0..nclosed {
+                let s = old_fds[closed[ci] as usize];
+                if s.kind == FD_KIND_FILE {
+                    let _ = vfs.close(tasks()[i].vfs_task, s.vfs_fd);
+                } else if s.kind == FD_KIND_SOCKET {
+                    if let Some(netd) = net.as_deref_mut() {
+                        let _ = netd.close_socket(s.vfs_fd);
+                    }
+                }
+            }
+            tasks()[i].fds = new_fds;
+            exec_signal_reset(&mut tasks()[i].sig);
+            enosys_log(num as u32, &name_buf[..nlen], b" exec committed\n");
+            continue;
+        }
+
         /* E7 increment 5 (the fd class), extended by increment 10 (the
          * signal seam): the message length a request MUST arrive with is
          * derived from num and args — the TWIN of the kernel's attach
@@ -3745,6 +4185,33 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         }
         let payload: &[u8] = &buf[LINUX_SYSCALL_REQ_BYTES..rr.len];
 
+        /* P1-E execve: read the path from the task's VFS and return a
+         * compact ELF64 image in the reply payload. The kernel owns the
+         * address-space swap, argv/envp stack and entry. */
+        if num == LINUX_EXECVE {
+            let mut elen = 0usize;
+            let mut code = E_INVAL;
+            if let Some(path) = path_arg(payload, 0) {
+                match exec_load(vfs, tasks()[i].vfs_task, path) {
+                    Ok(n) => elen = n,
+                    Err(e) => code = e,
+                }
+            }
+            if elen > 0 {
+                /* Send the image only. The sidecar's descriptors and signal
+                 * state change at LINUX_EXEC_COMMIT_TAG, after the kernel
+                 * accepts the image; a failed apply leaves them unchanged. */
+                enosys_log(num as u32, &name_buf[..nlen],
+                           b" execve image ready\n");
+                send_exec_reply(k, ch_w, rr.tag, elen);
+            } else {
+                enosys_log(num as u32, &name_buf[..nlen],
+                           b" execve refused\n");
+                reply(k, ch_w, rr.tag, num, 0, code);
+            }
+            continue;
+        }
+
         let mut fds = tasks()[i].fds;
         let mut mem = MemBrk {
             base: tasks()[i].brk_base,
@@ -3771,6 +4238,15 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             LINUX_SOCKET | LINUX_CONNECT | LINUX_ACCEPT | LINUX_SENDTO
             | LINUX_RECVFROM | LINUX_SHUTDOWN | LINUX_BIND | LINUX_LISTEN =>
                 answer_net(&mut net, num, &args, &mut fds, payload),
+            LINUX_WAIT4 => {
+                let pid_word = args[0] as u32 as i32;
+                let which = if pid_word > 0 { 1 } else { 0 };
+                wait_answer(i, LINUX_WAIT4, which, pid_word,
+                             args[2] as u32, args[1] != 0)
+            }
+            LINUX_WAITID => wait_answer(i, LINUX_WAITID, args[0] as u32,
+                                         args[1] as u32 as i32,
+                                         args[3] as u32, false),
             LINUX_READ | LINUX_WRITE | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
             | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
             | LINUX_STAT
@@ -3801,6 +4277,18 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         tasks()[i].sig = sigstate;
 
         match ans {
+            Answer::WaitBlock(which, pid_word, opts) => {
+                let fwd = &mut tasks()[i].fwd[f];
+                fwd.pending = PENDING_WAIT;
+                fwd.pending_tag = rr.tag;
+                fwd.pending_len = if args[1] != 0 { 1 } else { 0 };
+                fwd.pending_wait_which = which;
+                fwd.pending_wait_pid = pid_word;
+                fwd.pending_wait_opts = opts;
+                fwd.pending_waitid = num == LINUX_WAITID;
+                enosys_log(num as u32, &name_buf[..nlen], b" wait parked\n");
+                continue;
+            }
             Answer::Reply(ret, status) => {
                 if status == E_NOSYS {
                     if num == LINUX_MMAP {
@@ -4033,13 +4521,48 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                  * task whose teardown already ran, so there is nothing
                  * left to kill and nothing owed). */
                 let name = core::str::from_utf8(&name_buf[..nlen]).unwrap_or("");
-                let pid = k.sidecar_pid(name, partition);
+                /* P1-E: a forked child was registered by the kernel's fork
+                 * tag and has no separate kernel sidecar-registry entry, so
+                 * its own recorded pid is authoritative. Spawned tasks keep
+                 * the name->pid liveness lookup. */
+                let pid = if tasks()[i].parent_idx >= 0 && tasks()[i].pid != 0 {
+                    tasks()[i].pid
+                } else {
+                    k.sidecar_pid(name, partition)
+                };
                 if pid == 0 {
                     /* Cannot find it: answer rather than strand the task
                      * parked forever on a reply nobody will send. */
                     enosys_log(num as u32, &name_buf[..nlen], b" exit_group: NOT-FOUND (reap refused)\n");
                     reply(k, ch_w, rr.tag, num, 0, E_CONFLICT);
                 } else {
+                    /* P1-E: publish the exit status as a zombie in the
+                     * parent's child record and queue SIGCHLD before the
+                     * task row is released. A parent parked in wait4/waitid
+                     * is answered by the PENDING_WAIT pass on the next
+                     * service iteration. */
+                    let pidx = tasks()[i].parent_idx;
+                    if pidx >= 0 {
+                        let pi = pidx as usize;
+                        if pi < MAX_LINUX_TASKS && tasks()[pi].used {
+                            let st = (args[0] as u32) & 0xff;
+                            let mut recorded = false;
+                            for c in tasks()[pi].children.iter_mut() {
+                                if c.used && c.pid == pid && !c.exited {
+                                    c.exited = true;
+                                    c.status = st;
+                                    recorded = true;
+                                    break;
+                                }
+                            }
+                            tasks()[pi].sig.pending |= 1u64 << (LINUX_SIGCHLD - 1);
+                            let mut zex = [0u8; 48];
+                            let zn = fmt_sig_line(&mut zex, b" child=", pid as u64,
+                                if recorded { b" zombie recorded\n" }
+                                else { b" exit: no child record\n" });
+                            enosys_log(num as u32, &name_buf[..nlen], &zex[..zn]);
+                        }
+                    }
                     /* The task is PROC_BLOCKED awaiting this very exchange
                      * (never RUNNING), so the kill is an immediate teardown
                      * — frames return to the partition (§5.6's exit class).
@@ -4092,7 +4615,11 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                                      b" default-action -> kill\n");
                 enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
                 let name = core::str::from_utf8(&name_buf[..nlen]).unwrap_or("");
-                let pid = k.sidecar_pid(name, partition);
+                let pid = if tasks()[i].parent_idx >= 0 && tasks()[i].pid != 0 {
+                    tasks()[i].pid
+                } else {
+                    k.sidecar_pid(name, partition)
+                };
                 if pid == 0 {
                     enosys_log(num as u32, &name_buf[..nlen], b" sig kill: NOT-FOUND (reap refused)\n");
                     reply(k, ch_w, rr.tag, num, 0, E_CONFLICT);
@@ -5456,7 +5983,74 @@ mod tests {
         assert_eq!(cap_of(Errno::EDquot), -8);     /* named divergence  */
         assert_eq!(cap_of(Errno::EFbig), -8);      /* named divergence  */
         assert_eq!(cap_of(Errno::ESRCH), 7);       /* CAP_ERR_TARGET    */
-        assert_eq!(cap_of(Errno::ENoexec), -10);   /* execve not landed */
+        assert_eq!(cap_of(Errno::ENoexec), E_NOEXEC); /* P1-E execve */
+    }
+
+    #[test]
+    fn exec_pack_keeps_header_and_compacts_loads() {
+        let file = include_bytes!("../fixtures/app_hello.elf");
+        let mut out = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let n = exec_pack_elf(file, &mut out).expect("pack app_hello");
+        assert!(n >= 64 && n <= LINUX_EXEC_IMAGE_CAP, "packed len {}", n);
+        assert_eq!(&out[0..4], b"\x7fELF");
+        assert_eq!(ex_rd64(&out, 32), 64);
+        assert_eq!(ex_rd16(&out, 56), 2);
+        let mut small = [0u8; 64];
+        assert!(exec_pack_elf(b"not an elf", &mut small).is_err());
+        let stage = include_bytes!("../fixtures/e7_exec_stage.elf");
+        let n = exec_pack_elf(stage, &mut out).expect("pack e7_exec_stage");
+        assert!(n >= 64 && n <= LINUX_EXEC_IMAGE_CAP, "stage packed len {}", n);
+        assert_eq!(ex_rd64(&out, 24), 0x400000);
+    }
+
+    #[test]
+    fn exec_cloexec_plan_closes_only_cloexec_and_clears_epoll_members() {
+        let mut f = fds();
+        f[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
+                        flags: LO_CLOEXEC, members: 0, sum: 0, sum_len: 0, off: 0 };
+        f[4] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 8,
+                        flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+        f[5] = FdSlot { used: true, kind: FD_KIND_EPOLL, vfs_fd: 0,
+                        flags: 0, members: (1u16 << 3) | (1u16 << 4),
+                        sum: 0, sum_len: 0, off: 0 };
+        let mut closed = [0u32; LINUX_MAX_FDS];
+        let n = exec_cloexec_plan(&mut f, &mut closed);
+        assert_eq!(n, 1);
+        assert_eq!(closed[0], 3);
+        assert!(!f[3].used, "CLOEXEC file descriptor is closed");
+        assert!(f[4].used, "descriptor without FD_CLOEXEC stays open");
+        assert_eq!(f[5].members & (1u16 << 3), 0,
+                   "epoll membership of the closed descriptor is removed");
+        assert_ne!(f[5].members & (1u16 << 4), 0,
+                   "membership of an open descriptor stays");
+    }
+
+    #[test]
+    fn exec_signal_reset_keeps_ign_mask_pending_and_clears_caught() {
+        let mut s = SigState::new();
+        s.tid = 77;
+        s.mask = 1u64 << 1;
+        s.saved_mask = 1u64 << 6;
+        s.handler_active = true;
+        s.pending = 1u64 << 9;
+        s.act[2][0] = 0x401000;            /* caught handler */
+        s.act[2][1] = SIG_SA_RESTART;
+        s.act[2][2] = 1u64 << 5;
+        s.act[2][3] = 0x401100;
+        s.act[12][0] = 1;                  /* SIG_IGN on SIGUSR2 */
+        exec_signal_reset(&mut s);
+        assert_eq!(s.tid, 77, "the task id survives exec");
+        assert_eq!(s.mask, 1u64 << 1, "the signal mask is kept across exec");
+        assert_eq!(s.pending, 1u64 << 9,
+                   "pending signals are kept across exec");
+        assert_eq!(s.saved_mask, 0, "the saved handler mask clears on exec");
+        assert!(!s.handler_active, "no handler is active in the new image");
+        assert_eq!(s.act[2], [0u64; SIGACT_WORDS],
+                   "a caught handler resets to SIG_DFL");
+        assert_eq!(s.act[12], [1, 0, 0, 0],
+                   "an ignored disposition is kept across exec");
+        assert_eq!(s.act[6], [0u64; SIGACT_WORDS],
+                   "a default disposition stays SIG_DFL");
     }
 
     #[test]

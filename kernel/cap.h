@@ -207,6 +207,13 @@
                                  * -33, not -21: M1's network family took
                                  * -21..-32 above, and the sidecar's E_INTR
                                  * is the same number on the wire. */
+#define CAP_ECHILD      (-34)   /* wait4/waitid has no matching child for
+                                 * this task (P1-E): the sidecar returns it,
+                                 * linux_errno_from_cap maps it to LINUX_ECHILD. */
+#define CAP_ENOEXEC     (-35)   /* P1-E execve: the path is not a runnable
+                                 * ELF64 image (maps to LINUX_ENOEXEC). */
+#define CAP_E2BIG       (-36)   /* P1-E execve: argv/envp or the initial
+                                 * stack image is too large (LINUX_E2BIG). */
 #define CAP_EPERM       (-12)   /* caller lacks authority for the operation
                                  * (e.g. a non-sidecar process calling
                                  * SYS_SLS_CREATE_SIDECAR — POSIX-Environments E2) */
@@ -1250,6 +1257,15 @@ int      k_linux_forward(uint32_t pid, uint16_t ch_w, uint16_t ch_r,
  * pair it already polls, carrying the SIDE CAR's two ends. Never answered. */
 int      k_linux_thread_pair_announce(uint32_t leader_pid, uint32_t tid,
                                       uint16_t far_r, uint16_t far_w);
+/* P1-E: register a forked child with the environment sidecar on the parent's
+ * group pair. args[0]=child pid, args[1]=far_r, args[2]=far_w; the child's
+ * generated name rides behind the 72-byte header. Never answered. */
+int      k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
+                               const char* child_name,
+                               uint16_t far_r, uint16_t far_w);
+/* P1-E execve: tell the sidecar the kernel accepted the image, so it can
+ * now close FD_CLOEXEC descriptors and reset signal state. Never answered. */
+int      k_linux_exec_commit(uint32_t pid);
 uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num);
 int      cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
                                  uint16_t* out_ch_r);

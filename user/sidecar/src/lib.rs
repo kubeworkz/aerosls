@@ -65,6 +65,7 @@ pub mod boot;
 pub mod catalog_client;
 pub mod e7_abi_rows_probe;
 pub mod e7_candidate;
+pub mod e7_exec_probe;
 pub mod e7_firstuser;
 pub mod e7_go_gate;
 pub mod e7_group_ckpt;

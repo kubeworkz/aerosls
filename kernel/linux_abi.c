@@ -11,6 +11,8 @@
                       * field offsets are asserted against a local mirror, so a
                       * compiler that disagrees stops the build (clause P) */
 #include "linux_abi.h"
+/* linux_exec_apply's struct ProcessDescriptor prototype lives in process.h; the
+ * host tests stub it, so the declaration is repeated in linux_abi.h instead. */
 #include "cap.h"      /* CAP_E* (Phase-3 syscalls), CAP_ERR_* (Phase-5 k_chan), CAP_NONE */
 
 /* ─── The errno map (§5.7) ─────────────────────────────────────────────────
@@ -87,6 +89,9 @@ int32_t linux_errno_from_cap(int32_t cap_code)
      * EAGAIN, because a caller retries an EINTR and must not retry a
      * would-block: the two are different answers to different questions. */
     case CAP_EINTR:                  return -LINUX_EINTR;
+    case CAP_ECHILD:                 return -LINUX_ECHILD;
+    case CAP_ENOEXEC:                return -LINUX_ENOEXEC;
+    case CAP_E2BIG:                  return -LINUX_E2BIG;
     default:
         /* CAP_NONE (0xFFFF, the out-param sentinel) and anything else that
          * is not an enumerated code: translated, never leaked (§5.7). */
@@ -111,6 +116,8 @@ int32_t cap_code_from_linux_errno(int32_t linux_errno)
     case -LINUX_ENOSPC:    return CAP_ENOSPC;
     case -LINUX_ERANGE:    return CAP_ERANGE;
     case -LINUX_ENOSYS:    return CAP_ENOSYS;
+    case -LINUX_ENOEXEC:   return CAP_ENOEXEC;
+    case -LINUX_E2BIG:     return CAP_E2BIG;
     case -LINUX_ENOBUFS:   return CAP_ERR_SPACE;
     case -LINUX_EPROTO:    return CAP_ERR_PROTO;
     case -LINUX_ETIMEDOUT: return CAP_ERR_TIMEOUT;
@@ -194,8 +201,11 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  49, LSC_NET,    0 },   /* bind */
     {  50, LSC_NET,    0 },   /* listen */
     {  56, LSC_THREAD, 0 },   /* clone — the Go thread shape, kernel-local (I2) */
+    {  57, LSC_SPAWN,  0 },   /* fork — P1-E eager page-table copy, kernel-local */
+    {  58, LSC_SPAWN,  0 },   /* vfork — P1-E: eager copy (parent park deferred) */
     {  59, LSC_SPAWN,  0 },   /* execve — the spawn path */
     {  60, LSC_TASK,   0 },   /* exit — thread-local teardown (TG-1 I2) */
+    {  61, LSC_TASK,   0 },   /* wait4 — P1-E: child exit status + zombie */
     {  72, LSC_FD,     0 },   /* fcntl */
     {  74, LSC_FD,     0 },   /* fsync */
     {  77, LSC_FD,     0 },   /* ftruncate */
@@ -226,6 +236,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
      * with no event source behind them — epoll_pwait's zero-timeout probe
      * answers 0, a blocking wait is refused by name (linux.rs answer_event). */
     { 233, LSC_FD,     0 },   /* epoll_ctl */
+    { 247, LSC_TASK,   0 },   /* waitid — P1-E: child exit status + siginfo */
     { 257, LSC_FD,     0 },   /* openat — the gate's measured path open (I4) */
     { 273, LSC_THREAD, 0 },   /* set_robust_list — I5: the thread's robust list,
                                * walked and marked at its own exit; the row
@@ -1189,6 +1200,17 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
             p.len2 = LINUX_SOCKADDR_IN_BYTES;
             p.dst3 = args[5];
         }
+    } else if (num == LINUX_EXECVE) {
+        /* P1-E execve(path, argv, envp): the success reply carries a compact
+         * ELF64 image behind the 72-byte header. No user destination; the
+         * kernel maps it into a fresh address space at the deliver. */
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.len  = LINUX_EXEC_IMAGE_CAP;
+        p.aux  = 0;
+        p.kind = LINUX_STAGE_EXEC;
     } else if (num == LINUX_READ) {
         /* read(fd, buf, count) — count-truth's own rule, mirrored from
          * write: a count-0 read plans NOTHING before canonicality,
@@ -1202,6 +1224,28 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = (args[2] < LINUX_FD_WRITE_CHUNK) ? (uint32_t)args[2]
                                                    : LINUX_FD_WRITE_CHUNK;
         p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_WAIT4) {
+        /* wait4(pid, status, options, rusage): the 4-byte wait status is
+         * written at args[1] when the caller passed one. A NULL status is
+         * legal — the child is still reaped and its pid returned. */
+        if (args[1] != 0) {
+            p.dst  = args[1];
+            p.len  = LINUX_WAIT_STATUS_BYTES;
+            p.aux  = LINUX_WAIT_STATUS_BYTES;
+            p.kind = LINUX_STAGE_RAW;
+        }
+    } else if (num == LINUX_WAITID) {
+        /* waitid(which, pid, infop, options, rusage): one 32-byte siginfo
+         * back at args[2]. NULL infop is EFAULT: waitid has no shape that
+         * omits the information it exists to return. */
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[2];
+        p.len  = LINUX_WAIT_SIGINFO_BYTES;
+        p.aux  = LINUX_WAIT_SIGINFO_BYTES;
         p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_TKILL) {
         /* E7 increment 28: tkill's answer can BE a delivery — the sidecar's
@@ -1310,7 +1354,7 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
     p.refuse = 0;
     if (num != LINUX_RENAME && num != LINUX_OPEN && num != LINUX_OPENAT &&
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
-        num != LINUX_MKDIR && num != LINUX_READLINK) {
+        num != LINUX_MKDIR && num != LINUX_READLINK && num != LINUX_EXECVE) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
@@ -1487,6 +1531,9 @@ int linux_reply_zero_ok(uint64_t num)
      * frame is still refused: that reply is 80 bytes and shape 2, where
      * linux_reply_shape_ok holds n to the exact bound. */
     if (num == LINUX_TKILL) return 1;
+    /* wait4 with a NULL status pointer and waitid's WNOHANG no-child case
+     * are successes that owe no bytes at the staged span. */
+    if (num == LINUX_WAIT4 || num == LINUX_WAITID) return 1;
     return 0;
 }
 
@@ -1535,6 +1582,12 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
      * conversation — both refused before anything is built. */
     if (num == LINUX_TKILL)
         return ret == 0 && n == LINUX_SIGDELIVER_BYTES;
+    if (num == LINUX_WAIT4)
+        return n == 0 || n == LINUX_WAIT_STATUS_BYTES;
+    if (num == LINUX_WAITID)
+        return ret == 0 && n == LINUX_WAIT_SIGINFO_BYTES;
+    if (num == LINUX_EXECVE)
+        return ret == 0 && n >= 64u && n <= LINUX_EXEC_IMAGE_CAP;
     return ret == 0;
 }
 
@@ -1924,6 +1977,21 @@ int linux_fault_act_index(uint32_t signo)
     case LINUX_SIGFPE:  return 2;
     case LINUX_SIGSEGV: return 3;
     default:            return -1;
+    }
+}
+
+void linux_exec_clear_fault_acts(struct LinuxFaultAct *slots, uint32_t count)
+{
+    uint32_t i;
+    if (!slots) return;
+    for (i = 0; i < count; i++) {
+        /* Linux keeps an ignored disposition (SIG_IGN == 1) across exec;
+         * caught handlers and default entries reset to SIG_DFL (all zero). */
+        if (slots[i].handler == 1u) continue;
+        slots[i].handler  = 0;
+        slots[i].flags    = 0;
+        slots[i].mask     = 0;
+        slots[i].restorer = 0;
     }
 }
 

@@ -171,6 +171,86 @@ uint64_t user_clone_page_table(void) {
     return (uint64_t)(uintptr_t)new_pml4;
 }
 
+/* P1-E fork: deep-copy every present user leaf into new frames charged to
+ * `partition_id`. The kernel half comes from p4_table exactly as in
+ * user_clone_page_table, so the child sees the same identity map. A leaf is
+ * copied when it is user-accessible or carries the soft PROT_NONE marker
+ * (the process still owns that frame); supervisor leaves inside user tables
+ * are shared kernel mappings and are skipped. A large-page user leaf is not
+ * produced by this shim's user mappings and is refused rather than guessed
+ * at. On failure the caller destroys the partial new PML4. */
+static uint64_t* alloc_page_table_part(uint32_t partition_id) {
+    uint64_t* t = (uint64_t*)allocate_physical_ram_frame_for_partition(partition_id);
+    if (!t) return 0;
+    for (int i = 0; i < 512; i++) t[i] = 0;
+    return t;
+}
+
+static int fork_copy_level(uint64_t* src, uint64_t* dst, int depth,
+                           uint32_t partition_id) {
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = src[i];
+        if (!(e & USER_PTE_PRESENT)) continue;
+        if (depth == 0) {
+            if (!(e & USER_PTE_USER)) continue;   /* kernel slot, shared */
+            if (e & 0x80) return -1;              /* 1 GiB user huge page: refused */
+        }
+        if (depth < 3) {
+            if (depth > 0 && (e & 0x80)) return -1; /* 2 MiB user huge page */
+            if (!(e & USER_PTE_USER)) continue;   /* supervisor sub-table */
+            uint64_t* sc = (uint64_t*)(uintptr_t)(e & USER_PTE_FRAME_MASK);
+            uint64_t* dc = alloc_page_table_part(partition_id);
+            if (!dc) return -1;
+            dst[i] = ((uint64_t)(uintptr_t)dc & USER_PTE_FRAME_MASK)
+                     | (e & ~USER_PTE_FRAME_MASK);
+            if (fork_copy_level(sc, dc, depth + 1, partition_id) != 0)
+                return -1;
+        } else {
+            if (!(e & USER_PTE_USER) && !(e & USER_PTE_SOFT_NONE)) continue;
+            uint64_t oldpa = e & USER_PTE_FRAME_MASK;
+            void* nf = allocate_physical_ram_frame_for_partition(partition_id);
+            if (!nf) return -1;
+            const uint64_t* s = (const uint64_t*)(uintptr_t)oldpa;
+            uint64_t* d = (uint64_t*)nf;
+            for (int w = 0; w < 512; w++) d[w] = s[w];
+            dst[i] = ((uint64_t)(uintptr_t)nf & USER_PTE_FRAME_MASK)
+                     | (e & ~USER_PTE_FRAME_MASK)
+                     & ~(USER_PTE_ACCESSED | USER_PTE_DIRTY);
+        }
+    }
+    return 0;
+}
+
+int user_fork_copy_address_space(uint64_t src_pml4_phys,
+                                 uint32_t partition_id,
+                                 uint64_t* out_dst_pml4_phys) {
+    uint64_t* src;
+    uint64_t* dst;
+    if (!src_pml4_phys || !out_dst_pml4_phys) return -1;
+    *out_dst_pml4_phys = 0;
+    src = (uint64_t*)(uintptr_t)src_pml4_phys;
+    dst = alloc_page_table_part(partition_id);
+    if (!dst) return -1;
+    clone_kernel_slots(dst, p4_table);
+    if (fork_copy_level(src, dst, 0, partition_id) != 0) {
+        /* Free the partial walk here; the caller gets no address. */
+        user_destroy_page_table((uint64_t)(uintptr_t)dst);
+        return -1;
+    }
+    kernel_serial_printf("[FORK] address space 0x%016lx copied to 0x%016lx\n",
+                         (unsigned long)src_pml4_phys,
+                         (unsigned long)(uintptr_t)dst);
+    *out_dst_pml4_phys = (uint64_t)(uintptr_t)dst;
+    return 0;
+}
+
+uint64_t user_new_address_space(uint32_t partition_id) {
+    uint64_t* dst = alloc_page_table_part(partition_id);
+    if (!dst) return 0;
+    clone_kernel_slots(dst, p4_table);
+    return (uint64_t)(uintptr_t)dst;
+}
+
 // ─── user_map_page ────────────────────────────────────────────────────────────
 // Walk four levels of the given PML4, allocating missing intermediate tables,
 // and install a leaf PTE for vaddr → paddr with the requested flags.

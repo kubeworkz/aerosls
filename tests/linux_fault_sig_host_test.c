@@ -114,6 +114,29 @@ int main(void)
               "and the refusal did not disturb the table");
     }
 
+    /* ─── 2b. execve resets caught fault acts but keeps SIG_IGN ────────── */
+    {
+        struct LinuxFaultAct slots[LINUX_FAULT_SIG_COUNT];
+        for (uint32_t i = 0; i < LINUX_FAULT_SIG_COUNT; i++)
+            slots[i] = act_fixture(LINUX_SA_SIGINFO);
+        slots[1].handler = 1;              /* SIG_IGN on SIGBUS */
+        slots[1].flags = 0;
+        slots[1].mask = 0;
+        slots[1].restorer = 0;
+        linux_exec_clear_fault_acts(slots, LINUX_FAULT_SIG_COUNT);
+        int caught_zero = 1;
+        for (uint32_t i = 0; i < LINUX_FAULT_SIG_COUNT; i++) {
+            if (i == 1) continue;
+            if (slots[i].handler != 0 || slots[i].flags != 0 ||
+                slots[i].mask != 0 || slots[i].restorer != 0)
+                caught_zero = 0;
+        }
+        CHECK(caught_zero, "execve resets caught fault handlers, flags, masks and restorers");
+        CHECK(slots[1].handler == 1 && slots[1].flags == 0 &&
+              slots[1].mask == 0 && slots[1].restorer == 0,
+              "execve keeps an ignored (SIG_IGN) fault disposition");
+    }
+
     /* ─── 3. No frame: every answer that must keep the kill ─────────────── */
     {
         struct LinuxSigRegs ctx = ctx_fixture();

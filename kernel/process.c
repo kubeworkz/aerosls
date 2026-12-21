@@ -15,6 +15,7 @@
 #include "console_service.h"  /* deferred console drain (single-CPU park-wake cadence) */
 #include "syscall_dispatch.h"   /* Seed Kernel Phase 1.5: do_syscall() from cap_recv_resume() */
 #include "linux_abi.h"   /* E7 increment 2: PROC_PERSONALITY_* for proc_clear_resume_state() */
+#include "entropy.h"     /* P1-E execve: AT_RANDOM for the second-stage stack */
 
 /* In-file prototype: the definition lives far below, and P1-A's lease
  * retirement removed the declaration block it used to sit beside. */
@@ -243,6 +244,10 @@ static void proc_clear_resume_state(struct ProcessDescriptor* pd) {
     pd->reply_stage_va2 = 0;
     pd->reply_stage_len2 = 0;
     pd->reply_stage_va3 = 0;
+    pd->exec_path_va = 0;
+    pd->exec_argv_va = 0;
+    pd->exec_envp_va = 0;
+    pd->exec_stage_valid = 0;
 }
 
 /* E7 (increment 2): read this CPU's captured Linux argument registers.
@@ -859,6 +864,390 @@ static void proc_free_syscall_stack(struct ProcessDescriptor* pd) {
  * group's; only fs_base, the context, the stack and the trap state are the
  * child's own. Called with the caller's trap frame captured and interrupts
  * off (the syscall path); no other CPU can observe the half-built slot. */
+/* ─── P1-E: execve, replace the calling image ────────────────────────────
+ * The sidecar has read the path from its VFS and returned a compact ELF64
+ * image. The caller's old address space is still live here, so argv/envp are
+ * read from it first; then a fresh page table maps the image and a fresh
+ * stack carries the argv/envp/auxv image. Only after every refusal is behind
+ * us does the swap happen: the group's cr3 and spans move to the new table,
+ * the CPU cr3 is loaded with it, and the old table is destroyed. The park
+ * context is overwritten with the new entry/rsp and cap_resume_linux_sig
+ * sysrets there with rax=0. Static buffers keep the syscall stack frame
+ * small; the kernel handles one execve at a time on this single CPU. */
+#define EXEC_MAX_VEC 16u
+#define EXEC_STR_BYTES 1024u
+static char g_exec_path[LINUX_PATH_CAP + 1];
+static char g_exec_argbuf[EXEC_STR_BYTES];
+static char g_exec_envbuf[EXEC_STR_BYTES];
+static const char* g_exec_argv[EXEC_MAX_VEC + 1];
+static const char* g_exec_envp[EXEC_MAX_VEC + 1];
+
+static int exec_read_string(uint64_t cr3, uint64_t va, char* dst,
+                            uint32_t cap, uint32_t* out_len) {
+    uint32_t len = 0;
+    int r = linux_path_measure(cr3, va, cap, &len);
+    if (r != 0) return r;
+    if (len == 0 || len > cap) return -LINUX_EFAULT;
+    if (linux_user_copy_out((uint8_t*)dst, cr3, va, len) != 0)
+        return -LINUX_EFAULT;
+    dst[len - 1] = 0;
+    if (out_len) *out_len = len;
+    return 0;
+}
+
+static int exec_read_vec(uint64_t cr3, uint64_t vec_va, char* buf,
+                         uint32_t buf_cap, const char** out) {
+    uint32_t used = 0, n = 0;
+    if (vec_va == 0) return -LINUX_EFAULT;
+    while (n < EXEC_MAX_VEC) {
+        uint64_t p = 0;
+        uint32_t len = 0;
+        int r;
+        if (linux_user_copy_out((uint8_t*)&p, cr3, vec_va + (uint64_t)n * 8u,
+                                8) != 0)
+            return -LINUX_EFAULT;
+        if (p == 0) break;
+        if (buf_cap <= used + 1u) return -LINUX_E2BIG;
+        r = exec_read_string(cr3, p, buf + used, buf_cap - used, &len);
+        if (r != 0)
+            return r == -LINUX_ENAMETOOLONG ? -LINUX_E2BIG : r;
+        out[n] = buf + used;
+        used += len;
+        n++;
+    }
+    if (n == EXEC_MAX_VEC) {
+        uint64_t p = 0;
+        if (linux_user_copy_out((uint8_t*)&p, cr3,
+                                vec_va + (uint64_t)n * 8u, 8) != 0)
+            return -LINUX_EFAULT;
+        if (p != 0) return -LINUX_E2BIG;
+    }
+    out[n] = 0;
+    return 0;
+}
+
+int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
+                     uint32_t len) {
+    struct LinuxThreadGroup* g;
+    struct Elf64MapInfo info;
+    struct LinuxInitStackParams sp;
+    struct LinuxSigRegs entry;
+    uint64_t old_cr3, new_cr3 = 0, stack_phys = 0, rsp = 0;
+    uint64_t old_heap_base, old_heap_limit, heap_size, stack_top;
+    uint8_t rnd[LINUX_AT_RANDOM_BYTES];
+    uint32_t i, plen = 0;
+    int r;
+
+    if (!pd || !blob || len < 64u || len > LINUX_EXEC_IMAGE_CAP)
+        return -LINUX_EINVAL;
+    if (pd->personality != PROC_PERSONALITY_LINUX || !pd->is_group_leader)
+        return -LINUX_EINVAL;
+    if (!pd->exec_stage_valid) return -LINUX_EINVAL;
+    g = linux_group_of(pd);
+    if (!g || g->exiting) return -LINUX_EINVAL;
+    old_cr3 = pd->cr3;
+    if (!old_cr3) return -LINUX_EINVAL;
+
+    r = exec_read_string(old_cr3, pd->exec_path_va, g_exec_path,
+                         LINUX_PATH_CAP + 1, &plen);
+    if (r != 0) {
+        kernel_serial_printf("[E7] execve read path err=%d va=0x%lx\n",
+                             r, (unsigned long)pd->exec_path_va);
+        return r;
+    }
+    r = exec_read_vec(old_cr3, pd->exec_argv_va, g_exec_argbuf,
+                      EXEC_STR_BYTES, g_exec_argv);
+    if (r != 0) {
+        kernel_serial_printf("[E7] execve read argv err=%d va=0x%lx\n",
+                             r, (unsigned long)pd->exec_argv_va);
+        return r;
+    }
+    r = exec_read_vec(old_cr3, pd->exec_envp_va, g_exec_envbuf,
+                      EXEC_STR_BYTES, g_exec_envp);
+    if (r != 0) {
+        kernel_serial_printf("[E7] execve read envp err=%d va=0x%lx\n",
+                             r, (unsigned long)pd->exec_envp_va);
+        return r;
+    }
+
+    new_cr3 = user_new_address_space(pd->partition_id);
+    if (!new_cr3) return -LINUX_ENOMEM;
+    for (i = 0; i < (uint32_t)sizeof(info); i++) ((uint8_t*)&info)[i] = 0;
+    if (!elf64_map_blob(blob, len, (uint64_t*)(uintptr_t)new_cr3,
+                        pd->partition_id, &info)) {
+        kernel_serial_printf("[E7] execve map refused len=%u\n",
+                             (unsigned)len);
+        user_destroy_page_table(new_cr3);
+        return -LINUX_ENOEXEC;
+    }
+
+    stack_phys = allocate_contiguous_frames_for_partition(
+        pd->partition_id, LINUX_EXEC_STACK_PAGES, 1);
+    if (!stack_phys) {
+        user_destroy_page_table(new_cr3);
+        return -LINUX_ENOMEM;
+    }
+    for (i = 0; i < LINUX_EXEC_STACK_PAGES; i++) {
+        user_map_page((uint64_t*)(uintptr_t)new_cr3,
+                      LINUX_EXEC_STACK_BASE + (uint64_t)i * 4096u,
+                      stack_phys + (uint64_t)i * 4096u,
+                      USER_PTE_PRESENT | USER_PTE_USER | USER_PTE_WRITE |
+                      USER_PTE_NOEXEC);
+    }
+    if (entropy_get(rnd, sizeof rnd) != ENTROPY_OK) {
+        free_contiguous_frames_for_partition(stack_phys,
+                                             LINUX_EXEC_STACK_PAGES,
+                                             pd->partition_id);
+        user_destroy_page_table(new_cr3);
+        return -LINUX_ENOMEM;
+    }
+    for (i = 0; i < (uint32_t)sizeof(sp); i++) ((uint8_t*)&sp)[i] = 0;
+    sp.entry_vaddr = info.entry;
+    sp.phdr_vaddr  = info.phdr_vaddr;
+    sp.phent       = info.phent;
+    sp.phnum       = info.phnum;
+    sp.argv        = g_exec_argv;
+    sp.envp        = g_exec_envp;
+    sp.at_random   = rnd;
+    sp.execfn      = g_exec_path;
+    sp.region_vaddr = LINUX_EXEC_STACK_BASE;
+    rsp = linux_initial_stack_build((uint8_t*)(uintptr_t)stack_phys,
+                                    (size_t)LINUX_EXEC_STACK_PAGES * 4096u,
+                                    &sp);
+    if (rsp == 0) {
+        free_contiguous_frames_for_partition(stack_phys,
+                                             LINUX_EXEC_STACK_PAGES,
+                                             pd->partition_id);
+        user_destroy_page_table(new_cr3);
+        return -LINUX_E2BIG;
+    }
+
+    old_heap_base  = linux_group_heap_base(pd);
+    old_heap_limit = linux_group_heap_limit(pd);
+    heap_size = old_heap_limit > old_heap_base
+              ? old_heap_limit - old_heap_base : 0;
+    stack_top = LINUX_EXEC_STACK_BASE +
+                (uint64_t)LINUX_EXEC_STACK_PAGES * 4096u;
+    linux_group_replace_address_space(pd, new_cr3, stack_top,
+                                      stack_top + heap_size,
+                                      info.load_lo, info.load_hi);
+    pd->cr3 = new_cr3;
+    pd->user_rip = info.entry;
+    pd->user_rsp = rsp;
+    pd->fs_base = 0;
+    pd->fs_base_stage = 0;
+    pd->fs_stage_valid = 0;
+    pd->linux_clear_tid = 0;
+    pd->linux_robust_list = 0;
+    /* Linux keeps the signal mask and pending signals across exec; only
+     * active handler state and caught fault dispositions clear. */
+    pd->linux_sig_active = 0;
+    pd->linux_sig_fault_active = 0;
+    pd->linux_sig_frame_rsp = 0;
+    linux_exec_clear_fault_acts(pd->linux_fault_act,
+                                LINUX_FAULT_SIG_COUNT);
+    pd->linux_cr2 = 0;
+    pd->linux_stack_base = LINUX_EXEC_STACK_BASE;
+    pd->linux_stack_phys = stack_phys;
+    pd->linux_stack_pages = LINUX_EXEC_STACK_PAGES;
+    pd->linux_stack_poison = 0;
+    pd->exec_path_va = 0;
+    pd->exec_argv_va = 0;
+    pd->exec_envp_va = 0;
+    pd->exec_stage_valid = 0;
+
+    /* Load the new root BEFORE freeing the old one: the CPU must never run on
+     * a freed page table. mov cr3 also flushes the non-global TLB entries. */
+    {
+        uint64_t new_root = new_cr3;
+        __asm__ volatile("mov %0, %%cr3" : : "r"(new_root) : "memory");
+    }
+    user_destroy_page_table(old_cr3);
+
+    /* Only now, after the kernel has accepted the image, tell the sidecar to
+     * close CLOEXEC descriptors and reset signal state. A refusal earlier in
+     * this function returns to the old task with its sidecar state intact. */
+    if (k_linux_exec_commit(pd->pid) != 0)
+        kernel_serial_printf("[E7] execve commit announce failed pid=%u\n",
+                             pd->pid);
+
+    for (i = 0; i < (uint32_t)sizeof(entry); i++) ((uint8_t*)&entry)[i] = 0;
+    entry.eflags = 0x202;
+    entry.r[LINUX_SIGREG_RIP] = info.entry;
+    entry.r[LINUX_SIGREG_RSP] = rsp;
+    entry.r[LINUX_SIGREG_RAX] = 0;
+    if (linux_sig_park_install((uint64_t*)(void*)&pd->park_ctx,
+                               LINUX_PARK_WORDS, &entry) != 0)
+        return -LINUX_EPROTO;
+    kernel_serial_printf(
+        "[E7] execve: pid=%u entry=0x%lx rsp=0x%lx image=%u bytes\n",
+        pd->pid, (unsigned long)info.entry, (unsigned long)rsp, len);
+    cap_resume_linux_sig(pd);   /* noreturn: sysret at the new entry */
+}
+
+/* ─── P1-E: fork, the eager-copy child ───────────────────────────────────
+ * Linux's fork creates a new process with a copy of the caller's address
+ * space, and the child returns from the same syscall with rax = 0. This
+ * kernel has no COW, so the copy is eager: every present user leaf is copied
+ * into a fresh frame charged to the parent's partition. The child gets its
+ * own thread group (one process, one address space), its own cap table with
+ * one forward pair to the same sidecar, and a distinct name registered with
+ * that sidecar through k_linux_fork_announce so its fd table, signal state
+ * and wait status have a per-process home. The parent's registers are
+ * copied; only rax is zero, which is Linux's exact child return. */
+static void fork_child_name(char* out, size_t outsz, const char* parent,
+                            uint32_t pid) {
+    char digits[12];
+    int nd = 0;
+    size_t i = 0;
+    uint32_t p = pid;
+    if (outsz < 2) { if (outsz) out[0] = 0; return; }
+    while (p && nd < 10) { digits[nd++] = (char)('0' + (p % 10)); p /= 10; }
+    if (nd == 0) digits[nd++] = '0';
+    if (parent) {
+        while (parent[i] && i + 1 + (size_t)nd < outsz && i < 40) {
+            out[i] = parent[i];
+            i++;
+        }
+    }
+    if (i + 1 + (size_t)nd >= outsz) {
+        size_t keep = outsz > (size_t)nd + 2 ? outsz - (size_t)nd - 2 : 0;
+        i = keep;
+    }
+    out[i++] = '.';
+    while (nd > 0) out[i++] = digits[--nd];
+    out[i] = 0;
+}
+
+int linux_fork_process(struct ProcessDescriptor* parent,
+                       uint64_t parent_rip, uint32_t* out_pid) {
+    struct LinuxThreadGroup* pg;
+    struct ProcessDescriptor* child = 0;
+    uint64_t new_cr3 = 0;
+    uint64_t sstop = 0;
+    uint64_t child_rsp;
+    uint32_t peer = 0;
+    uint16_t far_r = CAP_NONE, far_w = CAP_NONE;
+    uint16_t near_r = CAP_NONE, near_w = CAP_NONE;
+    struct CapParkCtx p;
+    int r;
+
+    if (!parent || !out_pid) return -LINUX_EINVAL;
+    *out_pid = 0;
+    if (parent->personality != PROC_PERSONALITY_LINUX) return -LINUX_EINVAL;
+    pg = linux_group_of(parent);
+    if (!pg || pg->exiting) return -LINUX_EINVAL;
+    if (parent->cr3 != pg->cr3) return -LINUX_EINVAL;
+    if (parent_rip == 0 || !linux_fs_addr_is_user_canonical(parent_rip))
+        return -LINUX_EINVAL;
+    if (cap_linux_peer(parent->tgid, &peer) != 0 || peer == 0)
+        return -LINUX_EAGAIN;
+
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (!proc_table[i].active) { child = &proc_table[i]; break; }
+    }
+    if (!child) return -LINUX_EAGAIN;
+
+    sstop = alloc_proc_syscall_stack(parent->partition_id);
+    if (!sstop) return -LINUX_EAGAIN;
+    if (user_fork_copy_address_space(parent->cr3, parent->partition_id,
+                                     &new_cr3) != 0) {
+        if (new_cr3) user_destroy_page_table(new_cr3);
+        { struct ProcessDescriptor tmp; for (int i = 0; i < (int)sizeof(tmp); i++) ((uint8_t*)&tmp)[i] = 0; tmp.syscall_stack_top = sstop; proc_free_syscall_stack(&tmp); }
+        return -LINUX_ENOMEM;
+    }
+
+    for (int i = 0; i < (int)sizeof(*child); i++) ((uint8_t*)child)[i] = 0;
+    child->pid = alloc_pid();
+    fork_child_name(child->name, sizeof(child->name), parent->name, child->pid);
+    child->object_id = parent->object_id;
+    child->cr3 = new_cr3;
+    child->fs_base = parent->fs_base;
+    child->user_rip = parent_rip;
+    child->user_rsp = proc_read_user_rsp();
+    child->owner_uid = parent->owner_uid;
+    child->parent_pid = parent->tgid;
+    child->partition_id = parent->partition_id;
+    child->priority = parent->priority;
+    child->personality = PROC_PERSONALITY_LINUX;
+    child->syscall_stack_top = sstop;
+    child->waiting_chan = CAP_NONE;
+    child->group_index = LINUX_GROUP_NONE;
+
+    proc_capture_entry_regs(&p);
+    child_rsp = proc_read_user_rsp();
+    child->ring3_ctx.r15 = p.r15;
+    child->ring3_ctx.r14 = p.r14;
+    child->ring3_ctx.r13 = p.r13;
+    child->ring3_ctx.r12 = p.r12;
+    child->ring3_ctx.r11 = p.r11;
+    child->ring3_ctx.r10 = p.linux_args[3];
+    child->ring3_ctx.r9  = p.linux_args[5];
+    child->ring3_ctx.r8  = p.linux_args[4];
+    child->ring3_ctx.rbp = p.rbp;
+    child->ring3_ctx.rdi = p.linux_args[0];
+    child->ring3_ctx.rsi = p.linux_args[1];
+    child->ring3_ctx.rdx = p.linux_args[2];
+    child->ring3_ctx.rcx = parent_rip;
+    child->ring3_ctx.rbx = p.rbx;
+    child->ring3_ctx.rax = 0;
+    child->ring3_ctx.rip = parent_rip;
+    child->ring3_ctx.cs = 0x23;
+    child->ring3_ctx.rflags = 0x202;
+    child->ring3_ctx.rsp = child_rsp;
+    child->ring3_ctx.ss = 0x1B;
+    child->has_ring3_ctx = 1;
+    child->state = PROC_SUSPENDED;
+    child->active = 1;
+    proc_count++;
+
+    if (linux_group_create(child) != 0) {
+        child->active = 0;
+        if (proc_count) proc_count--;
+        proc_free_syscall_stack(child);
+        user_destroy_page_table(new_cr3);
+        for (int i = 0; i < (int)sizeof(*child); i++) ((uint8_t*)child)[i] = 0;
+        return -LINUX_EAGAIN;
+    }
+    linux_group_stamp_memory(child, linux_group_heap_base(parent),
+                             linux_group_heap_limit(parent),
+                             linux_group_image_lo(parent),
+                             linux_group_image_hi(parent));
+    linux_group_stamp_forward_peer(child, peer);
+
+    r = cap_chan_create(peer, child->pid, &far_r, &far_w, &near_r, &near_w);
+    if (r != 0) {
+        /* linux_group_destroy() is the one teardown that frees the group's
+         * cap table and address space; free the syscall stack separately. */
+        struct LinuxThreadGroup* cg = linux_group_of(child);
+        if (cg) linux_group_destroy(cg);
+        linux_group_clear_identity(child);
+        child->active = 0;
+        if (proc_count) proc_count--;
+        proc_free_syscall_stack(child);
+        for (int i = 0; i < (int)sizeof(*child); i++) ((uint8_t*)child)[i] = 0;
+        return -LINUX_EAGAIN;
+    }
+    child->linux_pair_owned = 0;
+    child->linux_ch_w = CAP_NONE;
+    child->linux_ch_r = CAP_NONE;
+
+    if (k_linux_fork_announce(parent->tgid, child->pid, child->name,
+                              far_r, far_w) != 0) {
+        kernel_serial_printf(
+            "[E7] fork: child %u created but the sidecar was not told "
+            "(far_r=%u far_w=%u)\n", child->pid, (unsigned)far_r,
+            (unsigned)far_w);
+    } else {
+        kernel_serial_printf(
+            "[E7] fork: parent %u -> child %u '%s' rip=0x%lx rsp=0x%lx\n",
+            parent->tgid, child->pid, child->name,
+            (unsigned long)parent_rip, (unsigned long)child_rsp);
+    }
+    *out_pid = child->pid;
+    return child->pid ? 0 : -LINUX_EAGAIN;
+}
+
 int linux_clone_thread(struct ProcessDescriptor* parent,
                        const struct LinuxClonePlan* plan,
                        uint64_t parent_rip, uint32_t* out_tid) {

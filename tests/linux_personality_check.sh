@@ -2150,14 +2150,14 @@ fi
 
 if grep -qF 'r = linux_sig_park_install(w, LINUX_PARK_WORDS, &entry);' kernel/process.c && \
    grep -A 2 'r = linux_sig_park_install(w, LINUX_PARK_WORDS, &entry);' kernel/process.c | grep -qF 'if (r != 0) return r;' && \
-   [ "$(grep -c 'cap_resume_linux_sig(pd);' kernel/process.c)" -eq 2 ] && \
+   [ "$(grep -c 'cap_resume_linux_sig(pd);' kernel/process.c)" -eq 3 ] && \
    grep -A 3 'r = linux_sig_park_install(w, LINUX_PARK_WORDS, &regs);' kernel/process.c | grep -qF 'if (r != 0) return r;' && \
    grep -qF 'pd->linux_sig_mask   = mask;' kernel/process.c && \
    grep -qF 'let before = sig.mask;' "$LINUXRS" && \
    grep -qF 'let mut frame_mask = before | sig.act[no][2] | bit;' "$LINUXRS" && \
    grep -qF 'sig.mask = frame_mask;' "$LINUXRS" && \
    grep -qF 'frame_mask &= !bit;' "$LINUXRS"; then
-    ok "P11. one mask, two languages, and no resume without an install (in both directions now: the return installs through the same bridge, checks its refusal before clearing the mask, and only then resumes): the sidecar moves its mask to blocked|sa_mask|the signal (minus the signal under SA_NODEFER) BEFORE it answers, the kernel computes the same number in the frame and stores it as linux_sig_mask, and the only call into the resume sits after the install's own refusal check — so every failure path answers the syscall with an errno and the task keeps running, rather than jumping into a handler with half a context"
+    ok "P11. one mask, two languages, and no resume without an install (in both directions now: the return installs through the same bridge, checks its refusal before clearing the mask, and only then resumes): the sidecar moves its mask to blocked|sa_mask|the signal (minus the signal under SA_NODEFER) BEFORE it answers, the kernel computes the same number in the frame and stores it as linux_sig_mask, and the only calls into the resume are the two signal installs after their refusal checks and P1-E execve's new-entry resume after its own complete map/stack swap — so every failure path answers the syscall with an errno and the task keeps running, rather than jumping into a handler or image with half a context"
 else
     bad "P11. the delivery's success is no longer conditional: a resume reachable from a refusal, or two masks that can disagree, is the shape where the task enters a handler the kernel did not install (or runs with a mask the sidecar did not set) and every subsequent signal behaves wrongly"
 fi

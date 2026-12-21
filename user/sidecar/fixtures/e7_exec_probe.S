@@ -1,0 +1,265 @@
+/* e7_exec_probe.S — P1-E live execve probe, first stage.
+ *
+ * Flat .text image, _start at offset 0. It forks, the child calls execve on
+ * /tmp/e7-exec/stage.elf with three argv strings and two envp strings, and
+ * the parent waits with wait4 and requires exit status 7. The sidecar stages
+ * the second-stage ELF into the VFS before this probe is spawned.
+ *
+ * Markers: E7EX-START, E7EX-WAIT-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ */
+    .text
+    .globl _start
+_start:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lstart(%rip), %rsi
+    mov     $.Lstart_len, %edx
+    syscall
+
+    /* Stack layout: [rsp] = wait4 status, [rsp+16..48) = sigaction. */
+    sub     $48, %rsp
+
+    /* openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_CLOEXEC, 0644): fd 3. */
+    mov     $257, %eax
+    mov     $-100, %edi
+    lea     .Lclo_path(%rip), %rsi
+    mov     $0x80041, %edx            /* O_WRONLY|O_CREAT|O_CLOEXEC */
+    mov     $0644, %r10d
+    syscall
+    cmp     $3, %rax
+    jne     .Lfail
+
+    /* rt_sigaction(SIGUSR1, act, NULL, 8): install a caught handler. */
+    lea     .Lhandler(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)
+    movq    $0, 32(%rsp)
+    movq    $0, 40(%rsp)
+    mov     $13, %eax
+    mov     $10, %edi
+    lea     16(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* rt_sigaction(SIGUSR2, SIG_IGN, NULL, 8): an ignored disposition must
+     * survive exec. */
+    movq    $1, 16(%rsp)
+    movq    $0, 24(%rsp)
+    movq    $0, 32(%rsp)
+    movq    $0, 40(%rsp)
+    mov     $13, %eax
+    mov     $12, %edi
+    lea     16(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* fork(57) */
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lchild
+    mov     %rax, %r12                /* child pid */
+
+    /* wait4(pid, rsp, 0, 0) */
+    mov     $61, %eax
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0x700, %eax              /* WIFEXITED and exit status 7 */
+    jne     .Lfail
+
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lwait_ok(%rip), %rsi
+    mov     $.Lwait_ok_len, %edx
+    syscall
+
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lok(%rip), %rsi
+    mov     $.Lok_len, %edx
+    syscall
+
+    mov     $231, %eax
+    xor     %edi, %edi
+    syscall
+
+.Lchild:
+    /* Build argv/envp on the stack with RIP-relative addresses: the flat
+     * image is linked at 0x1000 but mapped at 0x400000000000, so static
+     * .quad pointers would carry the wrong base. */
+    sub     $128, %rsp
+
+    /* Record a known tkill tid, block SIGTSTP (20), and make it pending:
+     * the new image must keep that mask and pending bit. */
+    mov     $0x1DECAF, %r12
+    mov     %r12, %rdi
+    mov     $218, %eax
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    movq    $524288, 64(%rsp)         /* bit 19 = signal 20 */
+    mov     $14, %eax                 /* rt_sigprocmask(SIG_BLOCK, set) */
+    xor     %edi, %edi
+    lea     64(%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    mov     $200, %eax                /* tkill(0x1DECAF, SIGTSTP) */
+    mov     %r12, %rdi
+    mov     $20, %esi
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* Failed execve regression: argv[1] is an unmapped pointer, so the
+     * sidecar reads the image but the kernel rejects argv with -EFAULT.
+     * The old task must keep its fd 3 and signal state. */
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $16, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+    mov     $59, %eax
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    cmp     $-14, %rax
+    jne     .Lfail
+
+    /* fd 3 must still be open with FD_CLOEXEC set: fcntl(3, F_GETFD). */
+    mov     $72, %eax
+    mov     $3, %edi
+    mov     $1, %esi
+    xor     %edx, %edx
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+
+    /* The caught SIGUSR1 handler must still be installed. */
+    mov     $13, %eax
+    mov     $10, %edi
+    xor     %esi, %esi
+    lea     72(%rsp), %rdx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    lea     .Lhandler(%rip), %rax
+    cmp     %rax, 72(%rsp)
+    jne     .Lfail
+
+    /* SIG_IGN on SIGUSR2 must still be 1. */
+    mov     $13, %eax
+    mov     $12, %edi
+    xor     %esi, %esi
+    lea     72(%rsp), %rdx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    mov     72(%rsp), %rax
+    cmp     $1, %rax
+    jne     .Lfail
+
+    /* The blocked mask must still contain SIGTSTP bit 19. */
+    movq    $0, 64(%rsp)
+    mov     $14, %eax
+    xor     %edi, %edi
+    lea     64(%rsp), %rsi
+    lea     104(%rsp), %rdx
+    mov     $8, %r10d
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    testq   $524288, 104(%rsp)
+    jz      .Lfail
+
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lbadexec_ok(%rip), %rsi
+    mov     $.Lbadexec_ok_len, %edx
+    syscall
+
+    /* Now the valid argv for the real exec. */
+    lea     .Lstage(%rip), %rax
+    mov     %rax, 0(%rsp)
+    lea     .Lalpha(%rip), %rax
+    mov     %rax, 8(%rsp)
+    lea     .Lbeta(%rip), %rax
+    mov     %rax, 16(%rsp)
+    movq    $0, 24(%rsp)
+    lea     .Lenva(%rip), %rax
+    mov     %rax, 32(%rsp)
+    lea     .Lenvb(%rip), %rax
+    mov     %rax, 40(%rsp)
+    movq    $0, 48(%rsp)
+
+    mov     $59, %eax                 /* execve(path, argv, envp) */
+    lea     .Lpath(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     32(%rsp), %rdx
+    syscall
+    /* A successful execve never returns here. */
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lexec_fail(%rip), %rsi
+    mov     $.Lexec_fail_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $1, %edi
+    syscall
+
+.Lfail:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lfail_msg(%rip), %rsi
+    mov     $.Lfail_msg_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $1, %edi
+    syscall
+
+.Lstart:        .ascii "E7EX-START\n"
+.Lstart_len    = . - .Lstart
+.Lwait_ok:      .ascii "E7EX-WAIT-OK\n"
+.Lwait_ok_len  = . - .Lwait_ok
+.Lok:           .ascii "E7EX-OK\n"
+.Lok_len       = . - .Lok
+.Lfail_msg:     .ascii "E7EX-FAIL\n"
+.Lfail_msg_len = . - .Lfail_msg
+.Lexec_fail:    .ascii "E7EX-EXEC-FAIL\n"
+.Lexec_fail_len = . - .Lexec_fail
+.Lbadexec_ok:   .ascii "E7EX-BADEXEC-OK\n"
+.Lbadexec_ok_len = . - .Lbadexec_ok
+
+.Lpath:     .asciz "/tmp/e7-exec/stage.elf"
+.Lclo_path: .asciz "/tmp/e7-exec/cloexec"
+
+    .balign 8
+.Lhandler:
+    ret
+.Lstage: .asciz "e7-stage"
+.Lalpha: .asciz "alpha"
+.Lbeta:  .asciz "beta"
+.Lenva:  .asciz "E7_EXEC_KEY=value42"
+.Lenvb:  .asciz "E7_EXEC_TWO=two"

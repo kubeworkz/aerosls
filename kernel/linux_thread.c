@@ -325,6 +325,16 @@ void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd, uint32_t peer)
     g->fwd_peer = peer;
 }
 
+void linux_group_replace_address_space(struct ProcessDescriptor* pd,
+                                       uint64_t new_cr3, uint64_t heap_base,
+                                       uint64_t heap_limit, uint64_t image_lo,
+                                       uint64_t image_hi) {
+    struct LinuxThreadGroup* g = linux_group_of(pd);
+    if (!g) return;
+    g->cr3 = new_cr3;
+    linux_group_stamp_memory(pd, heap_base, heap_limit, image_lo, image_hi);
+}
+
 uint32_t linux_group_forward_peer(uint32_t pid) {
     if (pid == 0) return 0;
     for (int i = 0; i < PROC_MAX; i++) {

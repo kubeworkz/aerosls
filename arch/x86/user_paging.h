@@ -168,6 +168,23 @@ void user_invlpg(uint64_t vaddr);
 // PTEs. See the definition in user_paging.c for the full safety argument.
 void user_destroy_page_table(uint64_t pml4_phys);
 
+/* P1-E fork: eager deep copy of every present user mapping in src_pml4_phys
+ * into a fresh address space (all leaf frames and intermediate tables are
+ * new frames charged to partition_id; the kernel half is shared from
+ * p4_table). Returns 0 and writes the new PML4 physical address to
+ * *out_dst_pml4_phys on success, -1 on frame exhaustion or an unsupported
+ * large-page user leaf (nothing usable is left behind on failure: the
+ * caller destroys the partial table). Host tests stub this like
+ * user_clone_page_table. */
+int user_fork_copy_address_space(uint64_t src_pml4_phys,
+                                 uint32_t partition_id,
+                                 uint64_t* out_dst_pml4_phys);
+
+/* P1-E exec: an empty user address space (fresh user half, kernel half shared
+ * from p4_table), charged to partition_id. Returns the PML4 physical address
+ * or 0 on frame exhaustion. */
+uint64_t user_new_address_space(uint32_t partition_id);
+
 /* Reads CR3. A named function rather than inline asm at each site because
  * `mov %%cr3` is privileged: any host test that links a translation unit
  * containing it dies before main() gets anywhere -- which is exactly what

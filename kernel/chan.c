@@ -823,6 +823,50 @@ int k_linux_thread_pair_announce(uint32_t leader_pid, uint32_t tid,
     return (r != 0) ? r : 0;
 }
 
+int k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
+                          const char* child_name,
+                          uint16_t far_r, uint16_t far_w) {
+    struct SLSLinuxSyscallRequest req;
+    uint8_t msg[sizeof(struct SLSLinuxSyscallRequest) + 48];
+    uint16_t ch_w = CAP_NONE, ch_r = CAP_NONE;
+    int r;
+    uint32_t nlen = 0;
+
+    if (far_r == CAP_NONE || far_w == CAP_NONE || !child_name)
+        return CAP_ERR_PROTO;
+    if (cap_linux_find_channels(parent_pid, &ch_w, &ch_r) != 0)
+        return CAP_ERR_PROTO;
+    for (uint32_t b = 0; b < (uint32_t)sizeof(req); b++)
+        ((uint8_t*)&req)[b] = 0;
+    req.num = LINUX_FORK_TAG;
+    req.args[0] = (uint64_t)child_pid;
+    req.args[1] = (uint64_t)far_r;
+    req.args[2] = (uint64_t)far_w;
+    for (uint32_t b = 0; b < (uint32_t)sizeof(req); b++)
+        msg[b] = ((const uint8_t*)&req)[b];
+    while (child_name[nlen] && nlen < 48) {
+        msg[sizeof(struct SLSLinuxSyscallRequest) + nlen] =
+            (uint8_t)child_name[nlen];
+        nlen++;
+    }
+    r = cap_send_msg(parent_pid, ch_w, msg,
+                     (uint32_t)sizeof(req) + nlen, NULL, 0, 0, 0);
+    return (r != 0) ? r : 0;
+}
+
+int k_linux_exec_commit(uint32_t pid) {
+    struct SLSLinuxSyscallRequest req;
+    uint16_t ch_w = CAP_NONE, ch_r = CAP_NONE;
+    uint32_t b;
+    if (cap_linux_find_channels(pid, &ch_w, &ch_r) != 0)
+        return CAP_ERR_PROTO;
+    for (b = 0; b < (uint32_t)sizeof(req); b++)
+        ((uint8_t*)&req)[b] = 0;
+    req.num = LINUX_EXEC_COMMIT_TAG;
+    return cap_send_msg(pid, ch_w, &req, (uint32_t)sizeof(req),
+                        NULL, 0, 0, 0);
+}
+
 int k_linux_forward(uint32_t pid, uint16_t ch_w, uint16_t ch_r,
                     const void* msg, uint32_t msg_len) {
     uint32_t chan_id;
@@ -926,10 +970,20 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
     for (;;) {
         struct SLSLinuxSyscallRequest req;
         struct SLSChanRecvOut out;
-        uint8_t rbuf[sizeof(struct SLSLinuxSyscallRequest)
-                     + LINUX_FD_WRITE_CHUNK];
-        int rr = k_chan_recv(pid, ch_r, rbuf, (uint32_t)sizeof rbuf,
-                             NULL, 0, &out);
+        uint8_t small_buf[sizeof(struct SLSLinuxSyscallRequest)
+                          + LINUX_FD_WRITE_CHUNK];
+        /* execve's compact image can be larger than the 1 KiB fd chunk; a
+         * static buffer keeps k_linux_deliver's syscall-stack frame small. */
+        static uint8_t exec_buf[sizeof(struct SLSLinuxSyscallRequest)
+                                + LINUX_EXEC_IMAGE_CAP];
+        uint8_t* rbuf = small_buf;
+        uint32_t rbuf_cap = (uint32_t)sizeof small_buf;
+        int rr;
+        if (expect_num == LINUX_EXECVE) {
+            rbuf = exec_buf;
+            rbuf_cap = (uint32_t)sizeof exec_buf;
+        }
+        rr = k_chan_recv(pid, ch_r, rbuf, rbuf_cap, NULL, 0, &out);
 
         if (rr == CAP_ERR_OK) {
             uint32_t n, i;
@@ -1200,6 +1254,23 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
                             sva3, 4) != 0)
                         return (uint64_t)(int64_t)(-LINUX_EFAULT);
                     return rax;
+                }
+                /* P1-E execve: the payload is a compact ELF64 image. The
+                 * apply maps it into a fresh address space and sysrets at
+                 * the new entry; it returns only on refusal. */
+                if (skind == LINUX_STAGE_EXEC) {
+                    if (!pd)
+                        return (uint64_t)(int64_t)linux_errno_from_cap(
+                            CAP_ERR_TARGET);
+                    if (n < 64u || n > LINUX_EXEC_IMAGE_CAP)
+                        return (uint64_t)(int64_t)(-LINUX_EPROTO);
+                    {
+                        int er = linux_exec_apply(pd, pay, n);
+                        kernel_serial_printf(
+                            "[E7] execve apply refused: pid=%u len=%u err=%d\n",
+                            pd->pid, (unsigned)n, er);
+                        return (uint64_t)(int64_t)er;
+                    }
                 }
                 /* E7 increment 28 (P1-C's wire-up): the payload is not owed
                  * to a pointer — it is the sidecar's instruction to RUN a

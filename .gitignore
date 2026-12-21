@@ -11,6 +11,9 @@
 # The E7 TG-1 live Go fixture is likewise a COMMITTED input: e7_go_gate.rs
 # include_bytes!s it, so a fresh checkout must build without a local Go toolchain.
 !user/sidecar/fixtures/go_thread_gate_live.elf
+# The P1-E live execve probe's second-stage ELF is a COMMITTED input:
+# e7_exec_probe.rs include_bytes!s it, so a fresh checkout can build it.
+!user/sidecar/fixtures/e7_exec_stage.elf
 *.so
 *.a
 # POSIX-Environments E3 boot image (init built with e3_envs). The shipped

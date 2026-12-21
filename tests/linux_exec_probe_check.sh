@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# linux_exec_probe_check.sh — P1-E live execve probe.
+#
+# Source checks always run. With a built ISO and QEMU, this boots and checks:
+#   E7EX-START       first stage ran and forked
+#   E7EX-STAGE-OK    second stage reached its entry and saw argv/envp
+#   E7EX-WAIT-OK     parent wait4 returned exit status 7
+#   E7EX-OK          probe completed; E7EX-FAIL and E7EX-EXEC-FAIL absent
+#
+# GUARD-KIND: runtime (needs the built ISO + QEMU + a serial pipe).
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+src_fails=0
+sok()  { echo "ok:   $1"; }
+sbad() { echo "FAIL: $1"; src_fails=$((src_fails + 1)); }
+
+[ -s user/sidecar/fixtures/e7_exec_probe.flat ] \
+    && sok "the exec probe flat payload is present" \
+    || sbad "user/sidecar/fixtures/e7_exec_probe.flat is missing/empty"
+[ -s user/sidecar/fixtures/e7_exec_stage.elf ] \
+    && sok "the second-stage ELF is present" \
+    || sbad "user/sidecar/fixtures/e7_exec_stage.elf is missing/empty"
+grep -qF 'E7EX-STAGE-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage carries its entry marker" \
+    || sbad "e7_exec_stage.S no longer carries E7EX-STAGE-OK"
+grep -qF 'E7EX-WAIT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the first stage carries its wait marker" \
+    || sbad "e7_exec_probe.S no longer carries E7EX-WAIT-OK"
+grep -qF 'O_CLOEXEC' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the first stage opens an O_CLOEXEC descriptor" \
+    || sbad "e7_exec_probe.S no longer opens an O_CLOEXEC descriptor"
+grep -qF 'E7EX-CLOEXEC-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage checks the O_CLOEXEC descriptor closed" \
+    || sbad "e7_exec_stage.S no longer checks the O_CLOEXEC descriptor"
+grep -qF 'E7EX-SIG-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage checks the signal handler cleared" \
+    || sbad "e7_exec_stage.S no longer checks the cleared signal handler"
+grep -qF 'E7EX-IGN-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage checks SIG_IGN survives exec" \
+    || sbad "e7_exec_stage.S no longer checks SIG_IGN survival"
+grep -qF 'E7EX-MASK-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage checks the signal mask survives exec" \
+    || sbad "e7_exec_stage.S no longer checks signal mask survival"
+grep -qF 'E7EX-PEND-OK' user/sidecar/fixtures/e7_exec_stage.S 2>/dev/null \
+    && sok "the second stage checks pending signals survive exec" \
+    || sbad "e7_exec_stage.S no longer checks pending signal survival"
+grep -qF 'E7EX-BADEXEC-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the first stage checks a failed execve leaves state unchanged" \
+    || sbad "e7_exec_probe.S no longer checks the failed execve path"
+grep -qF 'LINUX_EXEC_COMMIT_TAG' kernel/linux_abi.h kernel/chan.c user/sidecar/src/linux.rs \
+    && sok "exec cleanup is gated on the kernel commit tag" \
+    || sbad "the kernel commit tag for exec cleanup is missing"
+grep -qF 'pub mod e7_exec_probe;' user/sidecar/src/lib.rs \
+    && sok "the sidecar declares the exec-probe module" \
+    || sbad "user/sidecar/src/lib.rs does not declare e7_exec_probe"
+grep -qF 'crate::e7_exec_probe::stage' user/sidecar/src/entry.rs \
+    && sok "the sidecar stages the second-stage ELF" \
+    || sbad "entry.rs no longer stages e7_exec_probe"
+grep -qF 'crate::e7_exec_probe::spawn' user/sidecar/src/entry.rs \
+    && sok "the sidecar boot spawns the exec probe through the real create" \
+    || sbad "entry.rs no longer spawns e7_exec_probe"
+grep -qF 'LINUX_EXECVE' kernel/linux_abi.c user/sidecar/src/linux.rs \
+    && sok "execve is wired in kernel and sidecar" \
+    || sbad "execve is no longer named in both kernel and sidecar"
+
+[ "$src_fails" -eq 0 ] || { echo "linux_exec_probe_check: $src_fails source failure(s)"; exit 1; }
+
+[ -f sls_operating_system.iso ] || {
+    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+    exit 2
+}
+command -v qemu-system-x86_64 >/dev/null 2>&1 || {
+    echo "ABORT: qemu-system-x86_64 not found." >&2
+    exit 2
+}
+
+W="$(mktemp -d)"
+SER="$W/serial"
+IMG="$W/disk.img"
+LOG="$W/boot.log"
+qemu-img create -f raw "$IMG" 10G >/dev/null 2>&1
+truncate -s 10G "$IMG"
+mkfifo "$SER.in" "$SER.out" 2>/dev/null || true
+cat "$SER.out" > "$LOG" &
+CATPID=$!
+
+ACCEL="${QEMU_ACCEL:-}"
+if [ -z "$ACCEL" ]; then
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+        ACCEL="-accel kvm"
+    else
+        ACCEL="-accel tcg,thread=multi"
+    fi
+fi
+
+qemu_err() { [ -s "$W/qemu.err" ] && sed 's/^/      qemu: /' "$W/qemu.err" >&2; }
+
+qemu-system-x86_64 -cdrom sls_operating_system.iso \
+    -drive id=disk,file="$IMG",if=none,format=raw \
+    -device nvme,drive=disk,serial=slsdev0 \
+    -netdev user,id=net0 \
+    -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
+    -display none -m 4G -smp 4 -boot d -no-reboot \
+    $ACCEL \
+    -serial pipe:"$SER" 2>"$W/qemu.err" &
+QPID=$!
+
+cleanup() { kill ${QPID:-} 2>/dev/null; kill ${CATPID:-} 2>/dev/null; rm -rf ${W:-}; }
+trap cleanup EXIT
+trap 'cleanup; exit 1' TERM INT
+
+saw=0
+for _ in $(seq 1 300); do
+    if grep -aqF 'E7EX-OK' "$LOG" 2>/dev/null; then saw=1; break; fi
+    if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+
+fails=0
+ok()  { echo "ok:   $1"; }
+bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
+
+[ "$saw" -eq 1 ] || {
+    echo "FAIL: the exec probe did not reach E7EX-OK in 300s"
+    qemu_err
+    tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
+    cp "$LOG" "${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}" 2>/dev/null && \
+        echo "      boot log kept at ${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}"
+    exit 1
+}
+
+grep -aqF 'E7EX-START' "$LOG" && ok "the first stage printed its start marker" || bad "E7EX-START is missing"
+grep -aqF 'E7EX-STAGE-OK' "$LOG" && ok "the second-stage ELF reached its entry with argv/envp intact" || bad "E7EX-STAGE-OK is missing"
+grep -aqF 'E7EX-CLOEXEC-OK' "$LOG" && ok "the O_CLOEXEC descriptor was closed on exec" || bad "E7EX-CLOEXEC-OK is missing"
+grep -aqF 'E7EX-SIG-OK' "$LOG" && ok "the caught SIGUSR1 handler was cleared on exec" || bad "E7EX-SIG-OK is missing"
+grep -aqF 'E7EX-IGN-OK' "$LOG" && ok "the ignored SIGUSR2 disposition survived exec" || bad "E7EX-IGN-OK is missing"
+grep -aqF 'E7EX-MASK-OK' "$LOG" && ok "the blocked signal mask survived exec" || bad "E7EX-MASK-OK is missing"
+grep -aqF 'E7EX-PEND-OK' "$LOG" && ok "the pending signal survived exec" || bad "E7EX-PEND-OK is missing"
+grep -aqF 'E7EX-BADEXEC-OK' "$LOG" && ok "a failed execve left descriptors and signal state unchanged" || bad "E7EX-BADEXEC-OK is missing"
+grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
+grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"
+if grep -aqF 'E7EX-FAIL' "$LOG"; then bad "the probe reported E7EX-FAIL"; else ok "no E7EX-FAIL marker"; fi
+if grep -aqF 'E7EX-EXEC-FAIL' "$LOG"; then bad "the child reported E7EX-EXEC-FAIL"; else ok "no E7EX-EXEC-FAIL marker"; fi
+if grep -aqF 'E7EX-STAGE-BAD' "$LOG"; then bad "the second stage reported E7EX-STAGE-BAD"; else ok "no E7EX-STAGE-BAD marker"; fi
+
+echo ""
+echo "linux_exec_probe_check: $fails failure(s)"
+if [ "$fails" -ne 0 ]; then
+    cp "$LOG" "${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}" 2>/dev/null && \
+        echo "boot log kept at ${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}"
+fi
+[ "$fails" -eq 0 ]

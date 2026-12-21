@@ -158,8 +158,13 @@ void linux_group_stamp_memory(struct ProcessDescriptor* pd,
 /* P1-A: stamp the group pair's far end. Called by the ONE create that mints
  * that pair (cap.c step 8), for the same pid the messenger channel was minted
  * towards, so the value cannot drift from the pair it describes. */
-void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd,
-                                    uint32_t peer);
+void linux_group_stamp_forward_peer(struct ProcessDescriptor* pd, uint32_t peer);
+/* P1-E execve: swap the group's page-table root and restamp its memory spans
+ * (brk starts at the new heap base, mmap descends from the new limit). */
+void linux_group_replace_address_space(struct ProcessDescriptor* pd,
+                                       uint64_t new_cr3, uint64_t heap_base,
+                                       uint64_t heap_limit, uint64_t image_lo,
+                                       uint64_t image_hi);
 
 /* The stamped far end of `pid`'s group pair (0 when the pid has no group, the
  * group has no pair, or the pair's peer was never stamped). */
