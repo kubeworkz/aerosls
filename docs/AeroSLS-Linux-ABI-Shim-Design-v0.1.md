@@ -11,7 +11,7 @@
 
 - **D1 — Routing: forward, do not dispatch.** The kernel is a **trap demultiplexer, an argument marshaller and a parker**. It never grows a Linux semantic engine. POSIX/Linux semantics — file descriptors, pathnames, permissions, signals-as-process-state, the process model — stay in exactly one place, the POSIX sidecar core, where they already live. The kernel's job is to recognise a Linux-personality task at the trap, copy its registers into a request, hand that request to the task's owning environment over the channel it already has, park the task, and put the reply into `rax`. §3.
 - **D2 — Architecture: x86-64 first.** This is a **dependency, not a preference**. E7 cannot run on ARM64 today because ARM64 has no userspace to run *in*: `arch/arm64/` is a translation-and-scheduling smoke harness (boot, GIC, MMU, PL011, an EL0 excursion for SIMI-translated blobs), not an OS with a process table, an ELF loader, partitions or capability tables. The ARM64 kernel is H2 item #1's work, not E7's. §4, including the amendment this proposes to H2 §2 item #2, which currently says ARM64.
-- **D3 — Dynamic linking: not in the shim, and the reason is structural.** A dynamic linker is a userspace program. If the shim runs enough syscalls to run `ld.so`, it runs `ld.so` — there is no `dlopen` to add in the kernel. Refused for v1 under the H2 constraint ("static musl or nothing"); the trigger that would reopen it is named, and it reopens as *more syscalls*, not as a new shim feature. §6.
+- **D3 — Dynamic linking: originally refused for v1, reopened and landed as M2 (§6.2).** A dynamic linker is a userspace program. If the shim runs enough syscalls to run `ld.so`, it runs `ld.so` — there is no `dlopen` to add in the kernel. Refused for v1 under the H2 constraint ("static musl or nothing"); the trigger that reopened it is named, and it reopened as *more syscalls* plus a small exec-image container, not as a new shim feature. §6.
 - **D4 — Target order, sharpened.** The H2 roadmap says "static Rust or Go first". The design pass sharpens that: **static, single-threaded Rust first**, because it needs no thread creation at all. **Go is second and gated on thread-group support**, because Go's runtime unconditionally creates OS threads and this kernel gives every process its own page table with no sharing path (`user_clone_page_table()`, `kernel/process.c`) and has no `clone`/`futex`/thread-group machinery anywhere. That is a deliverable, not a detail. Static CPython as H2 scopes it — conditional on the first user; Node stays out. §7.
 - **D5 — The gate is two halves, and only one is E7's.** "A static binary doing the first user's actual work" (E7's) **and** "surviving a checkpoint/restore cycle" (v0.2's, §12 item 1). §8 states what "surviving" has to mean, and finds that the forwarding design *reduces* the checkpoint problem: a task parked in a Linux syscall is already in a fully-captured, well-defined saved state (`struct CapParkCtx`, `kernel/process.h`), so it can be checkpointed parked and restored parked.
 - **D6 — The census target is a decision, not a discovery.** `AeroSLS-Roadmap-2026H2-v0.1.md` §5 states it in bold: "**There is no named first user.**" Verified against the tree, no candidate binary exists either — there is no Go source anywhere in the repository, no `std`-linked Rust binary, and every real operational workload is bash or Python. So E7's first deliverable cannot be a measurement of something that exists; it is the *designation* of what gets measured. §5.5.1 evaluates the four operations H2 §7 names against E7's own constraints, recommends the backup operation, and leaves the one-line decision where it belongs.
@@ -435,7 +435,13 @@ map the interpreter at `AT_BASE`, build the Linux-shaped initial stack with
 itself through `openat`/`read`/`mmap`, which the shim already runs — the
 answer stays "more syscalls", exactly as §6 says, now with the list.
 
-**Cost: 4–6 increments** in the P1 plan's units (each one a kernel/sidecar
+**Landed as M2 (see §6.2):** the syscall rows above, the `AT_BASE` auxv entry
+and the packed main + `PT_INTERP` exec container are now in the tree, and a
+live boot runs a PIE `main` through a guest `ld.so` that relocates it, loads
+`lib.so` through `openat`/`read`/`mmap`/`mprotect`, and exits 0. The
+`ld.so`-less limits are named in §6.2.
+
+**Cost (before M2):** 4–6 increments in the P1 plan's units (each one a kernel/sidecar
 change with a host test, a guard clause with teeth and one live arm), plus a
 `sidecars.cpio` re-pack and an ISO boot per change because the archive is
 tracked. **Why it is out of scope rather than merely unstarted:** every entry
@@ -452,6 +458,58 @@ cannot have it at all — musl's own property, not a gap in this shim.
 
 The §6 trigger remains the reopen condition; this subsection only makes the
 answer to "how much?" a number instead of a shrug.
+
+### 6.2 M2 — the guest `ld.so` path, landed
+
+The reopen condition fired (the work item "dynamic linking: only static,
+non-PIE programs load") and M2 landed the minimal real flow:
+
+- **Exec image container.** The sidecar's execve reply keeps its 72-byte
+  header and carries either one legacy packed ELF (static `ET_EXEC`) or the
+  `SLSEXE2\0` container: 8-byte magic, `u32 main_len`, `u32 interp_len`, then
+  the packed main image and the packed interpreter (`LINUX_EXEC_IMAGE_CAP`
+  3900, inside the 4096-byte channel payload). `exec_pack_elf` now accepts
+  `ET_DYN`; `exec_load` reads the main file, finds `PT_INTERP`, resolves that
+  path in the same VFS, reads and packs the interpreter, and packs the pair
+  (a total over the cap is `E2BIG`).
+- **Mapper.** `elf64_map_image` maps the main image (`ET_EXEC` at bias 0, or
+  `ET_DYN` at `ELF_DYN_MAIN_BASE 0x555555554000`) and the interpreter
+  (`ET_DYN` at `ELF_DYN_INTERP_BASE 0x7ffff7fc0000`), refuses container
+  mismatches, nested `PT_INTERP`, and overlap, and returns the interpreter's
+  entry as the jump target plus the main image's `AT_PHDR`/`AT_ENTRY` and
+  the interpreter's `AT_BASE`. The static `elf64_map_blob` keeps its
+  `ET_EXEC`-only contract and gates. The combined `load_lo..load_hi` span is
+  the mprotect window.
+- **Initial stack.** `LinuxInitStackParams.base_vaddr` is `AT_BASE` (0 for a
+  static image); `AT_PHDR`/`AT_PHNUM`/`AT_ENTRY` stay the main image's values.
+- **Syscalls (five new rows beside the already-landed `getrandom` and
+  `set_robust_list`).** `sched_getaffinity` (204, 8-byte one-CPU mask),
+  `newfstatat` (262, path `args[1]`, stat to `args[2]`), `readlinkat` (267,
+  path `args[1]`, `EINVAL` for an existing path because the VFS has no
+  symlinks), `prlimit64` (302, 16-byte pair to `args[3]`, any new-limit
+  request refused `ENOSYS`), `rseq` (334, registration accepted with no
+  thread state). `mprotect` keeps its W\|X refusal, so `ld.so` may set a
+  relocated page to `PROT_READ` (RELRO) or `PROT_EXEC` (text) but never both
+  write and execute.
+- **Live proof.** `tests/linux_exec_probe_check.sh` boots and requires, in
+  order after `E7COW-STRESS-PARENT-OK` and before `E7EX-OK`:
+  `E7DYN-LIB-OK` (the guest `ld.so` loaded `/tmp/e7-dyn/lib.so` through
+  `openat`/`read`/`mmap` and called its `DT_HASH`-resolved `lib_answer`),
+  `E7DYN-LDSO-OK` (main relocated with its `R_X86_64_RELATIVE` entry, the
+  main RELRO page set to read-only, the library text set to RX),
+  `E7DYN-SYS-OK` (the PIE main passed the five syscall checks),
+  `E7DYN-MAIN-OK` (the relocated pointer read back correctly), and
+  `E7DYN-WAIT-OK` (the probe reaped exit status 0). Fixtures:
+  `user/sidecar/fixtures/e7_dyn_main.c`, `e7_dyn_ldso.c`, `e7_dyn_lib.c`,
+  reproduced by `build_dyn_probe.sh`.
+- **Named limits.** This is a real guest `ld.so` flow for the fixture pair,
+  not a claim that glibc or musl `ld.so` runs yet: the exec reply container
+  is capped at 3900 bytes (a full glibc or musl interpreter plus its main
+  image does not fit), file-backed `mmap` is still refused (the guest loader
+  reads the library and maps anonymous memory itself), and `ld.so.cache`,
+  `DT_NEEDED` dependency resolution and symbol-version handling are the
+  guest loader's work, absent from this minimal fixture. Those are the next
+  named gaps, not silent gaps.
 
 ---
 
@@ -601,7 +659,7 @@ test §10.1 named:
   round-trip, and the five collapse errnos (`EPERM`, `ENOMEM`, `EINVAL`,
   `EIO`, `EBUSY`, which two or three CAP codes each map onto) return 0
   rather than guess which kernel-side truth the errno no longer carries.
-- `tests/linux_syscall_table_host_test.c` — 64 checks (17 `CHECK` sites:
+- `tests/linux_syscall_table_host_test.c` — 69 checks (17 `CHECK` sites:
   48 rows plus 16 singles), parsing `tools/linux_syscall_census.txt` itself
   (traced rows *and* the declared vDSO backstop) so the artifact is the
   specification rather than a transcription: every one of the 27 numbers
@@ -5540,7 +5598,7 @@ Everything this document asserts about the tree, with its source:
 | Trap entry, `swapgs`, per-CPU scratch, asm number chain, `.unknown_syscall` → `do_syscall` | `arch/x86/syscall.asm` |
 | The real firstuser's Rust std guard-page call crosses the seam: `sigaltstack` (131) answered with `SS_DISABLE` and its install accepted, guard mmap three pages RW, guard-page `mprotect(PROT_NONE)` granted and applied to the guard mmap's base with a one-page length and PROT_NONE, no firstuser `mprotect … -> ENOSYS`; 131 is absent from the asm number chain | `arch/x86/syscall.asm`; `kernel/linux_abi.{h,c}`; `user/sidecar/src/linux.rs`; `tests/e7_firstuser_guard_check.sh` + `tests/e7_firstuser_guard_check_smoke.sh` (the 131, mprotect, missing-apply, ordering, wrong-address, short-length, writable-prot, prot-missing, no-soft-claim, len-missing, malformed-addr, mmap-missing, malformed-mmap-base, grant-missing, no-sigaltstack, foreign-apply, mmap-short, mmap-readonly, mmap-len-missing and mmap-prot-missing replay mutants, plus a CRLF replay and a CRLF missing-sigaltstack replay); `evidence/e7_firstuser_guard_live.log` |
 | The errno map is total over both families and the `CAP_NONE` sentinel, with the reverse defined only on unique preimages | `kernel/linux_abi.h`/`.c`; `tests/linux_errno_map_host_test.c` (51 checks in that run; 19 `CHECK` sites over looping tables, §10.5) |
-| Every census number — traced and vDSO-declared — has a dispatch class, and the SLS overlaps 105/160/320 are UNKNOWN | `tests/linux_syscall_table_host_test.c` (64 checks: the 48 table rows plus 16 singles) over `tools/linux_syscall_census.txt` |
+| Every census number — traced and vDSO-declared — has a dispatch class, and the SLS overlaps 105/160/320 are UNKNOWN | `tests/linux_syscall_table_host_test.c` (69 checks: the 53 table rows plus 16 singles) over `tools/linux_syscall_census.txt` |
 | The initial stack builder emits the canonical psABI image with §5.2's AT_* set, no `AT_SYSINFO_EHDR`, and refuses by returning 0 | `tests/linux_initial_stack_host_test.c` (46 checks, the current run; 40 before Q2's scan checks) |
 | The gate workload's stack high-water, from the gate profile's 0xA5 poison and scan: 3,488 bytes below the entry `%rsp` at its deepest, lowest touched `0x4000000a9050`, 57,424 of 65,536 bytes untouched — green on the control and all three tooth replays, the fault path included (§10.14) | `kernel/cap.c` (the create-time arm); `kernel/process.c` (`linux_stack_hwm_report`, at the stop and at teardown); `tests/linux_initial_stack_host_test.c`; `tests/e7_gate_check.sh` (B7 re-derives both lines and holds the 32 KiB floor); `evidence/e7_stack_hwm.log` |
 | A deferred kill's stack is scanned at the teardown, not at the request: the self-kill run's request lands while the tenant is RUNNING, the scheduler sweeps it, and exactly one scan follows the teardown line on the same span (2,648 deep, 88.9% headroom) | `kernel/process.c` (`proc_deferred_teardown`, the `E7G_SELFKILL` stop arm, `schedule_ring3`'s sweep); `Makefile`'s `E7_SELFKILL`; `tests/e7_gate_check.sh --selfkill`; `evidence/e7_gate_selfkill.log` |
@@ -5607,7 +5665,7 @@ Everything this document asserts about the tree, with its source:
 | No `CR4.OSFXSR` written anywhere (the IDT's vector-7 gate existed all along — `idt.c`, SIMI Phase 10; `vecstore.c`'s comment saying otherwise is stale), no `xsetbv` | any ring-3 SSE instruction is #UD — every real libc and every Rust binary dies at its first vector op (measured: musl `abort`'s `pxor`, §10.13's step-1 run) | **LANDED** — increment 9: `CR4.OSFXSR\|OSXMMEXCPT` + `CR0.MP` armed on the BSP ahead of the trap gate, `fninit` + 0x1F80 `ldmxcsr`, CPUID refusal by name; host teeth `tests/fpu_enable_host_test.c` (40 checks in that run; 47 `check()` sites today), guard clause Q with teeth t70–t75, measured past `pxor` into `abort`'s tail (§10.13's step 2). **Remainder:** `xsetbv`/`CR4.OSXSAVE` are absent by decision — named, and dormant with the lazy path |
 | `rt_sigprocmask` (14), `rt_sigaction` (13) and `tkill` (200) refuse | `abort()` cannot die at its first `raise(SIGABRT)`, so its tail runs and faults on `hlt` (`rip=0x805260c`) — the firstuser's run ends there, ten attributed traps deep (§10.13's step 2; `rt_sigaction` newly visible) | **LANDED** — increment 10: the kernel's copy plan with all three refusals by name at the first trap, the sidecar's dispositions/mask/pending and the `SignalKill` delivery; host teeth (98 + 11 checks in that run), guard clause R with teeth t76–t83; measured: both firstuser runs end at their first `tkill` with the kill attribution and NO `[FAULT]` (§10.13's step 2). §10.10's copy-IN gap then stayed as the named wall — retired at **increment 12**: the reply payload carries oldact/oldset back through the staged destination, measured (§10.13's step 3) |
 | No `CAP_E*` → Linux errno table (and a `CAP_NONE` sentinel in returns) | silent wrong errors (§5.7) | **LANDED** — increment 1 (§10.5): `linux_errno_from_cap()`/`cap_code_from_linux_errno()` total over all twelve `CAP_E*`, the `CAP_ERR_*` family and the `CAP_NONE` sentinel, applied only at the reply; `tests/linux_errno_map_host_test.c` (51 checks in that run, exhaustive both ways; 19 `CHECK` sites today), and the flipped-mapping tooth reddens the forward clause |
-| Target designated, but no candidate binary and therefore no artifact | the table is still unmeasured; `--check` reports a named skip rather than a pass | **LANDED** — `backup/aerobackup/` (static musl, 27 tests, no dependencies) is designated in `tools/linux_abi_candidate.conf` and censused at `tools/linux_syscall_census.txt` (26 traced syscalls plus the proved vDSO backstop, §5.5); `tests/linux_syscall_table_host_test.c` (64 checks in that run: the 48 rows plus 16 singles) and the source-only `tests/linux_abi_census_check.sh` with its smoke hold the artifact and the anti-placeholder refusals |
+| Target designated, but no candidate binary and therefore no artifact | the table is still unmeasured; `--check` reports a named skip rather than a pass | **LANDED** — `backup/aerobackup/` (static musl, 27 tests, no dependencies) is designated in `tools/linux_abi_candidate.conf` and censused at `tools/linux_syscall_census.txt` (26 traced syscalls plus the proved vDSO backstop, §5.5); `tests/linux_syscall_table_host_test.c` (69 checks in that run: the 53 rows plus 16 singles) and the source-only `tests/linux_abi_census_check.sh` with its smoke hold the artifact and the anti-placeholder refusals |
 | No thread groups / `clone` / `futex` | Go and every threaded runtime are out (§7) | **LANDED** — the substrate, not the Go acceptance gate: `clone` (56), `gettid` (186), `getpid` (39), `exit` (60), `futex` (202) and `openat` (257) closed TG-1's six gaps, and none of them remains (`docs/AeroSLS-E7-Thread-Group-Gate-v0.1.md` §7, TG-1 I1–I5; TG-2d landed the group replay); `clone3` (435) is a real `LSC_THREAD` row (§10.31), and a thread now owns one forward pair with the lease deleted (§10.32). **Remainder, named:** the six shared flags are still required together (per-bit acceptance is P1-B item 2) and `clone3`'s `set_tid` is refused rather than honoured (no PID namespaces), both per §10.31's named limits, which this increment did not move; the Go gate (G1.1–G1.8) remains TG-1's acceptance run |
 | No ARM64 userspace OS | E7 cannot run there (§4.1) | H2 item #1 |
 | No environment checkpoint/restore | the inherited gate cannot be passed (§8) | **LANDED** — v0.2 P1a (commits #58/#62): the versioned record, the payload's pages, park state and console, and a partition quiesce that restores its prior pause state; `tests/env_checkpoint_restore_check.sh` proves a file and a shell variable survive a reboot. The Linux task's share rode it at increments 20–21 (§10.14) |
@@ -5629,4 +5687,4 @@ Everything this document asserts about the tree, with its source:
 | No namespaces of any kind: no PID, UTS, mount, net, user or IPC namespace, no `/proc`, and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **OPEN, out of scope by name (P1-E)** — the closer needs three parts: `set_tid` acceptance with a per-group PID space in `kernel/linux_thread.c`, a `/proc` provider behind the fd class, and a fixture that reads `/proc/self/stat` and gets its own group's identity; the host half starts in `tests/linux_clone_host_test.c` (the refusal is already pinned there) and the boot half needs that fixture's committed serial |
 | Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, a pair is not reclaimed until the group is destroyed, and the six shared clone flags are all-or-nothing | a workable pool is refused or degraded: a 13th thread forwards on the group pair (the logged `DEGRADED` arm), and a per-bit clone request is refused although the group already shares that state | **OPEN** — three fixtures close three halves: `tests/linux_clone_host_test.c` plus a `user/sidecar/fixtures/e7_thread_probe.S`-shaped boot requesting a subset of the six flags (per-bit acceptance), a `>8`-member clone fixture with `PROC_MAX`'s budget stated beside the raised cap, and a 13-pair fixture that exercises the drop line; each limit moves only with its own committed run, never by enlarging an array |
 | Process lifecycle: `fork` (57), `vfork` (58), `execve` from a running task (59), `wait4` (61) and `waitid` (247) landed, with child exit status and `SIGCHLD` delivery | a program can start, exec, wait for and supervise a child; the live probe forks, execs its own second stage, reaps exit status 7, and checks the futex `SIGCHLD` path | **LANDED — P1-E** — `user/sidecar/fixtures/e7_exec_probe.S` and `tests/linux_exec_probe_check.sh` prove the fork/exec/wait chain (exit status 7), the COW fork parent-write/child-view and child-write/parent-view isolation check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`), the `vfork` parent suspension cases, the `vfork` shared-cr3 write checks through exec (`E7VF-SHARED-EXEC-CHILD`, `E7VF-SHARED-EXEC-OK`) and exit (`E7VF-SHARED-EXIT-CHILD`, `E7VF-SHARED-EXIT-OK`), the parked `poll`/`read` `SIGCHLD` handler run, and the `SIGCHLD` handler run while the parent is futex-blocked (commit `666c824`); `tests/linux_signal_probe_check.sh` and `tests/linux_personality_check.sh` hold their clauses; the same fixture's sh-shaped fork/exec/wait loop runs three sequential `fork` -> `execve(stage.elf)` -> `wait4(-1)` iterations and requires exit status 7 each time (`E7LOOP-CHILD`, `E7LOOP-WAIT-OK`, `E7LOOP-OK`); the sidecar host test `wait4_and_waitid_pin_wait_status_and_options` in `user/sidecar/src/linux.rs` pins wait status encoding, reaping, pid matching, `WNOHANG`, `waitid`'s `siginfo_t` fields, and `EINVAL`/`ECHILD` refusals directly. **Remaining limits, named:** `SIGCHLD` delivery wakes a parent only when it is parked in `poll`/`read` or blocked in `futex`, not every blocked state or a parent running in userspace; the live COW check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`) proves a parent write after `fork` does not change the child's view and a child write does not change the parent's view, (`E7COW-UNMAP-CHILD`, `E7COW-UNMAP-PARENT-OK`) proves a child unmap plus exit after `fork` does not corrupt the parent's page or stack, and (`E7COW-STRESS-CHILD`, `E7COW-STRESS-PARENT-OK`) proves four fork/exit/write cycles across 15 touched heap pages keep the parent's bytes intact and let teardown free the shared frames only on the last owner; `munmap`, `brk` unwind, `MAP_FIXED` replace, `exec` and process teardown release a COW-shared frame only on its last owner through `frame_pool_cow_put()` |
-| Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **OPEN by decision (P1-F, §6.1), priced 4–6 increments** — reopens only on a named first user bringing a dynamic binary with no static rebuild; the closer is that binary's census (the six numbers plus the RELRO shape in `tools/linux_syscall_census.txt`), their rows in `tests/linux_syscall_table_host_test.c`, and a boot in which `ld.so` reaches `main` and the program exits 0, behind P1-A/B and P1-C/D by construction |
+| Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **LANDED (M2, §6.2)** — `elf64_map_image` maps `ET_DYN` main + `PT_INTERP` interpreter from the `SLSEXE2` exec container; `AT_BASE` is emitted; rows 204/262/267/302/334 landed in `kernel/linux_abi.c`, `tests/linux_syscall_table_host_test.c` and `user/sidecar/src/linux.rs`; the live `tests/linux_exec_probe_check.sh` boot requires `E7DYN-LIB-OK`, `E7DYN-LDSO-OK`, `E7DYN-SYS-OK`, `E7DYN-MAIN-OK`, `E7DYN-WAIT-OK` in order with exit status 0. **Named limits:** the 3900-byte exec container and no file-backed `mmap` keep full glibc/musl `ld.so` out; the guest loader in the fixture loads one library itself |

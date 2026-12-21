@@ -62,6 +62,7 @@ int main(void)
     memset(&p, 0, sizeof(p));
     p.entry_vaddr = 0x401000;
     p.phdr_vaddr  = 0x400040;
+    p.base_vaddr  = 0x7ffff7fc0000;   /* M2: AT_BASE is the interpreter bias */
     p.phent       = (uint16_t)LINUX_ELF64_PHENT;
     p.phnum       = 3;
     p.argv        = argv;
@@ -143,7 +144,7 @@ int main(void)
         CHECK(phent == LINUX_ELF64_PHENT, "AT_PHENT is 56 (Elf64_Phdr)");
         CHECK(phnum == 3, "AT_PHNUM is the params' count");
         CHECK(pagesz == LINUX_PAGE_SIZE, "AT_PAGESZ is 4096");
-        CHECK(base == 0, "AT_BASE is 0 (static image: no interpreter base)");
+        CHECK(base == 0x7ffff7fc0000, "AT_BASE is the params' interpreter base");
         CHECK(entry == 0x401000, "AT_ENTRY is e_entry");
         CHECK(hwcap == 0, "AT_HWCAP is 0");
         CHECK(hwcap2 == 0, "AT_HWCAP2 is 0");

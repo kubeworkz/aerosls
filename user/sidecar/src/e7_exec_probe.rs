@@ -10,6 +10,10 @@
 //! child exec'ing the second stage and each parent wait requiring exit
 //! status 7. The second stage checks its initial stack (argc, argv[1],
 //! argv[2], two envp strings), prints E7EX-STAGE-OK, and exits with status 7.
+//! The probe's last phase forks, execs the dynamically linked PIE fixture
+//! /tmp/e7-dyn/main (ET_DYN + PT_INTERP /tmp/e7-dyn/ld.so), the guest ld.so
+//! relocates the main image and loads /tmp/e7-dyn/lib.so, and the parent
+//! waits for exit status 0 (E7DYN-WAIT-OK).
 
 use aerosls_proto::manifest::{
     build_manifest, crc32, ArgEnv, Bootstrap, Budget, Cpu, Image, Limits,
@@ -21,15 +25,22 @@ use crate::linux::LINUX_DEFAULT_ENV;
 
 static PROBE: &[u8] = include_bytes!("../fixtures/e7_exec_probe.flat");
 static STAGE: &[u8] = include_bytes!("../fixtures/e7_exec_stage.elf");
+static DYN_MAIN: &[u8] = include_bytes!("../fixtures/e7_dyn_main.elf");
+static DYN_LDSO: &[u8] = include_bytes!("../fixtures/e7_dyn_ldso.elf");
+static DYN_LIB: &[u8] = include_bytes!("../fixtures/e7_dyn_lib.elf");
 
 pub const PROBE_NAME: &str = "e7.exec.probe.0";
 pub const PROBE_RESERVE: u64 = 64 * 1024;
 const PROBE_SLOT_DROP: u64 = 0x4000;
 const STAGE_PATH: &str = "/tmp/e7-exec/stage.elf";
+const DYN_DIR: &str = "/tmp/e7-dyn";
+const DYN_MAIN_PATH: &str = "/tmp/e7-dyn/main";
+const DYN_LDSO_PATH: &str = "/tmp/e7-dyn/ld.so";
+const DYN_LIB_PATH: &str = "/tmp/e7-dyn/lib.so";
 
 const IMAGE_VBASE: u64 = 0x4000_0000_0000;
 const HEAP_GUARD_BYTES: u64 = 4096;
-const MEM_BUDGET_BYTES: u64 = 64 * 1024;
+const MEM_BUDGET_BYTES: u64 = 128 * 1024;
 const STACK_BUDGET_BYTES: u64 = 16 * 1024;
 
 pub struct Spawned {
@@ -39,7 +50,29 @@ pub struct Spawned {
     pub heap_limit: u64,
 }
 
-/// Write the second-stage ELF into the shared ramfs root.
+/// Write one fixture byte slice into the shared ramfs root.
+fn stage_file<K: Kernel, A: BufferAlloc>(
+    vfs: &mut Vfs<K, A>,
+    task: u32,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), Errno> {
+    let fd = vfs.open(task, path, O_CREAT | O_RDWR | O_TRUNC, 0o644)?;
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let n = vfs.write(task, fd, &bytes[off..])?;
+        if n == 0 {
+            let _ = vfs.close(task, fd);
+            return Err(Errno::EIo);
+        }
+        off += n;
+    }
+    vfs.close(task, fd)?;
+    Ok(())
+}
+
+/// Write the second-stage ELF and the M2 dynamic-linking fixtures into the
+/// shared ramfs root.
 pub fn stage<K: Kernel, A: BufferAlloc>(
     vfs: &mut Vfs<K, A>,
     task: u32,
@@ -48,17 +81,14 @@ pub fn stage<K: Kernel, A: BufferAlloc>(
         Ok(()) | Err(Errno::EExist) => {}
         Err(e) => return Err(e),
     }
-    let fd = vfs.open(task, STAGE_PATH, O_CREAT | O_RDWR | O_TRUNC, 0o644)?;
-    let mut off = 0usize;
-    while off < STAGE.len() {
-        let n = vfs.write(task, fd, &STAGE[off..])?;
-        if n == 0 {
-            let _ = vfs.close(task, fd);
-            return Err(Errno::EIo);
-        }
-        off += n;
+    stage_file(vfs, task, STAGE_PATH, STAGE)?;
+    match vfs.mkdir(task, DYN_DIR, 0o755) {
+        Ok(()) | Err(Errno::EExist) => {}
+        Err(e) => return Err(e),
     }
-    vfs.close(task, fd)?;
+    stage_file(vfs, task, DYN_LDSO_PATH, DYN_LDSO)?;
+    stage_file(vfs, task, DYN_MAIN_PATH, DYN_MAIN)?;
+    stage_file(vfs, task, DYN_LIB_PATH, DYN_LIB)?;
     Ok(())
 }
 

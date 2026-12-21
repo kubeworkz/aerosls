@@ -166,6 +166,8 @@ int main(void)
         { 158, LSC_MSR,   "arch_prctl" },
         { 186, LSC_TASK,  "gettid" },
         { 202, LSC_FUTEX, "futex" },
+        /* M2 dynamic linking: the ld.so-capable rows (§6.1). */
+        { 204, LSC_LOCAL, "sched_getaffinity" },
         { 217, LSC_FD,    "getdents64" },
         { 218, LSC_LOCAL, "set_tid_address" },
         { 228, LSC_LOCAL, "clock_gettime" },
@@ -174,11 +176,15 @@ int main(void)
         { 233, LSC_FD,    "epoll_ctl" },
         { 247, LSC_TASK,  "waitid" },
         { 257, LSC_FD,    "openat" },
+        { 262, LSC_FD,    "newfstatat" },
+        { 267, LSC_FD,    "readlinkat" },
         { 273, LSC_THREAD,"set_robust_list" },
         { 281, LSC_FD,    "epoll_pwait" },
         { 290, LSC_FD,    "eventfd2" },
         { 291, LSC_FD,    "epoll_create1" },
+        { 302, LSC_LOCAL, "prlimit64" },
         { 318, LSC_LOCAL, "getrandom" },
+        { 334, LSC_LOCAL, "rseq" },
         /* P1-B: clone3's row — the struct spelling of 56, same class. */
         { 435, LSC_THREAD,"clone3" },
     };

@@ -318,6 +318,18 @@ const LINUX_GETRANDOM: u64 = 318;
 /// (LINUX_STR_REPLY_CAP).
 const STR_REPLY_CAP: usize = 256;
 
+/// M2 (dynamic linking, §6.1): the ld.so-capable numbers beside getrandom
+/// and set_robust_list — twins of kernel/linux_abi.h's LINUX_SCHED_
+/// GETAFFINITY / LINUX_NEWFSTATAT / LINUX_READLINKAT / LINUX_PRLIMIT64 /
+/// LINUX_RSEQ and the two fixed reply sizes.
+const LINUX_SCHED_GETAFFINITY: u64 = 204;
+const LINUX_NEWFSTATAT: u64 = 262;
+const LINUX_READLINKAT: u64 = 267;
+const LINUX_PRLIMIT64: u64 = 302;
+const LINUX_RSEQ: u64 = 334;
+const AFFINITY_BYTES: usize = 8;
+const RLIMIT_BYTES: usize = 16;
+
 /// M1 — the Linux network bridge. The eight numbers are kernel/linux_abi.h's
 /// LSC_NET rows; the literals repeat there because this side cannot include
 /// that header (the same twin discipline as the fd class's numbers). Their
@@ -948,6 +960,44 @@ fn answer(
             let mut b = [0u8; FD_PAYLOAD_CAP];
             prng_fill(&mut b[..len]);
             Answer::ReplyBytes(len as u64, len, b)
+        }
+        /* M2: sched_getaffinity (204) — the sidecar is one CPU, so an
+         * 8-byte mask with bit 0 is the whole truth. A cpusetsize below
+         * the mask size is EINVAL, as Linux answers it. */
+        LINUX_SCHED_GETAFFINITY => {
+            if args[1] < AFFINITY_BYTES as u64 || args[2] == 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0] = 1;
+            Answer::ReplyBytes(AFFINITY_BYTES as u64, AFFINITY_BYTES, b)
+        }
+        /* M2: prlimit64 (302) — ld.so's limit probe. A new-limit request
+         * is refused by name (ENOSYS); the old limit is one 16-byte
+         * {cur, max} pair when args[3] is non-NULL, else no payload.
+         * The values are the shim's one coarse pair, the same for every
+         * resource: this seam has no per-resource accounting. */
+        LINUX_PRLIMIT64 => {
+            if args[2] != 0 {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            if args[3] == 0 {
+                return Answer::Reply(0, STATUS_OK);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0..8].copy_from_slice(&1024u64.to_le_bytes());
+            b[8..16].copy_from_slice(&4096u64.to_le_bytes());
+            Answer::ReplyBytes(0, RLIMIT_BYTES, b)
+        }
+        /* M2: rseq (334) — registration is accepted with no thread state
+         * behind it (the sidecar is single-threaded); the Linux shape is
+         * a non-NULL 32-byte area with flags 0. Anything else is EINVAL. */
+        LINUX_RSEQ => {
+            if args[0] != 0 && args[1] == 32 && args[2] == 0 {
+                Answer::Reply(0, STATUS_OK)
+            } else {
+                Answer::Reply(0, E_INVAL)
+            }
         }
         /* set_tid_address (218, LSC_LOCAL): single-threaded — the "address
          * of the cleared TID" can never be written, so the complete and
@@ -1699,7 +1749,8 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     const H: usize = LINUX_SYSCALL_REQ_BYTES;
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
-        LINUX_MKDIR | LINUX_READLINK | LINUX_EXECVE =>
+        LINUX_MKDIR | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT |
+        LINUX_READLINKAT =>
             (H + 1, H + LINUX_PATH_CAP + 1),
         LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
@@ -1727,6 +1778,8 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
                              else { len == STACK_T_BYTES },
         LINUX_STAT | LINUX_LSTAT | LINUX_FSTAT =>
             args[1] != 0 && len == STAT_PAYLOAD_BYTES,
+        /* M2: newfstatat's statbuf is args[2], its path rides the payload. */
+        LINUX_NEWFSTATAT => args[2] != 0 && len == STAT_PAYLOAD_BYTES,
         /* ioctl's one reply shape: TCGETS writes one termios to args[2]. */
         LINUX_IOCTL => args[1] == LINUX_TCGETS && args[2] != 0 &&
             len == LINUX_TERMIOS_BYTES,
@@ -1739,6 +1792,11 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
             len <= args[1] as usize && len <= STR_REPLY_CAP,
         LINUX_READLINK => args[1] != 0 && len <= args[2] as usize &&
             len <= STR_REPLY_CAP,
+        LINUX_READLINKAT => args[2] != 0 && args[3] != 0 &&
+            len <= args[3] as usize && len <= STR_REPLY_CAP,
+        LINUX_SCHED_GETAFFINITY => args[2] != 0 && len == AFFINITY_BYTES,
+        LINUX_PRLIMIT64 => if args[3] == 0 { len == 0 }
+                           else { len == RLIMIT_BYTES },
         LINUX_GETRANDOM => args[0] != 0 && len <= args[1] as usize &&
             len <= STR_REPLY_CAP,
         LINUX_READ => args[1] != 0 && len <= args[2] as usize
@@ -2220,7 +2278,10 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * EINVAL when it does (the census's own measured shape, "/"). The
          * kernel still plans a reply destination, so a future symlink object
          * needs only this arm. */
-        LINUX_READLINK => {
+        LINUX_READLINK | LINUX_READLINKAT => {
+            /* readlinkat (267) shares the arm: the kernel attaches its
+             * pathname (args[1]) as the same one-string payload, and the
+             * dirfd in args[0] is AT_FDCWD in the served shape. */
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
             };
@@ -2234,7 +2295,11 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * stat == lstat IS the truth, not a shortcut — and the reply
          * carries the compact Stat (the kernel serializes musl's
          * layout; this side never sees it). */
-        LINUX_STAT | LINUX_LSTAT => {
+        LINUX_STAT | LINUX_LSTAT | LINUX_NEWFSTATAT => {
+            /* newfstatat (262) shares stat's arm: the kernel attaches the
+             * pathname from args[1], and its statbuf (args[2]) is where
+             * the reply lands. There are no symlinks in this VFS, so the
+             * follow-flag word changes nothing. */
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
             };
@@ -2918,8 +2983,15 @@ fn path_arg(payload: &[u8], which: usize) -> Option<&str> {
 
 static mut EXEC_FILE: [u8; LINUX_EXEC_FILE_MAX] = [0; LINUX_EXEC_FILE_MAX];
 static mut EXEC_PACK: [u8; LINUX_EXEC_IMAGE_CAP] = [0; LINUX_EXEC_IMAGE_CAP];
+static mut EXEC_PACK2: [u8; LINUX_EXEC_IMAGE_CAP] = [0; LINUX_EXEC_IMAGE_CAP];
+static mut EXEC_INTERP_PATH: [u8; LINUX_PATH_CAP + 1] =
+    [0; LINUX_PATH_CAP + 1];
 static mut EXEC_SEND: [u8; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP] =
     [0; LINUX_SYSCALL_REQ_BYTES + LINUX_EXEC_IMAGE_CAP];
+/// M2: the exec reply container's magic and header — the twin of
+/// kernel/elf64_load.h's ELF_EXEC_IMAGE_MAGIC / ELF_EXEC_IMAGE_HDR_BYTES.
+const EXEC_IMAGE_HDR: usize = 16;
+const EXEC_IMAGE_MAGIC: [u8; 8] = *b"SLSEXE2\0";
 
 fn ex_rd16(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
@@ -2932,20 +3004,21 @@ fn ex_rd64(b: &[u8], o: usize) -> u64 {
                         b[o + 4], b[o + 5], b[o + 6], b[o + 7]])
 }
 
-/// Pack an ELF64 ET_EXEC file into the compact image the kernel's one
-/// message can carry: the header and program headers at offset 0, then each
-/// PT_LOAD's file bytes packed with only 16-byte alignment between them. The
-/// kernel maps the result with elf64_map_blob, so p_offset is rewritten to
-/// the packed offset while p_vaddr, p_filesz and p_memsz stay unchanged.
-/// Refuses non-ELF64, ET_DYN, bad header tables, out-of-bounds segments, or
-/// a packed image over LINUX_EXEC_IMAGE_CAP.
+/// Pack an ELF64 file (ET_EXEC or ET_DYN/PIE) into the compact image the
+/// kernel's one message can carry: the header and program headers at offset
+/// 0, then each PT_LOAD's file bytes packed with only 16-byte alignment
+/// between them. The kernel maps the result with elf64_map_image, so p_offset
+/// is rewritten to the packed offset while p_vaddr, p_filesz and p_memsz
+/// stay unchanged. Refuses non-ELF64, other e_types, bad header tables,
+/// out-of-bounds segments, or a packed image over the output buffer.
 fn exec_pack_elf(file: &[u8], out: &mut [u8]) -> Result<usize, i32> {
     const PT_LOAD: u32 = 1;
     if file.len() < 64 || out.len() < 64 { return Err(E_NOEXEC); }
     if &file[0..4] != b"\x7fELF" || file[4] != 2 || file[5] != 1 {
         return Err(E_NOEXEC);
     }
-    if ex_rd16(file, 16) != 2 { return Err(E_NOEXEC); } /* ET_EXEC only */
+    let etype = ex_rd16(file, 16);
+    if etype != 2 && etype != 3 { return Err(E_NOEXEC); } /* ET_EXEC / ET_DYN */
     if ex_rd16(file, 18) != 62 { return Err(E_NOEXEC); }
     let phoff = ex_rd64(file, 32) as usize;
     let phnum = ex_rd16(file, 56) as usize;
@@ -3011,23 +3084,23 @@ fn exec_pack_elf(file: &[u8], out: &mut [u8]) -> Result<usize, i32> {
     Ok(cur.max(hdr_size))
 }
 
-/// Read the whole file through the task's VFS and pack it. Returns the packed
-/// image length (bytes in EXEC_PACK) or a CAP-family negative code.
-fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
-                                         path: &str) -> Result<usize, i32> {
+/// Read one file through the task's VFS into `buf`. Returns its length or a
+/// CAP-family negative code.
+fn exec_read_file<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
+                                              path: &str,
+                                              buf: &mut [u8]) -> Result<usize, i32> {
     let fd = match vfs.open(vt, path, 0, 0) {
         Ok(f) => f,
         Err(e) => return Err(cap_of(e)),
     };
-    let file = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_FILE) };
     let mut len = 0usize;
     let mut fail: Option<i32> = None;
     loop {
-        if len >= LINUX_EXEC_FILE_MAX {
+        if len >= buf.len() {
             fail = Some(E_2BIG);
             break;
         }
-        match vfs.read(vt, fd, &mut file[len..]) {
+        match vfs.read(vt, fd, &mut buf[len..]) {
             Ok(0) => break,
             Ok(n) => len += n,
             Err(e) => { fail = Some(cap_of(e)); break; }
@@ -3035,8 +3108,91 @@ fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
     }
     let _ = vfs.close(vt, fd);
     if let Some(e) = fail { return Err(e); }
+    Ok(len)
+}
+
+/// M2: find the PT_INTERP pathname in an ELF64 file. Returns the path bytes
+/// without the trailing NUL, None when there is no PT_INTERP, or E_NOEXEC
+/// for a bad header table, more than one PT_INTERP, an out-of-bounds span,
+/// an unterminated path, an interior NUL, or a path over LINUX_PATH_CAP.
+fn exec_interp_path(file: &[u8]) -> Result<Option<&[u8]>, i32> {
+    const PT_INTERP: u32 = 3;
+    if file.len() < 64 || &file[0..4] != b"\x7fELF" || file[4] != 2 || file[5] != 1 {
+        return Err(E_NOEXEC);
+    }
+    let phoff = ex_rd64(file, 32) as usize;
+    let phnum = ex_rd16(file, 56) as usize;
+    let phent = ex_rd16(file, 54) as usize;
+    if phnum == 0 || phnum > 32 || phent != 56 { return Err(E_NOEXEC); }
+    if phoff.checked_add(phnum * 56).map_or(true, |e| e > file.len()) {
+        return Err(E_NOEXEC);
+    }
+    let mut found: Option<&[u8]> = None;
+    for ph in 0..phnum {
+        let o = phoff + ph * 56;
+        if ex_rd32(file, o) != PT_INTERP { continue; }
+        let off = ex_rd64(file, o + 8) as usize;
+        let fsz = ex_rd64(file, o + 32) as usize;
+        if found.is_some() || fsz < 2 || fsz > LINUX_PATH_CAP + 1 ||
+            off.checked_add(fsz).map_or(true, |e| e > file.len()) {
+            return Err(E_NOEXEC);
+        }
+        let bytes = &file[off..off + fsz];
+        if bytes[fsz - 1] != 0 || bytes[..fsz - 1].contains(&0) ||
+            core::str::from_utf8(&bytes[..fsz - 1]).is_err() {
+            return Err(E_NOEXEC);
+        }
+        found = Some(&bytes[..fsz - 1]);
+    }
+    Ok(found)
+}
+
+/// Read the main image through the task's VFS, pack it, and — when it has a
+/// PT_INTERP — resolve that interpreter path in the same VFS, pack it, and
+/// return the SLSEXE2 container (16-byte header, packed main, packed
+/// interpreter) in EXEC_PACK. Returns the payload length or a CAP-family
+/// negative code. A static image keeps the legacy single packed ELF.
+fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
+                                         path: &str) -> Result<usize, i32> {
+    let file = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_FILE) };
+    let len = exec_read_file(vfs, vt, path, file)?;
     let pack = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_PACK) };
-    exec_pack_elf(&file[..len], pack)
+    let pack2 = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_PACK2) };
+    let ipath_buf = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_INTERP_PATH) };
+
+    let mut has_interp = false;
+    let mut interp_len = 0usize;
+    match exec_interp_path(&file[..len])? {
+        Some(p) => {
+            ipath_buf[..p.len()].copy_from_slice(p);
+            ipath_buf[p.len()] = 0;
+            interp_len = p.len();
+            has_interp = true;
+        }
+        None => {}
+    }
+
+    /* Pack the main image after the container header's 16 bytes. */
+    if len < 64 || pack.len() < EXEC_IMAGE_HDR + 64 { return Err(E_NOEXEC); }
+    let ml = exec_pack_elf(&file[..len], &mut pack[EXEC_IMAGE_HDR..])?;
+    if !has_interp {
+        pack.copy_within(EXEC_IMAGE_HDR..EXEC_IMAGE_HDR + ml, 0);
+        return Ok(ml);
+    }
+
+    let ipath = core::str::from_utf8(&ipath_buf[..interp_len])
+        .map_err(|_| E_NOEXEC)?;
+    let ilen = exec_read_file(vfs, vt, ipath, file)?;
+    let il = exec_pack_elf(&file[..ilen], pack2)?;
+    let total = EXEC_IMAGE_HDR + ml + il;
+    if total > LINUX_EXEC_IMAGE_CAP {
+        return Err(E_2BIG);
+    }
+    pack[EXEC_IMAGE_HDR + ml..total].copy_from_slice(&pack2[..il]);
+    pack[0..8].copy_from_slice(&EXEC_IMAGE_MAGIC);
+    pack[8..12].copy_from_slice(&(ml as u32).to_le_bytes());
+    pack[12..16].copy_from_slice(&(il as u32).to_le_bytes());
+    Ok(total)
 }
 
 /// P1-E execve: mark every used descriptor with FD_CLOEXEC closed and
@@ -4224,6 +4380,14 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 }
             }
             tasks()[i].fds = new_fds;
+            /* The kernel relocates the task heap span to the new exec
+             * stack top; mirror that span so mmap/brk verdicts agree. */
+            if args[1] > args[0] {
+                tasks()[i].brk_base = args[0];
+                tasks()[i].brk_limit = args[1];
+                tasks()[i].brk_cur = args[0];
+                tasks()[i].brk_mtop = args[1];
+            }
             exec_signal_reset(&mut tasks()[i].sig);
             enosys_log(num as u32, &name_buf[..nlen], b" exec committed\n");
             continue;
@@ -4323,7 +4487,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                                          args[3] as u32, false),
             LINUX_READ | LINUX_WRITE | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
             | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
-            | LINUX_STAT
+            | LINUX_STAT | LINUX_NEWFSTATAT | LINUX_READLINKAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_UNLINK
             |            LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
@@ -6194,6 +6358,68 @@ mod tests {
     }
 
     #[test]
+    fn exec_pack_accepts_et_dyn_and_reads_pt_interp() {
+        let main = include_bytes!("../fixtures/e7_dyn_main.elf");
+        let ldso = include_bytes!("../fixtures/e7_dyn_ldso.elf");
+        let lib = include_bytes!("../fixtures/e7_dyn_lib.elf");
+        assert_eq!(ex_rd16(main, 16), 3, "main is ET_DYN");
+        assert_eq!(ex_rd16(ldso, 16), 3, "ld.so is ET_DYN");
+        assert_eq!(ex_rd16(lib, 16), 3, "lib.so is ET_DYN");
+        assert_eq!(exec_interp_path(main).unwrap(), Some(&b"/tmp/e7-dyn/ld.so"[..]));
+        assert_eq!(exec_interp_path(ldso).unwrap(), None);
+        assert_eq!(exec_interp_path(lib).unwrap(), None);
+        let mut out = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let m = exec_pack_elf(main, &mut out[EXEC_IMAGE_HDR..]).expect("pack main");
+        let mut out2 = [0u8; LINUX_EXEC_IMAGE_CAP];
+        let l = exec_pack_elf(ldso, &mut out2).expect("pack ld.so");
+        assert!(EXEC_IMAGE_HDR + m + l <= LINUX_EXEC_IMAGE_CAP,
+                "exec container {} > {}", EXEC_IMAGE_HDR + m + l,
+                LINUX_EXEC_IMAGE_CAP);
+        let mut libout = [0u8; LINUX_EXEC_IMAGE_CAP];
+        assert!(exec_pack_elf(lib, &mut libout).is_ok());
+        let mut bad = [0u8; LINUX_EXEC_IMAGE_CAP];
+        assert_eq!(exec_pack_elf(b"not an elf", &mut bad), Err(E_NOEXEC));
+    }
+
+    #[test]
+    fn m2_syscalls_answer_the_ldso_probe_shapes() {
+        let fds = console_fds();
+        let mut brk = ledger();
+        let mut sig = fresh();
+        match answer(LINUX_SCHED_GETAFFINITY, &[0, 8, 0x7000, 0, 0, 0],
+                     &fds, &mut brk, &mut sig, &[]) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (8, 8));
+                assert_eq!(b[0] & 1, 1);
+            }
+            other => panic!("sched_getaffinity: {:?}", other),
+        }
+        let a = answer(LINUX_SCHED_GETAFFINITY, &[0, 4, 0x7000, 0, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL));
+        match answer(LINUX_PRLIMIT64, &[0, 3, 0, 0x7000, 0, 0],
+                     &fds, &mut brk, &mut sig, &[]) {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, RLIMIT_BYTES));
+                assert!(b[..16].iter().any(|&x| x != 0));
+            }
+            other => panic!("prlimit64: {:?}", other),
+        }
+        assert!(matches!(
+            answer(LINUX_PRLIMIT64, &[0, 3, 0, 0, 0, 0], &fds, &mut brk, &mut sig, &[]),
+            Answer::Reply(0, STATUS_OK)));
+        let a = answer(LINUX_PRLIMIT64, &[0, 3, 0x7000, 0x8000, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_NOSYS));
+        assert!(matches!(
+            answer(LINUX_RSEQ, &[0x7000, 32, 0, 0, 0, 0], &fds, &mut brk, &mut sig, &[]),
+            Answer::Reply(0, STATUS_OK)));
+        let a = answer(LINUX_RSEQ, &[0x7000, 16, 0, 0, 0, 0],
+                       &fds, &mut brk, &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL));
+    }
+
+    #[test]
     fn exec_cloexec_plan_closes_only_cloexec_and_clears_epoll_members() {
         let mut f = fds();
         f[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
@@ -6338,6 +6564,12 @@ mod tests {
         a[1] = 0x1000;
         assert_eq!(expected_req_range(13, &a), (72 + 32, 72 + 32));
         assert_eq!(expected_req_range(LINUX_GETDENTS64, &a), (72, 72));
+        /* M2: newfstatat and readlinkat carry one path string like openat. */
+        for n in [LINUX_NEWFSTATAT, LINUX_READLINKAT] {
+            assert_eq!(expected_req_range(n, &a),
+                       (LINUX_SYSCALL_REQ_BYTES + 1,
+                        LINUX_SYSCALL_REQ_BYTES + LINUX_PATH_CAP + 1));
+        }
     }
 
     #[test]
@@ -6620,6 +6852,21 @@ mod tests {
         assert!(!payload_bound(LINUX_GETRANDOM, &[0x7000, 16, 0, 0, 0, 0], 17));
         assert!(payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 64));
         assert!(!payload_bound(LINUX_READLINK, &[0, 0x7000, 64, 0, 0, 0], 65));
+        /* M2: newfstatat's statbuf is args[2], readlinkat's buf is args[2],
+         * affinity is exactly 8 bytes, prlimit64 owes 16 only with a
+         * non-NULL old-limit pointer. */
+        assert!(payload_bound(LINUX_NEWFSTATAT, &[0, 0x4000, 0x6000, 0, 0, 0],
+                              STAT_PAYLOAD_BYTES));
+        assert!(!payload_bound(LINUX_NEWFSTATAT, &[0, 0x4000, 0, 0, 0, 0],
+                               STAT_PAYLOAD_BYTES));
+        assert!(payload_bound(LINUX_READLINKAT, &[0, 0x4000, 0x7000, 64, 0, 0], 64));
+        assert!(!payload_bound(LINUX_READLINKAT, &[0, 0x4000, 0x7000, 64, 0, 0], 65));
+        assert!(payload_bound(LINUX_SCHED_GETAFFINITY, &[0, 8, 0x7000, 0, 0, 0], 8));
+        assert!(!payload_bound(LINUX_SCHED_GETAFFINITY, &[0, 8, 0x7000, 0, 0, 0], 9));
+        assert!(payload_bound(LINUX_PRLIMIT64, &[0, 3, 0, 0x7000, 0, 0],
+                              RLIMIT_BYTES));
+        assert!(payload_bound(LINUX_PRLIMIT64, &[0, 3, 0, 0, 0, 0], 0));
+        assert!(!payload_bound(LINUX_PRLIMIT64, &[0, 3, 0, 0x7000, 0, 0], 0));
     }
 
     /// P1-E wait4/waitid: pin wait status, reaping, matching and option

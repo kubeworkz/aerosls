@@ -59,6 +59,9 @@
 #define ELF_MAGIC3  'F'
 #define ELF_CLASS64 2
 #define PT_LOAD     1
+#define PT_DYNAMIC  2       /* dynamic-linking table (read by the guest ld.so) */
+#define PT_INTERP   3       /* the interpreter pathname (resolved by sidecar) */
+#define PT_PHDR     6       /* the program-header table inside a LOAD */
 #define PF_X        1       // segment execute permission
 #define PF_W        2       // segment write permission
 #define PF_R        4       // segment read permission
@@ -67,6 +70,23 @@
  * ET_DYN is PIE/DSO and needs a load bias this mapper does not do (§5.1). */
 #define ELF_ET_EXEC 2
 #define ELF_ET_DYN  3
+
+/* M2 (dynamic linking): fixed load biases for ET_DYN images. A PIE
+ * executable and its PT_INTERP interpreter are both ET_DYN with linked
+ * vaddrs starting at 0; the mapper adds one page-aligned bias per image.
+ * The values follow Linux's own layout (PIE low in the user range, the
+ * interpreter just below the stack) and never collide with the flat
+ * image window (0x400000000000), the exec stack (0x7fffffe00000), or
+ * the heap span that follows it. */
+#define ELF_DYN_MAIN_BASE   0x0000555555554000ULL
+#define ELF_DYN_INTERP_BASE 0x00007FFFF7FC0000ULL
+
+/* The execve reply's container for a dynamic image: an 8-byte magic, the
+ * packed main image's length and the packed interpreter's length (both
+ * u32 little-endian), then the two packed ELF blobs back to back. The
+ * sidecar builds it; elf64_map_image reads it. A legacy single packed ELF
+ * (no magic) stays valid for static images and every old caller. */
+#define ELF_EXEC_IMAGE_HDR_BYTES 16u
 
 struct ELF64Header {
     uint8_t  e_ident[16];
@@ -114,6 +134,32 @@ struct Elf64MapInfo {
     uint64_t load_lo;
     uint64_t load_hi;
 };
+
+/* What the dynamic-aware exec mapper returns: where to jump, the main
+ * image's §5.2 auxv values, the interpreter's AT_BASE (0 for a static
+ * image), and the combined PT_LOAD span of both images (the mprotect /
+ * checkpoint window). */
+struct Elf64ExecImage {
+    uint64_t entry;        /* jump target: interpreter entry, else main entry */
+    uint64_t main_entry;   /* AT_ENTRY: the main image's e_entry + bias */
+    uint64_t main_phdr;    /* AT_PHDR: the main image's mapped phdr vaddr */
+    uint64_t main_base;    /* the main image's load bias (0 for ET_EXEC) */
+    uint64_t interp_base;  /* AT_BASE: the interpreter's load bias, 0 if none */
+    uint64_t load_lo;      /* combined page span of main + interpreter */
+    uint64_t load_hi;
+    uint16_t phnum;        /* AT_PHNUM: the main image's count */
+    uint16_t phent;        /* AT_PHENT: 56 */
+    uint8_t  has_interp;   /* 1 when a PT_INTERP image was mapped */
+};
+
+/* Map a packed exec image: either one ELF64 (static ET_EXEC, or a legacy
+ * blob) or the SLSEXE2 container carrying a main image plus its PT_INTERP
+ * interpreter. ET_DYN images are mapped at the fixed biases above and the
+ * interpreter (when present) is entered at its own entry with the main
+ * image's AT_PHDR/AT_ENTRY in the initial stack. Returns 1 and fills *out
+ * on success; 0 with a named serial refusal otherwise. */
+int elf64_map_image(const uint8_t* blob, uint64_t size, uint64_t* pml4,
+                    uint32_t partition_id, struct Elf64ExecImage* out);
 
 /* The path-dispatch predicate: 1 iff the blob BEGINS with the four ELF
  * magic bytes. Checked BEFORE any validation, and only by the magic — a

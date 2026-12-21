@@ -854,7 +854,8 @@ int k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
     return (r != 0) ? r : 0;
 }
 
-int k_linux_exec_commit(uint32_t pid) {
+int k_linux_exec_commit(uint32_t pid, uint64_t heap_base,
+                        uint64_t heap_limit) {
     struct SLSLinuxSyscallRequest req;
     uint16_t ch_w = CAP_NONE, ch_r = CAP_NONE;
     uint32_t b;
@@ -863,6 +864,8 @@ int k_linux_exec_commit(uint32_t pid) {
     for (b = 0; b < (uint32_t)sizeof(req); b++)
         ((uint8_t*)&req)[b] = 0;
     req.num = LINUX_EXEC_COMMIT_TAG;
+    req.args[0] = heap_base;
+    req.args[1] = heap_limit;
     return cap_send_msg(pid, ch_w, &req, (uint32_t)sizeof(req),
                         NULL, 0, 0, 0);
 }

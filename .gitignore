@@ -14,6 +14,11 @@
 # The P1-E live execve probe's second-stage ELF is a COMMITTED input:
 # e7_exec_probe.rs include_bytes!s it, so a fresh checkout can build it.
 !user/sidecar/fixtures/e7_exec_stage.elf
+# The M2 dynamic-linking fixtures are COMMITTED inputs: the sidecar
+# include_bytes!s all three, so a fresh checkout can build without gcc.
+!user/sidecar/fixtures/e7_dyn_main.elf
+!user/sidecar/fixtures/e7_dyn_ldso.elf
+!user/sidecar/fixtures/e7_dyn_lib.elf
 *.so
 *.a
 # POSIX-Environments E3 boot image (init built with e3_envs). The shipped

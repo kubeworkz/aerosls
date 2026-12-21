@@ -1265,7 +1265,8 @@ int      k_linux_fork_announce(uint32_t parent_pid, uint32_t child_pid,
                                uint16_t far_r, uint16_t far_w);
 /* P1-E execve: tell the sidecar the kernel accepted the image, so it can
  * now close FD_CLOEXEC descriptors and reset signal state. Never answered. */
-int      k_linux_exec_commit(uint32_t pid);
+int      k_linux_exec_commit(uint32_t pid, uint64_t heap_base,
+                             uint64_t heap_limit);
 uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num);
 int      cap_linux_find_channels(uint32_t pid, uint16_t* out_ch_w,
                                  uint16_t* out_ch_r);

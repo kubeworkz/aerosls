@@ -10,7 +10,7 @@
  * Markers: E7EX-START, E7EX-WAIT-OK, E7LOOP-CHILD, E7LOOP-WAIT-OK,
  * E7LOOP-OK, E7COW-CHILD-OK, E7COW-PARENT-OK, E7COW-UNMAP-CHILD,
  * E7COW-UNMAP-PARENT-OK, E7COW-STRESS-CHILD, E7COW-STRESS-PARENT-OK,
- * E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ * E7DYN-WAIT-OK, E7DYN-EXEC-FAIL, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
  */
     .text
     .globl _start
@@ -536,6 +536,52 @@ _start:
     lea     .Lstress_parent_msg(%rip), %rsi
     mov     $.Lstress_parent_msg_len, %edx
     syscall
+
+    /* M2: dynamic linking live check — fork, the child execs the PIE main
+     * through the guest /tmp/e7-dyn/ld.so, the parent waits for exit
+     * status 0 and prints E7DYN-WAIT-OK. */
+    mov     $57, %eax                 /* fork */
+    syscall
+    test    %rax, %rax
+    jz      .Ldyn_child
+    js      .Lfail
+    mov     %rax, %rdi
+    mov     $61, %eax                 /* wait4(pid, &status, 0, NULL) */
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    cmpl    $0, (%rsp)
+    jne     .Lfail
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Ldyn_wait_msg(%rip), %rsi
+    mov     $.Ldyn_wait_msg_len, %edx
+    syscall
+    jmp     .Ldyn_done
+
+.Ldyn_child:
+    sub     $32, %rsp
+    lea     .Ldyn_main_path(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    mov     $59, %eax                 /* execve("/tmp/e7-dyn/main", argv, envp) */
+    lea     .Ldyn_main_path(%rip), %rdi
+    mov     %rsp, %rsi
+    lea     8(%rsp), %rdx
+    syscall
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Ldyn_fail_msg(%rip), %rsi
+    mov     $.Ldyn_fail_msg_len, %edx
+    syscall
+    mov     $231, %eax
+    mov     $2, %edi
+    syscall
+.Ldyn_done:
 
     mov     $1, %eax
     mov     $1, %edi
@@ -1097,6 +1143,11 @@ _start:
 .Lstress_child_msg_len = . - .Lstress_child_msg
 .Lstress_parent_msg: .ascii "E7COW-STRESS-PARENT-OK\n"
 .Lstress_parent_msg_len = . - .Lstress_parent_msg
+.Ldyn_wait_msg: .ascii "E7DYN-WAIT-OK\n"
+.Ldyn_wait_msg_len = . - .Ldyn_wait_msg
+.Ldyn_fail_msg: .ascii "E7DYN-EXEC-FAIL\n"
+.Ldyn_fail_msg_len = . - .Ldyn_fail_msg
+.Ldyn_main_path: .asciz "/tmp/e7-dyn/main"
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

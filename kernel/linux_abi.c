@@ -225,6 +225,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
     { 186, LSC_TASK,   0 },   /* gettid — this descriptor's pid (TG-1 I2) */
     { 202, LSC_FUTEX,  0 },   /* futex — private wait/wake, kernel-local (I3) */
+    { 204, LSC_LOCAL,  0 },   /* sched_getaffinity — M2: sidecar answers a CPU mask */
     { 217, LSC_FD,     0 },   /* getdents64 */
     { 218, LSC_LOCAL,  0 },   /* set_tid_address — the sidecar answers the tid
                                * echo; the KERNEL captures the word at the
@@ -238,6 +239,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 233, LSC_FD,     0 },   /* epoll_ctl */
     { 247, LSC_TASK,   0 },   /* waitid — P1-E: child exit status + siginfo */
     { 257, LSC_FD,     0 },   /* openat — the gate's measured path open (I4) */
+    { 262, LSC_FD,     0 },   /* newfstatat — M2: ld.so object stat */
+    { 267, LSC_FD,     0 },   /* readlinkat — M2: ld.so path resolution */
     { 273, LSC_THREAD, 0 },   /* set_robust_list — I5: the thread's robust list,
                                * walked and marked at its own exit; the row
                                * exists because tools/linux_robust_list_census.txt
@@ -245,9 +248,11 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 302, LSC_LOCAL,  0 },   /* prlimit64 — M2: ld.so limit probe */
     { 318, LSC_LOCAL,  0 },   /* getrandom — sidecar entropy; the Python
                                * candidate's census measures it (musl's
                                * AT_RANDOM does not cover every path) */
+    { 334, LSC_LOCAL,  0 },   /* rseq — M2: registration accepted, no thread state */
     { 435, LSC_THREAD, 0 },   /* clone3 — P1-B: the struct override; the same
                                * planner as 56, refused by name for pidfd,
                                * exit_signal, set_tid and cgroup */
@@ -1052,6 +1057,14 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = LINUX_STAT_PAYLOAD_BYTES;
         p.aux  = LINUX_STAT_BYTES;
         p.kind = LINUX_STAGE_STAT;
+    } else if (num == LINUX_NEWFSTATAT) {
+        /* newfstatat(dirfd, pathname, statbuf, flags): stat's own reply,
+         * with the out-pointer one argument higher and the path in args[1]
+         * (the path plan attaches it). */
+        p.dst  = args[2];
+        p.len  = LINUX_STAT_PAYLOAD_BYTES;
+        p.aux  = LINUX_STAT_BYTES;
+        p.kind = LINUX_STAGE_STAT;
     } else if (num == LINUX_GETDENTS64) {
         /* getdents64(fd, buf, count): a count too small for even the
          * "." record is EINVAL at the first trap (Linux's own rule —
@@ -1124,6 +1137,51 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
                      ? (uint32_t)args[2] : LINUX_STR_REPLY_CAP;
         p.aux  = p.len;
         p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_READLINKAT) {
+        /* readlinkat(dirfd, pathname, buf, bufsiz): same count-truth shape
+         * as readlink, one argument higher (buf args[2], size args[3]). */
+        if (args[3] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[2];
+        p.len  = args[3] < LINUX_STR_REPLY_CAP
+                     ? (uint32_t)args[3] : LINUX_STR_REPLY_CAP;
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_SCHED_GETAFFINITY) {
+        /* sched_getaffinity(pid, cpusetsize, mask): one 8-byte CPU mask back
+         * at args[2]. A cpusetsize below the mask size is EINVAL, the same
+         * answer Linux gives; a NULL mask is EFAULT at the first trap. */
+        if (args[1] < LINUX_AFFINITY_BYTES) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[2];
+        p.len  = LINUX_AFFINITY_BYTES;
+        p.aux  = LINUX_AFFINITY_BYTES;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_PRLIMIT64) {
+        /* prlimit64(pid, resource, new_limit, old_limit): the old rlimit is
+         * one 16-byte pair back at args[3] when the caller asked for it.
+         * A NULL old_limit owes nothing (and plans no payload). */
+        if (args[3] != 0) {
+            p.dst  = args[3];
+            p.len  = LINUX_RLIMIT_BYTES;
+            p.aux  = LINUX_RLIMIT_BYTES;
+            p.kind = LINUX_STAGE_RAW;
+        }
+    } else if (num == LINUX_RSEQ) {
+        /* rseq(rseq, rlen, flags): registration only; no reply bytes. */
+        return p;
     } else if (num == LINUX_GETRANDOM) {
         /* getrandom(buf, buflen, flags): buflen bytes back, count-truth. A
          * zero length plans nothing (Linux returns 0 without touching the
@@ -1371,13 +1429,15 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
     p.refuse = 0;
     if (num != LINUX_RENAME && num != LINUX_OPEN && num != LINUX_OPENAT &&
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
-        num != LINUX_MKDIR && num != LINUX_READLINK && num != LINUX_EXECVE) {
+        num != LINUX_MKDIR && num != LINUX_READLINK && num != LINUX_EXECVE &&
+        num != LINUX_NEWFSTATAT && num != LINUX_READLINKAT) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
-    /* openat's args[0] is the dirfd; the pathname is args[1]. Every other
-     * path number names its path in args[0]. */
-    p.src  = (num == LINUX_OPENAT) ? args[1] : args[0];
+    /* openat/newfstatat/readlinkat's args[0] is the dirfd; the pathname is
+     * args[1]. Every other path number names its path in args[0]. */
+    p.src  = (num == LINUX_OPENAT || num == LINUX_NEWFSTATAT ||
+              num == LINUX_READLINKAT) ? args[1] : args[0];
     p.two  = (num == LINUX_RENAME);
     p.src2 = p.two ? args[1] : 0;
     return p;
@@ -1571,14 +1631,22 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     /* stat/lstat: success with EXACTLY the compact Stat — a payload the
      * serializer cannot parse is a protocol break, refused before any
      * byte is written (the twin of service()'s own bound). */
-    if (num == LINUX_STAT || num == LINUX_LSTAT || num == LINUX_FSTAT)
+    if (num == LINUX_STAT || num == LINUX_LSTAT || num == LINUX_FSTAT ||
+        num == LINUX_NEWFSTATAT)
         return ret == 0 && n == LINUX_STAT_PAYLOAD_BYTES;
+    /* M2: affinity returns the mask byte count (8); prlimit64 returns 0 and
+     * exactly one rlimit pair when an old-limit pointer was staged. */
+    if (num == LINUX_SCHED_GETAFFINITY)
+        return ret == LINUX_AFFINITY_BYTES && n == LINUX_AFFINITY_BYTES;
+    if (num == LINUX_PRLIMIT64)
+        return ret == 0 && n == LINUX_RLIMIT_BYTES;
     /* The count-truth answers of the Python census's rows: getcwd and
      * readlink return the bytes they wrote (getcwd includes the NUL),
      * readv returns the bytes it gathered, getrandom the bytes it made —
      * the payload IS the count, exactly as read's rule states it. */
     if (num == LINUX_GETCWD || num == LINUX_READLINK ||
-        num == LINUX_READV || num == LINUX_GETRANDOM)
+        num == LINUX_READLINKAT || num == LINUX_READV ||
+        num == LINUX_GETRANDOM)
         return ret == (uint64_t)n;
     /* getdents64: success; the byte count the child sees is the
      * KERNEL's packing result, never the sidecar's number — so ret is 0
@@ -2224,7 +2292,7 @@ uint64_t linux_initial_stack_build(uint8_t *region, size_t region_bytes,
             AUX(LINUX_AT_PHENT,    p->phent);
             AUX(LINUX_AT_PHNUM,    p->phnum);
             AUX(LINUX_AT_PAGESZ,   LINUX_PAGE_SIZE);
-            AUX(LINUX_AT_BASE,     0);            /* static image: no interp base */
+            AUX(LINUX_AT_BASE,     p->base_vaddr); /* 0 static; interpreter bias otherwise */
             AUX(LINUX_AT_ENTRY,    p->entry_vaddr);
             AUX(LINUX_AT_PLATFORM, platform_va);
             AUX(LINUX_AT_HWCAP,    0);

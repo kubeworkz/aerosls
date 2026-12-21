@@ -934,7 +934,7 @@ static int exec_read_vec(uint64_t cr3, uint64_t vec_va, char* buf,
 int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
                      uint32_t len) {
     struct LinuxThreadGroup* g;
-    struct Elf64MapInfo info;
+    struct Elf64ExecImage img;
     struct LinuxInitStackParams sp;
     struct LinuxSigRegs entry;
     uint64_t old_cr3, new_cr3 = 0, stack_phys = 0, rsp = 0;
@@ -982,9 +982,9 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
 
     new_cr3 = user_new_address_space(pd->partition_id);
     if (!new_cr3) return -LINUX_ENOMEM;
-    for (i = 0; i < (uint32_t)sizeof(info); i++) ((uint8_t*)&info)[i] = 0;
-    if (!elf64_map_blob(blob, len, (uint64_t*)(uintptr_t)new_cr3,
-                        pd->partition_id, &info)) {
+    for (i = 0; i < (uint32_t)sizeof(img); i++) ((uint8_t*)&img)[i] = 0;
+    if (!elf64_map_image(blob, len, (uint64_t*)(uintptr_t)new_cr3,
+                         pd->partition_id, &img)) {
         kernel_serial_printf("[E7] execve map refused len=%u\n",
                              (unsigned)len);
         user_destroy_page_table(new_cr3);
@@ -1012,10 +1012,11 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
         return -LINUX_ENOMEM;
     }
     for (i = 0; i < (uint32_t)sizeof(sp); i++) ((uint8_t*)&sp)[i] = 0;
-    sp.entry_vaddr = info.entry;
-    sp.phdr_vaddr  = info.phdr_vaddr;
-    sp.phent       = info.phent;
-    sp.phnum       = info.phnum;
+    sp.entry_vaddr = img.main_entry;
+    sp.phdr_vaddr  = img.main_phdr;
+    sp.base_vaddr  = img.interp_base;
+    sp.phent       = img.phent;
+    sp.phnum       = img.phnum;
     sp.argv        = g_exec_argv;
     sp.envp        = g_exec_envp;
     sp.at_random   = rnd;
@@ -1040,9 +1041,9 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
                 (uint64_t)LINUX_EXEC_STACK_PAGES * 4096u;
     linux_group_replace_address_space(pd, new_cr3, stack_top,
                                       stack_top + heap_size,
-                                      info.load_lo, info.load_hi);
+                                      img.load_lo, img.load_hi);
     pd->cr3 = new_cr3;
-    pd->user_rip = info.entry;
+    pd->user_rip = img.entry;
     pd->user_rsp = rsp;
     pd->fs_base = 0;
     pd->fs_base_stage = 0;
@@ -1078,13 +1079,14 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
     /* Only now, after the kernel has accepted the image, tell the sidecar to
      * close CLOEXEC descriptors and reset signal state. A refusal earlier in
      * this function returns to the old task with its sidecar state intact. */
-    if (k_linux_exec_commit(pd->pid) != 0)
+    if (k_linux_exec_commit(pd->pid, stack_top,
+                            stack_top + heap_size) != 0)
         kernel_serial_printf("[E7] execve commit announce failed pid=%u\n",
                              pd->pid);
 
     for (i = 0; i < (uint32_t)sizeof(entry); i++) ((uint8_t*)&entry)[i] = 0;
     entry.eflags = 0x202;
-    entry.r[LINUX_SIGREG_RIP] = info.entry;
+    entry.r[LINUX_SIGREG_RIP] = img.entry;
     entry.r[LINUX_SIGREG_RSP] = rsp;
     entry.r[LINUX_SIGREG_RAX] = 0;
     if (linux_sig_park_install((uint64_t*)(void*)&pd->park_ctx,
@@ -1092,7 +1094,7 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
         return -LINUX_EPROTO;
     kernel_serial_printf(
         "[E7] execve: pid=%u entry=0x%lx rsp=0x%lx image=%u bytes\n",
-        pd->pid, (unsigned long)info.entry, (unsigned long)rsp, len);
+        pd->pid, (unsigned long)img.entry, (unsigned long)rsp, len);
     /* P1-E vfork: a successful exec ends the parent's suspension. Log the
      * exec line first so the serial order is child exec, then parent wake. */
     if (pd->vfork_parent_pid != 0) {

@@ -235,6 +235,20 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * than this is clamped, and the sidecar's own bound is the same number. */
 #define LINUX_STR_REPLY_CAP   256u
 
+/* ─── M2 (dynamic linking, §6.1): the ld.so-capable syscall set ───────────
+ * Five new numbers beside the already-landed getrandom (318) and
+ * set_robust_list (273): CPU affinity, path stat/link resolution, limits
+ * probing, and restartable-sequence registration. Each has a table row, a
+ * reply plan here and an arm in user/sidecar/src/linux.rs; the kernel only
+ * plans where the sidecar's bytes land. */
+#define LINUX_SCHED_GETAFFINITY 204u   /* cpu mask -> args[2], 8 bytes       */
+#define LINUX_NEWFSTATAT        262u   /* path in args[1], stat -> args[2]   */
+#define LINUX_READLINKAT        267u   /* path in args[1], buf args[2]/[3]   */
+#define LINUX_PRLIMIT64         302u   /* old rlimit -> args[3], 16 bytes    */
+#define LINUX_RSEQ              334u   /* registration only, no reply bytes  */
+#define LINUX_AFFINITY_BYTES    8u
+#define LINUX_RLIMIT_BYTES      16u
+
 /* Is this address legal as a task's FS base? User-canonical — bits 63..47
  * all zero, one unsigned compare for a 48-bit user VA. 0 is legal
  * (refusing it would invent a rule no Linux kernel has). The kernel
@@ -1000,6 +1014,7 @@ struct LinuxInitStackParams {
                                    * measurement of the real candidate. */
     uint64_t       entry_vaddr;   /* AT_ENTRY: e_entry */
     uint64_t       phdr_vaddr;    /* AT_PHDR: vaddr of the program headers */
+    uint64_t       base_vaddr;    /* AT_BASE: interpreter load bias (0 = none) */
     uint16_t       phent;         /* AT_PHENT: LINUX_ELF64_PHENT */
     uint16_t       phnum;         /* AT_PHNUM */
     const char *const *argv;      /* NULL-terminated array of NUL-terminated strings */
