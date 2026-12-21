@@ -9,7 +9,8 @@
  * SIGCHLD delivery phase while the parent is parked.
  * Markers: E7EX-START, E7EX-WAIT-OK, E7LOOP-CHILD, E7LOOP-WAIT-OK,
  * E7LOOP-OK, E7COW-CHILD-OK, E7COW-PARENT-OK, E7COW-UNMAP-CHILD,
- * E7COW-UNMAP-PARENT-OK, E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
+ * E7COW-UNMAP-PARENT-OK, E7COW-STRESS-CHILD, E7COW-STRESS-PARENT-OK,
+ * E7EX-OK, E7EX-FAIL, E7EX-EXEC-FAIL.
  */
     .text
     .globl _start
@@ -439,6 +440,103 @@ _start:
     mov     $.Lcow_unmap_parent_msg_len, %edx
     syscall
 
+    /* P1-E COW stress: touch 15 heap pages, fork four times, let each child
+     * exit, then keep writing the first eight pages and verify all fifteen.
+     * The last seven pages stay COW-shared until parent teardown, so their
+     * frames must be freed only by the last owner. */
+    xor     %rdi, %rdi               /* brk(0): heap base */
+    mov     $12, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lfail
+    test    $0xfff, %rax
+    jnz     .Lfail
+    mov     %rax, %r14               /* r14 = heap base */
+    lea     0xf000(%r14), %rdi       /* brk(base + 15 pages) */
+    mov     $12, %eax
+    syscall
+    lea     0xf000(%r14), %rcx
+    cmp     %rcx, %rax
+    jne     .Lfail
+    /* Initial pattern on all 15 pages. */
+    xor     %r15d, %r15d
+.Lstress_init:
+    mov     %r15, %rcx
+    shl     $12, %rcx
+    add     %r14, %rcx
+    movabs  $0xA500000000000000, %rax
+    add     %r15, %rax
+    mov     %rax, (%rcx)
+    inc     %r15d
+    cmp     $15, %r15d
+    jl      .Lstress_init
+    mov     $4, %r13d                /* four fork/exit/write cycles */
+.Lstress_cycle:
+    /* Checksum the current 15 pages before fork. */
+    xor     %rbx, %rbx
+    xor     %r15d, %r15d
+.Lstress_sum_before:
+    mov     %r15, %rcx
+    shl     $12, %rcx
+    add     %r14, %rcx
+    add     (%rcx), %rbx
+    inc     %r15d
+    cmp     $15, %r15d
+    jl      .Lstress_sum_before
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    jz      .Lstress_child
+    mov     %rax, %r12                /* child pid */
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lfail
+    mov     (%rsp), %eax
+    cmp     $0xF00, %eax              /* WIFEXITED and exit status 15 */
+    jne     .Lfail
+    xor     %rax, %rax
+    xor     %r15d, %r15d
+.Lstress_sum_after:
+    mov     %r15, %rcx
+    shl     $12, %rcx
+    add     %r14, %rcx
+    add     (%rcx), %rax
+    inc     %r15d
+    cmp     $15, %r15d
+    jl      .Lstress_sum_after
+    cmp     %rbx, %rax                /* child exit must not corrupt parent */
+    jne     .Lfail
+    /* Keep writing the first eight pages and check each read-back. */
+    xor     %r15d, %r15d
+.Lstress_write:
+    mov     %r15, %rcx
+    shl     $12, %rcx
+    add     %r14, %rcx
+    movabs  $0xC000000000000000, %rax
+    mov     %r13, %rdx
+    shl     $8, %rdx
+    add     %rdx, %rax
+    add     %r15, %rax
+    mov     %rax, (%rcx)
+    cmp     %rax, (%rcx)
+    jne     .Lfail
+    inc     %r15d
+    cmp     $8, %r15d
+    jl      .Lstress_write
+    dec     %r13d
+    jnz     .Lstress_cycle
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lstress_parent_msg(%rip), %rsi
+    mov     $.Lstress_parent_msg_len, %edx
+    syscall
+
     mov     $1, %eax
     mov     $1, %edi
     lea     .Lok(%rip), %rsi
@@ -744,6 +842,17 @@ _start:
     syscall
     jmp     .Lfail
 
+.Lstress_child:
+    mov     $1, %eax
+    mov     $1, %edi
+    lea     .Lstress_child_msg(%rip), %rsi
+    mov     $.Lstress_child_msg_len, %edx
+    syscall
+    mov     $231, %eax                /* exit_group(15) */
+    mov     $15, %edi
+    syscall
+    jmp     .Lfail
+
 .Lsh_child:
     sub     $128, %rsp
     mov     $1, %eax
@@ -984,6 +1093,10 @@ _start:
 .Lcow_unmap_child_msg_len = . - .Lcow_unmap_child_msg
 .Lcow_unmap_parent_msg: .ascii "E7COW-UNMAP-PARENT-OK\n"
 .Lcow_unmap_parent_msg_len = . - .Lcow_unmap_parent_msg
+.Lstress_child_msg: .ascii "E7COW-STRESS-CHILD\n"
+.Lstress_child_msg_len = . - .Lstress_child_msg
+.Lstress_parent_msg: .ascii "E7COW-STRESS-PARENT-OK\n"
+.Lstress_parent_msg_len = . - .Lstress_parent_msg
 
 .Lpath:     .asciz "/tmp/e7-exec/stage.elf"
 .Lclo_path: .asciz "/tmp/e7-exec/cloexec"

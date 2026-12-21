@@ -95,6 +95,10 @@ grep -qF 'E7COW-UNMAP-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && grep -qF 'E7COW-UNMAP-PARENT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
     && sok "the fixture carries the COW child-unmap/exit markers" \
     || sbad "e7_exec_probe.S no longer checks COW child unmap and exit"
+grep -qF 'E7COW-STRESS-CHILD' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && grep -qF 'E7COW-STRESS-PARENT-OK' user/sidecar/fixtures/e7_exec_probe.S 2>/dev/null \
+    && sok "the fixture carries the COW heap stress markers" \
+    || sbad "e7_exec_probe.S no longer checks COW heap stress"
 cow_put_uses=$(grep -cF 'frame_pool_cow_put(' kernel/syscall_dispatch.c)
 if [ "$cow_put_uses" -ge 4 ] && \
    grep -qF 'frame_pool_cow_put(' arch/x86/user_paging.c && \
@@ -181,6 +185,16 @@ saw=0
 for _ in $(seq 1 300); do
     if grep -aqF 'E7EX-OK' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
+    sleep 1
+done
+# Wait briefly for the exiting probe's address-space teardown line.
+for _ in $(seq 1 10); do
+    l8w=$(grep -anFx 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
+    if [ -n "$l8w" ] && sed -n "$((l8w + 1)),\$p" "$LOG" 2>/dev/null | \
+       tr -d '\r' | grep -aoE 'destroyed: [0-9]+' | sed 's/destroyed: //' | \
+       awk '$1 >= 24 { found = 1 } END { exit !found }'; then
+        break
+    fi
     sleep 1
 done
 
@@ -337,6 +351,50 @@ if [ -n "$lcowp" ] && [ -n "$lcowuc" ] && [ -n "$lcowup" ] && [ -n "$l8" ] && \
     ok "the COW unmap child and parent markers ran in order before E7EX-OK"
 else
     bad "COW unmap marker ordering wrong (cow=$lcowp unmapc=$lcowuc unmapp=$lcowup end=$l8)"
+fi
+grep -aqF 'E7COW-STRESS-CHILD' "$LOG" && ok "the heap stress child printed its marker" || bad "E7COW-STRESS-CHILD is missing"
+grep -aqF 'E7COW-STRESS-PARENT-OK' "$LOG" && ok "the heap stress parent verified all 15 pages and kept writing" || bad "E7COW-STRESS-PARENT-OK is missing"
+nstress=$(marker_lines 'E7COW-STRESS-CHILD' | wc -l | tr -d ' ')
+if [ "$nstress" -eq 4 ]; then
+    ok "the COW heap stress ran 4 fork/exit/write cycles"
+else
+    bad "COW heap stress child count wrong (children=$nstress)"
+fi
+lsc1=$(marker_lines 'E7COW-STRESS-CHILD' | sed -n '1p')
+lsp=$(marker_lines 'E7COW-STRESS-PARENT-OK' | sed -n '1p')
+if [ -n "$lcowup" ] && [ -n "$lsc1" ] && [ -n "$lsp" ] && [ -n "$l8" ] && \
+   [ "$lcowup" -lt "$lsc1" ] && [ "$lsc1" -lt "$lsp" ] && [ "$lsp" -lt "$l8" ]; then
+    ok "the COW heap stress ran after unmap and before E7EX-OK"
+else
+    bad "COW heap stress ordering wrong (unmap=$lcowup child=$lsc1 parent=$lsp end=$l8)"
+fi
+stress_small=0
+if [ -n "$lsc1" ] && [ -n "$lsp" ]; then
+    for n in $(sed -n "${lsc1},${lsp}p" "$LOG" | tr -d '\r' | \
+               grep -aoE '\[TORE\] address space 0x[0-9a-f]+ destroyed: [0-9]+' | \
+               sed 's/.*destroyed: //'); do
+        if [ "$n" -gt 0 ] && [ "$n" -lt 15 ]; then
+            stress_small=$((stress_small + 1))
+        fi
+    done
+fi
+if [ "$stress_small" -ge 4 ]; then
+    ok "each stress child freed only its page tables, not the 15 shared heap frames"
+else
+    bad "stress child teardown freed shared heap frames or did not run (small TORE lines=$stress_small)"
+fi
+parent_tore_max=0
+if [ -n "$l8" ]; then
+    for n in $(sed -n "$((l8 + 1)),\$p" "$LOG" | tr -d '\r' | \
+               grep -aoE '\[TORE\] address space 0x[0-9a-f]+ destroyed: [0-9]+' | \
+               sed 's/.*destroyed: //'); do
+        if [ "$n" -gt "$parent_tore_max" ]; then parent_tore_max=$n; fi
+    done
+fi
+if [ "$parent_tore_max" -ge 24 ]; then
+    ok "parent teardown freed the stress heap and other frames (max freed=$parent_tore_max)"
+else
+    bad "parent teardown frame count too small (max freed=$parent_tore_max) — shared heap frames leaked"
 fi
 grep -aqF 'E7EX-WAIT-OK' "$LOG" && ok "wait4 reported exit status 7" || bad "E7EX-WAIT-OK is missing"
 grep -aqF 'E7EX-OK' "$LOG" && ok "the probe completed" || bad "E7EX-OK is missing"
