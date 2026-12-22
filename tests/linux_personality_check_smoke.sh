@@ -122,6 +122,20 @@ FILES=(
     tools/linux_robust_list_census.txt
     user/sidecar/fixtures/e7_thread_probe.S
     tests/linux_thread_probe_check.sh
+    # AJ (increment 49) reads the no-vDSO probe, module, check and the two
+    # host tests that pin AT_SYSINFO_EHDR's absence.
+    user/sidecar/src/e7_vdso_probe.rs
+    user/sidecar/fixtures/e7_vdso_probe.S
+    tests/linux_vdso_probe_check.sh
+    tests/linux_initial_stack_host_test.c
+    tools/linux_syscall_census_novdso.txt
+    # AF/AG (increments 45-46) read the ABI-rows live probe/check and the VFS
+    # socket-name/errno sources; they were missing from this seed.
+    user/sidecar/fixtures/e7_abi_rows_probe.S
+    tests/linux_abi_rows_probe_check.sh
+    user/vfs/src/vfs.rs
+    user/vfs/src/errno.rs
+    user/proto/src/sockops.rs
     # Z8 (increment 30b, the clear on every death) reads both death-arm
     # fixtures, the module that spawns them and their LIVE check.
     user/sidecar/fixtures/e7_thread_fault_probe.S

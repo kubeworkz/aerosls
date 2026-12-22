@@ -2387,6 +2387,32 @@ else
     bad "AI. an increment-48 no-namespace/no-set_tid/no-proc pin is gone"
 fi
 
+# ─── AJ. E7 increment 49: no vDSO, clock reads are real syscalls ─────────
+if grep -qF '/* LINUX_AT_SYSINFO_EHDR is absent: there is no vDSO (§5.2/§5.5). */' kernel/linux_abi.c && \
+   ! grep -qF 'AUX(LINUX_AT_SYSINFO_EHDR' kernel/linux_abi.c && \
+   grep -qF '/* LINUX_AT_SYSINFO_EHDR (33) is deliberately not written; see §5.2. */' kernel/linux_abi.h && \
+   grep -qF 'AT_SYSINFO_EHDR is absent — there is no vDSO, so clock_gettime is a real trap (§5.2/§5.5)' tests/linux_initial_stack_host_test.c && \
+   grep -qF 'AT_SYSINFO_EHDR is absent (no vDSO, §5.5)' tests/cap_create_sidecar_host_test.c && \
+   grep -qF 'launcher-auxv: AT_SYSINFO_EHDR omitted' tools/linux_syscall_census_novdso.txt && \
+   grep -qF 'vdso-proved: 228 clock_gettime plain=0 novdso=1' tools/linux_syscall_census_novdso.txt && \
+   grep -qF 'E7VD-AUX-OK' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'E7VD-CLOCK-OK' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'E7VD-FAIL' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'cmp     $33, %rax' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'mov     $228, %eax' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'mov     $96, %eax' user/sidecar/fixtures/e7_vdso_probe.S && \
+   grep -qF 'E7VD-AUX-OK' tests/linux_vdso_probe_check.sh && \
+   grep -qF 'E7VD-CLOCK-OK' tests/linux_vdso_probe_check.sh && \
+   grep -qF 'num=000000E4 child=e7.vdso.probe.0 ok + payload' tests/linux_vdso_probe_check.sh && \
+   grep -qF 'num=00000060 child=e7.vdso.probe.0 ok + payload' tests/linux_vdso_probe_check.sh && \
+   grep -qF 'pub const PROBE_NAME: &str = "e7.vdso.probe.0";' user/sidecar/src/e7_vdso_probe.rs && \
+   grep -qF 'pub mod e7_vdso_probe;' user/sidecar/src/lib.rs && \
+   grep -qF 'crate::e7_vdso_probe::spawn' user/sidecar/src/entry.rs; then
+    ok "AJ. increment 49 pins no-vDSO live proof: auxv omits AT_SYSINFO_EHDR, clock_gettime/gettimeofday are real traps with sidecar log lines for e7.vdso.probe.0, and the probe/check wiring is present"
+else
+    bad "AJ. an increment-49 no-vDSO live-proof pin is gone"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

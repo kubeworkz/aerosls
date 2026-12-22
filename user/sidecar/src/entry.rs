@@ -728,6 +728,35 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 Err(rc) => klog(b"[E7] thread-probe: spawn FAILED rc=", rc as u32, b""),
             }
 
+            // E7 increment 49: the no-vDSO live probe. It walks its own auxv
+            // (AT_SYSINFO_EHDR absent) and traps clock_gettime/gettimeofday
+            // so the sidecar logs the two real syscall crossings. Smallest
+            // probe reserve, same create path; logged, never fatal.
+            match crate::e7_vdso_probe::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
+                Ok(sp) => {
+                    match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r,
+                                sp.ch_w,
+                                crate::e7_vdso_probe::PROBE_NAME,
+                                0,
+                                sp.heap_base,
+                                sp.heap_limit,
+                                vt,
+                                false,
+                            ) {
+                                klog(b"[E7] vdso-probe: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] vdso-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] vdso-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
+                    }
+                }
+                Err(rc) => klog(b"[E7] vdso-probe: spawn FAILED rc=", rc as u32, b""),
+            }
+
             // E7 TG-1 I5b's two death arms are created from the EVENT LOOP
             // below, not here: see the block after linux::service().
 
