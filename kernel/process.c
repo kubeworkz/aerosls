@@ -3347,6 +3347,33 @@ int linux_futex_requeue_threads(uint32_t group_id, uint64_t uaddr,
     return woken + (int)requeued;
 }
 
+int linux_futex_wake_op_threads(uint32_t group_id, uint64_t uaddr,
+                                uint64_t uaddr2, uint32_t nr_wake,
+                                uint32_t nr_wake2, uint32_t oldval,
+                                uint32_t newval) {
+    uint32_t tids[LINUX_FUTEX_WAITERS];
+    int found, woken = 0;
+
+    if (nr_wake > LINUX_FUTEX_WAITERS) nr_wake = LINUX_FUTEX_WAITERS;
+    if (nr_wake2 > LINUX_FUTEX_WAITERS) nr_wake2 = LINUX_FUTEX_WAITERS;
+    found = linux_futex_wake_collect(group_id, uaddr, nr_wake, tids,
+                                     LINUX_FUTEX_WAITERS);
+    for (int i = 0; i < found; i++) {
+        if (linux_futex_resume_thread(tids[i], 0)) woken++;
+    }
+    found = linux_futex_wake_collect(group_id, uaddr2, nr_wake2, tids,
+                                     LINUX_FUTEX_WAITERS);
+    for (int i = 0; i < found; i++) {
+        if (linux_futex_resume_thread(tids[i], 0)) woken++;
+    }
+    kernel_serial_printf(
+        "[E7] futex wake_op: group %u uaddr=0x%lx to=0x%lx oldval=0x%x "
+        "newval=0x%x nr_wake=%u nr_wake2=%u woken=%d\n",
+        group_id, (unsigned long)uaddr, (unsigned long)uaddr2, oldval,
+        newval, nr_wake, nr_wake2, woken);
+    return woken;
+}
+
 int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                             uint32_t count) {
     return linux_futex_wake_threads_bitset(group_id, uaddr, count,

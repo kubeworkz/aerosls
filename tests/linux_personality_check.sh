@@ -2605,6 +2605,31 @@ if grep -qF '#define LINUX_FUTEX_OP_REQUEUE      3u' "$LFH" && \
 else
     bad "AP. an increment-55 futex-requeue pin is gone: an allowlist arm, requeue_collect pass, dispatcher compare/arg, process helper, host check, or live requeue marker/check"
 fi
+# --- AQ. E7 increment 56: futex WAKE_OP -----------------------------------
+if grep -qF '#define LINUX_FUTEX_OP_WAKE_OP      5u' "$LFH" &&\
+   grep -qF '#define LINUX_FUTEX_OP_OPARG_SHIFT  8u' "$LFH" &&\
+   grep -qF 'int linux_futex_wake_op_word(' "$LFH" &&\
+   grep -qF 'case LINUX_FUTEX_OP_WAKE_OP | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" &&\
+   grep -qF 'if (oparg > 31u) return -LINUX_EINVAL;' "$LFC" &&\
+   grep -qF 'case LINUX_FUTEX_OP_ANDN: nw = old & ~oparg; break;' "$LFC" &&\
+   grep -qF '*out_wake2 = cmp_ok ? 1 : 0;' "$LFC" &&\
+   grep -qF 'if (fcmd == LINUX_FUTEX_OP_WAKE_OP) {' "$DISP" &&\
+   grep -qF 'linux_futex_wake_op_word(&newval, val3,' "$DISP" &&\
+   grep -qF 'cmp_ok ? (uint32_t)largs[3] : 0u,' "$DISP" &&\
+   grep -qF 'linux_futex_wake_op_threads(' "$DISP" &&\
+   grep -qF 'int linux_futex_wake_op_threads(' "$PDC" &&\
+   grep -qF '[E7] futex wake_op: group %u uaddr=0x%lx to=0x%lx oldval=0x%x ' "$PDC" &&\
+   grep -qF 'WAKE_OP ADD 1 turns 10 into 11' "$LFHUT" &&\
+   grep -qF 'an unknown WAKE_OP comparison is refused EINVAL' "$LFHUT" &&\
+   grep -qF 'E7FX-WAKE-OP-OK' "$LFP" &&\
+   grep -qF 'mov     $133, %esi' "$LFP" &&\
+   grep -qF 'E7FX-WAKE-OP-OK' "$LFCK" &&\
+   grep -qF 'newval=0x4d nr_wake=0 nr_wake2=0 woken=0' "$LFCK"; then
+    ok "AQ. increment 56 pins futex WAKE_OP(5) plain/PRIVATE: val3 encoding constants, allowlist arm, wake_op_word op/shift/cmp with EINVAL, dispatcher word read/write plus cmp-gated second wake count, process wake_op_threads log line, host arithmetic checks, and live E7FX-WAKE-OP-OK marker with the SET 77 line"
+else
+    bad "AQ. an increment-56 WAKE_OP pin is gone: a constant, allowlist arm, word-eval case, dispatcher read/write/arg, process helper, host check, or live marker/line"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

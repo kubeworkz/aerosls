@@ -893,8 +893,9 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                     if (linux_futex_op_supported(fop) != 0) {
                         kernel_serial_printf(
                             "[E7] futex op=0x%lx refused: serves only "
-                            "WAIT(0)/WAKE(1)/WAIT_BITSET(9)/WAKE_BITSET(10), "
-                            "private optional, relative or absolute timeout\n",
+                            "WAIT(0)/WAKE(1)/REQUEUE(3)/CMP_REQUEUE(4)/"
+                            "WAKE_OP(5)/WAIT_BITSET(9)/WAKE_BITSET(10), "
+                            "private optional\n",
                             (unsigned long)largs[1]);
                         return (uint64_t)(int64_t)(-LINUX_ENOSYS);
                     }
@@ -903,6 +904,54 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             "[E7] futex refused: TID %u is in no thread "
                             "group\n", cur->tid);
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                    }
+                    if (fcmd == LINUX_FUTEX_OP_WAKE_OP) {
+                        uint8_t wb[4];
+                        uint32_t oldval, newval, val3 = (uint32_t)largs[5];
+                        int cmp_ok = 0, erc;
+                        if (!linux_fs_addr_is_user_canonical(largs[0]) ||
+                            !linux_fs_addr_is_user_canonical(largs[4]) ||
+                            largs[4] == 0) {
+                            kernel_serial_printf(
+                                "[E7] futex wake_op refused: bad user word "
+                                "(EFAULT)\n");
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                        }
+                        if (linux_user_copy_out(wb, cur->cr3, largs[4],
+                                                4) != 0) {
+                            kernel_serial_printf(
+                                "[E7] futex wake_op at 0x%lx refused: bad "
+                                "user word (EFAULT)\n",
+                                (unsigned long)largs[4]);
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                        }
+                        oldval = (uint32_t)wb[0] |
+                                 ((uint32_t)wb[1] << 8) |
+                                 ((uint32_t)wb[2] << 16) |
+                                 ((uint32_t)wb[3] << 24);
+                        newval = oldval;
+                        erc = linux_futex_wake_op_word(&newval, val3,
+                                                       &cmp_ok);
+                        if (erc != 0) {
+                            kernel_serial_printf(
+                                "[E7] futex wake_op refused: bad val3=0x%x "
+                                "(EINVAL)\n", val3);
+                            return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                        }
+                        if (linux_user_copy_in((const uint8_t*)&newval,
+                                               cur->cr3, largs[4],
+                                               4) != 0) {
+                            kernel_serial_printf(
+                                "[E7] futex wake_op at 0x%lx refused: bad "
+                                "user word (EFAULT)\n",
+                                (unsigned long)largs[4]);
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                        }
+                        return (uint64_t)linux_futex_wake_op_threads(
+                            fg->group_id, largs[0], largs[4],
+                            (uint32_t)largs[2],
+                            cmp_ok ? (uint32_t)largs[3] : 0u,
+                            oldval, newval);
                     }
                     if (fcmd == LINUX_FUTEX_OP_REQUEUE ||
                         fcmd == LINUX_FUTEX_OP_CMP_REQUEUE) {

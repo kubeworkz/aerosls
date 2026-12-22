@@ -38,9 +38,11 @@
  * bitset match-any (0xFFFFFFFF). Increment 55 adds FUTEX_REQUEUE and
  * FUTEX_CMP_REQUEUE (private keys only in effect): they wake up to nr_wake
  * waiters and move up to nr_requeue remaining waiters from uaddr to uaddr2.
- * PI futexes, WAKE_OP, robust-list ownership and process-shared futexes are
- * refused ENOSYS by name rather than silently treated as their nearest
- * relative.
+ * Increment 56 adds FUTEX_WAKE_OP: one atomic read-modify-write on uaddr2,
+ * then up to nr_wake waiters on uaddr and, when the old value satisfies the
+ * comparison, up to nr_wake2 waiters on uaddr2. PI futexes, robust-list
+ * ownership and process-shared futexes are refused ENOSYS by name rather
+ * than silently treated as their nearest relative.
  */
 
 #include <stdint.h>
@@ -53,12 +55,28 @@
 #define LINUX_FUTEX_OP_WAKE         1u
 #define LINUX_FUTEX_OP_REQUEUE      3u
 #define LINUX_FUTEX_OP_CMP_REQUEUE  4u
+#define LINUX_FUTEX_OP_WAKE_OP      5u
 #define LINUX_FUTEX_OP_WAIT_BITSET  9u
 #define LINUX_FUTEX_OP_WAKE_BITSET  10u
 #define LINUX_FUTEX_OP_MASK         0x7Fu
 #define LINUX_FUTEX_PRIVATE_FLAG    128u
 #define LINUX_FUTEX_CLOCK_REALTIME  256u
 #define LINUX_FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFu
+
+/* FUTEX_WAKE_OP's val3 encoding: op[31:28] cmp[27:24] oparg[23:12] cmparg[11:0].
+ * The op may OR LINUX_FUTEX_OP_OPARG_SHIFT to use (1 << oparg) as its operand. */
+#define LINUX_FUTEX_OP_SET          0u
+#define LINUX_FUTEX_OP_ADD          1u
+#define LINUX_FUTEX_OP_OR           2u
+#define LINUX_FUTEX_OP_ANDN         3u
+#define LINUX_FUTEX_OP_XOR          4u
+#define LINUX_FUTEX_OP_OPARG_SHIFT  8u
+#define LINUX_FUTEX_OP_CMP_EQ       0u
+#define LINUX_FUTEX_OP_CMP_NE       1u
+#define LINUX_FUTEX_OP_CMP_LT       2u
+#define LINUX_FUTEX_OP_CMP_LE       3u
+#define LINUX_FUTEX_OP_CMP_GT       4u
+#define LINUX_FUTEX_OP_CMP_GE       5u
 
 /* The pinned realtime gate epoch (the sidecar's GATE_EPOCH_SECS).
  * CLOCK_REALTIME absolute timeouts are offset from this epoch, the same base
@@ -156,6 +174,12 @@ int linux_futex_requeue_collect(uint32_t group_id, uint64_t uaddr,
                                 uint64_t uaddr2, uint32_t nr_wake,
                                 uint32_t nr_requeue, uint32_t* out_tids,
                                 uint32_t max, uint32_t* out_requeued);
+
+/* WAKE_OP's word half: `*word` is the current uaddr2 value. Apply val3's
+ * op to it in place, set *out_wake2 to 1 when val3's comparison holds on
+ * the OLD value (0 when it does not), and return 0. A bad op, cmp, shift
+ * count or NULL argument returns -LINUX_EINVAL and leaves *word unchanged. */
+int linux_futex_wake_op_word(uint32_t* word, uint32_t val3, int* out_wake2);
 
 /* The bitset form: take only waiters whose stored bitset intersects `bitset`
  * (a zero wake bitset matches nobody). */

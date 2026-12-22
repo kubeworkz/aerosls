@@ -61,6 +61,7 @@
  *   E7FX-BITSET-TIMEOUT-OK  WAIT_BITSET's EINVAL and past-absolute checks passed
  *   E7FX-BITSET-OK    WAIT_BITSET parked, mismatch wake returned 0, matching woke it
  *   E7FX-REQUEUE-OK   CMP_REQUEUE mismatch EAGAIN, a parked waiter requeued and woken
+ *   E7FX-WAKE-OP-OK   WAKE_OP woke a parked waiter and updated the second word
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -90,6 +91,14 @@
  *   0x50 u32 bs_woke     child: 1 when the matching bitset wake returned 1
  *   0x54 u32 bs_word     never-written word the bitset wait parks on
  *   0x58 timespec        scratch {sec, nsec} for the absolute-past checks
+ *   0x68 u32 rq_start    parent: 1 requests the child's requeue phase
+ *   0x6c u32 rq_src      requeue source word the child waits on
+ *   0x70 u32 rq_dst      requeue destination word
+ *   0x74 u32 rq_done     child: 1 after the requeued wait returned 0
+ *   0x78 u32 wo_start    parent: 1 requests the child's WAKE_OP phase
+ *   0x7c u32 wo_src      WAKE_OP's first wake word the child waits on
+ *   0x80 u32 wo_dst      WAKE_OP's read-modify-write second word
+ *   0x84 u32 wo_done     child: 1 after the WAKE_OP woke its wait
  */
 
     .text
@@ -333,6 +342,52 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* ── Phase 5 (increment 56): WAKE_OP ──────────────────────────────── */
+    movl    $0, 0x7c(%r12)            /* wo_src = 0 */
+    movl    $10, 0x80(%r12)           /* wo_dst = 10 */
+    movl    $0, 0x84(%r12)            /* wo_done = 0 */
+    movl    $1, 0x78(%r12)            /* wo_start = 1 */
+.Lwo_retry:
+    /* WAKE_OP_PRIVATE: atomic ADD 1 on wo_dst, wake up to 1 waiter on
+     * wo_src, and up to nr_wake2=0 on wo_dst. Retry until the child's park
+     * is found; each attempt advances wo_dst by one. */
+    lea     0x7c(%r12), %rdi
+    mov     $133, %esi                /* WAKE_OP_PRIVATE */
+    mov     $1, %edx                  /* nr_wake on wo_src */
+    xor     %r10d, %r10d              /* nr_wake2 */
+    lea     0x80(%r12), %r8           /* uaddr2 = wo_dst */
+    mov     $0x10001000, %r9d         /* ADD 1, CMP_EQ 0 */
+    mov     $202, %eax
+    syscall
+    cmp     $1, %rax
+    je      .Lwo_woken
+    test    %rax, %rax
+    jz      .Lwo_retry
+    jmp     .Lfail
+.Lwo_woken:
+    /* An empty-source WAKE_OP sets wo_dst to 77 (SET 77), wakes nobody. */
+    lea     0x7c(%r12), %rdi
+    mov     $133, %esi
+    xor     %edx, %edx                /* nr_wake 0 */
+    xor     %r10d, %r10d              /* nr_wake2 0 */
+    lea     0x80(%r12), %r8
+    mov     $0x0004D000, %r9d         /* SET 77, CMP_EQ 0 */
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpl    $77, 0x80(%r12)
+    jne     .Lfail
+.Lwo_done_wait:
+    cmpl    $1, 0x84(%r12)
+    jne     .Lwo_done_wait
+    movl    $0, 0x78(%r12)            /* release the child */
+    lea     .Lwakeop_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lwakeop_ok_end-.Lwakeop_ok, %edx
+    mov     $1, %eax
+    syscall
+
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
@@ -384,6 +439,8 @@ _start:
     je      .Lbs_loop
     cmpl    $1, 0x68(%r12)            /* requeue phase requested? */
     je      .Lrq_loop
+    cmpl    $1, 0x78(%r12)            /* WAKE_OP phase requested? */
+    je      .Lwo_loop
 
     movl    $1, (%r12)                /* gate = 1 */
     mov     %r12, %rdi
@@ -473,6 +530,23 @@ _start:
     movl    $0, 0x74(%r12)
     jmp     .Lloop
 
+    /* ── WAKE_OP phase (increment 56) ─────────────────────────────────── */
+.Lwo_loop:
+    lea     0x7c(%r12), %rdi
+    mov     $128, %esi                /* WAIT_PRIVATE */
+    xor     %edx, %edx                /* expected 0 */
+    xor     %r10d, %r10d              /* no timeout */
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lloop                    /* EAGAIN: retry from the loop */
+    movl    $1, 0x84(%r12)            /* wo_done = 1 */
+.Lwo_hold:
+    cmpl    $1, 0x78(%r12)
+    je      .Lwo_hold
+    movl    $0, 0x84(%r12)
+    jmp     .Lloop
+
 .Lchild_done:
     movl    $1, 0x0c(%r12)            /* seen = 1 */
     xor     %edi, %edi
@@ -507,6 +581,9 @@ _start:
 .Lrequeue_ok:
     .ascii  "E7FX-REQUEUE-OK\n"
 .Lrequeue_ok_end:
+.Lwakeop_ok:
+    .ascii  "E7FX-WAKE-OP-OK\n"
+.Lwakeop_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

@@ -55,13 +55,15 @@ int linux_futex_op_supported(uint32_t op) {
     case LINUX_FUTEX_OP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:
     case LINUX_FUTEX_OP_CMP_REQUEUE:
     case LINUX_FUTEX_OP_CMP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_WAKE_OP:
+    case LINUX_FUTEX_OP_WAKE_OP | LINUX_FUTEX_PRIVATE_FLAG:
         return 0;
     default:
-        /* Every other word: REQUEUE, CMP_REQUEUE, WAKE_OP, LOCK_PI/
+        /* Every other word: WAKE_OP with an unknown flag, LOCK_PI/
          * UNLOCK_PI/TRYLOCK_PI, CLOCK_REALTIME on a non-WAIT_BITSET op, and
          * any op with an unknown flag bit. Refused by name rather than
          * degraded to WAIT/WAKE, because each promises state this kernel
-         * does not hold (a second address, an owner). */
+         * does not hold (an owner, priority inheritance). */
         return -LINUX_ENOSYS;
     }
 }
@@ -163,6 +165,46 @@ int linux_futex_wait_cancel(uint32_t tid) {
         linux_futex_table[i].bitset = 0;
         return 1;
     }
+    return 0;
+}
+
+int linux_futex_wake_op_word(uint32_t* word, uint32_t val3, int* out_wake2) {
+    uint32_t op, cmp, oparg, cmparg, old, nw;
+    int cmp_ok;
+
+    if (!word || !out_wake2) return -LINUX_EINVAL;
+    old = *word;
+    op = (val3 >> 28) & 0xFu;
+    cmp = (val3 >> 24) & 0xFu;
+    oparg = (val3 >> 12) & 0xFFFu;
+    cmparg = val3 & 0xFFFu;
+
+    if (op & LINUX_FUTEX_OP_OPARG_SHIFT) {
+        if (oparg > 31u) return -LINUX_EINVAL;
+        oparg = 1u << oparg;
+    }
+
+    switch (op & 7u) {
+    case LINUX_FUTEX_OP_SET:  nw = oparg; break;
+    case LINUX_FUTEX_OP_ADD:  nw = old + oparg; break;
+    case LINUX_FUTEX_OP_OR:   nw = old | oparg; break;
+    case LINUX_FUTEX_OP_ANDN: nw = old & ~oparg; break;
+    case LINUX_FUTEX_OP_XOR:  nw = old ^ oparg; break;
+    default: return -LINUX_EINVAL;
+    }
+
+    switch (cmp) {
+    case LINUX_FUTEX_OP_CMP_EQ: cmp_ok = (old == cmparg); break;
+    case LINUX_FUTEX_OP_CMP_NE: cmp_ok = (old != cmparg); break;
+    case LINUX_FUTEX_OP_CMP_LT: cmp_ok = ((int32_t)old < (int32_t)cmparg); break;
+    case LINUX_FUTEX_OP_CMP_LE: cmp_ok = ((int32_t)old <= (int32_t)cmparg); break;
+    case LINUX_FUTEX_OP_CMP_GT: cmp_ok = ((int32_t)old > (int32_t)cmparg); break;
+    case LINUX_FUTEX_OP_CMP_GE: cmp_ok = ((int32_t)old >= (int32_t)cmparg); break;
+    default: return -LINUX_EINVAL;
+    }
+
+    *word = nw;
+    *out_wake2 = cmp_ok ? 1 : 0;
     return 0;
 }
 

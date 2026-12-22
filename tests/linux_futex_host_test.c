@@ -82,10 +82,15 @@ int main(void) {
               linux_futex_op_supported(LINUX_FUTEX_OP_CMP_REQUEUE |
                                        LINUX_FUTEX_PRIVATE_FLAG) == 0,
               "REQUEUE (3) and CMP_REQUEUE (4), with or without PRIVATE, are served");
+        CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_OP) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_OP |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0,
+              "WAKE_OP (5), with or without PRIVATE, is served");
         CHECK(linux_futex_op_supported(2) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(5) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(6) == -LINUX_ENOSYS,
-              "WAKE_OP, LOCK_PI and TRYLOCK_PI are refused ENOSYS by name");
+              linux_futex_op_supported(6) == -LINUX_ENOSYS &&
+              linux_futex_op_supported(7) == -LINUX_ENOSYS &&
+              linux_futex_op_supported(8) == -LINUX_ENOSYS,
+              "FUTEX_FD, LOCK_PI, UNLOCK_PI and TRYLOCK_PI are refused ENOSYS by name");
         CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAIT |
                                        LINUX_FUTEX_CLOCK_REALTIME) ==
               -LINUX_ENOSYS &&
@@ -292,6 +297,70 @@ int main(void) {
               linux_futex_wake_collect_bitset(900, B, 8, 0x2, tids, 4) == 1 &&
               tids[0] == 901,
               "the requeued waiter keeps its bitset: 0x1 does not wake it, 0x2 does");
+    }
+
+    /* ── 3d. WAKE_OP word arithmetic and comparison ──────────────────────── */
+    {
+        uint32_t w;
+        int wake2 = 0;
+
+        w = 10;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_ADD << 28) |
+                                           (LINUX_FUTEX_OP_CMP_EQ << 24) |
+                                           (1u << 12) | 10u, &wake2) == 0 &&
+              w == 11 && wake2 == 1,
+              "WAKE_OP ADD 1 turns 10 into 11 and CMP_EQ 10 matches on the old value");
+        w = 6;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_OR << 28) |
+                                           (LINUX_FUTEX_OP_CMP_NE << 24) |
+                                           (3u << 12) | 7u, &wake2) == 0 &&
+              w == 7 && wake2 == 1,
+              "WAKE_OP OR 3 turns 6 into 7 and CMP_NE 7 compares the old value 6");
+        w = 0xF;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_ANDN << 28) |
+                                           (LINUX_FUTEX_OP_CMP_LT << 24) |
+                                           (0xAu << 12) | 0x10u, &wake2) == 0 &&
+              w == 0x5 && wake2 == 1,
+              "WAKE_OP ANDN 0xa turns 0xf into 5 and CMP_LT 16 matches");
+        w = 3;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_XOR << 28) |
+                                           (LINUX_FUTEX_OP_CMP_GT << 24) |
+                                           (3u << 12) | 2u, &wake2) == 0 &&
+              w == 0 && wake2 == 1,
+              "WAKE_OP XOR 3 turns 3 into 0 and CMP_GT 2 matches the old value");
+        w = 5;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_CMP_GE << 24) |
+                                           (77u << 12) | 5u, &wake2) == 0 &&
+              w == 77 && wake2 == 1,
+              "WAKE_OP SET 77 replaces 5 and CMP_GE 5 matches");
+        w = 1;
+        CHECK(linux_futex_wake_op_word(&w,
+                                       ((LINUX_FUTEX_OP_ADD |
+                                         LINUX_FUTEX_OP_OPARG_SHIFT) << 28) |
+                                       (LINUX_FUTEX_OP_CMP_LE << 24) |
+                                       (3u << 12) | 1u, &wake2) == 0 &&
+              w == 9 && wake2 == 1,
+              "WAKE_OP OPARG_SHIFT uses (1 << 3) and CMP_LE 1 matches the old value");
+        w = 9;
+        CHECK(linux_futex_wake_op_word(&w, (LINUX_FUTEX_OP_CMP_LT << 24) |
+                                           (9u << 12) | 9u, &wake2) == 0 &&
+              w == 9 && wake2 == 0,
+              "WAKE_OP CMP_LT is false when the old value equals cmparg");
+        w = 9;
+        CHECK(linux_futex_wake_op_word(&w, (6u << 28) | (1u << 12), &wake2) ==
+              -LINUX_EINVAL && w == 9,
+              "an unknown WAKE_OP op is refused EINVAL and leaves the word unchanged");
+        w = 9;
+        CHECK(linux_futex_wake_op_word(&w, (1u << 28) | (6u << 24), &wake2) ==
+              -LINUX_EINVAL && w == 9,
+              "an unknown WAKE_OP comparison is refused EINVAL and leaves the word unchanged");
+        w = 9;
+        CHECK(linux_futex_wake_op_word(&w,
+                                       ((LINUX_FUTEX_OP_ADD |
+                                         LINUX_FUTEX_OP_OPARG_SHIFT) << 28) |
+                                       (32u << 12), &wake2) == -LINUX_EINVAL &&
+              w == 9,
+              "WAKE_OP OPARG_SHIFT above 31 is refused EINVAL and leaves the word unchanged");
     }
 
     /* ── 4. Duplicate tid replaces, full table refuses ───────────────────── */

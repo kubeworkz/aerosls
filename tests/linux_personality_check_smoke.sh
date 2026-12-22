@@ -1583,6 +1583,12 @@ seed "$W/t181"
 sed -i '/case LINUX_FUTEX_OP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t181/kernel/linux_futex.c"
 tooth futex-requeue-refused AP "the futex allowlist no longer serves REQUEUE_PRIVATE" "$W/t181"
 
+# t182: the futex allowlist stops serving WAKE_OP_PRIVATE, so condvar-style
+# two-word wake is refused ENOSYS even though the word evaluator is present.
+seed "$W/t182"
+sed -i '/case LINUX_FUTEX_OP_WAKE_OP | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t182/kernel/linux_futex.c"
+tooth futex-wake-op-refused AQ "the futex allowlist no longer serves WAKE_OP_PRIVATE" "$W/t182"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
