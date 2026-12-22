@@ -2263,6 +2263,31 @@ else
     bad "P17. the refusal branch lost its live proof: without a 15 issued before the install the boot never exercises the gate's else-arm, and without the per-returned-handler restore count a refused 15 that restored a frame nobody built would look exactly like a passing boot — the branch would be back to being asserted from a host test alone"
 fi
 
+# ─── AF. E7 increment 45: the syscall-gap batch ──────────────────────────
+# The batch closes nine table gaps and two narrow shapes. Each side of the
+# seam is pinned here so a deleted arm, plan or collision guard reddens at
+# source instead of being discovered by a runtime's first pipe or uname.
+if grep -qF '{  22, LSC_FD' "$LABC" && grep -qF '{  32, LSC_FD' "$LABC" &&    grep -qF '{  33, LSC_FD' "$LABC" && grep -qF '{  53, LSC_FD' "$LABC" &&    grep -qF '{  63, LSC_LOCAL' "$LABC" && grep -qF '{  96, LSC_LOCAL' "$LABC" &&    grep -qF '{ 110, LSC_TASK' "$LABC" && grep -qF '{ 292, LSC_FD' "$LABC" &&    grep -qF '{ 293, LSC_FD' "$LABC" &&    grep -qF 'if (num == LINUX_UNAME)' "$LABC" &&    grep -qF 'if (num == LINUX_GETTIMEOFDAY)' "$LABC" &&    grep -qF 'if (num == LINUX_PIPE || num == LINUX_PIPE2 || num == LINUX_SOCKETPAIR)' "$LABC"; then
+    ok "AF. the nine increment-45 rows exist with their classes, and the reply plans cover uname, gettimeofday, pipe/pipe2 and socketpair"
+else
+    bad "AF. an increment-45 row or reply plan is gone from kernel/linux_abi.c — the sidecar's answer would be refused or its payload copied to the wrong span"
+fi
+if grep -qF 'LINUX_UNAME =>' "$LRS" && grep -qF 'LINUX_GETTIMEOFDAY =>' "$LRS" &&    grep -qF 'LINUX_PIPE | LINUX_PIPE2 =>' "$LRS" &&    grep -qF 'LINUX_SOCKETPAIR =>' "$LRS" &&    grep -qF 'LINUX_DUP | LINUX_DUP2 | LINUX_DUP3 =>' "$LRS" &&    grep -qF 'F_DUPFD | F_DUPFD_CLOEXEC =>' "$LRS" &&    grep -qF 'const F_DUPFD: u64 = 0;' "$LRS" &&    grep -qF 'const F_DUPFD_CLOEXEC: u64 = 1030;' "$LRS"; then
+    ok "AF1. the sidecar answers uname, gettimeofday, pipe/pipe2, socketpair, dup/dup2/dup3 and fcntl F_DUPFD/F_DUPFD_CLOEXEC with its named constants"
+else
+    bad "AF1. an increment-45 sidecar arm or fcntl constant is gone — the default ENOSYS arm would answer a batch call, or F_DUPFD would drift from Linux's number"
+fi
+if ! grep -qE 'cmp +rax, 110' "$ASM" &&    grep -qF 'SYS_SLS_VALLOC arm' "$ASM" &&    grep -qF 'if (num == LINUX_GETPPID)' "$DISP" &&    grep -qF 'return (uint64_t)cur->parent_pid;' "$DISP"; then
+    ok "AF2. 110 is not routed by the pre-personality asm table, and the dispatcher answers getppid locally from cur->parent_pid"
+else
+    bad "AF2. getppid's kernel-local arm or asm collision guard is broken — the pre-personality table would route 110 to SLS valloc, or the local answer is gone"
+fi
+if grep -qF 'Increment 45: the syscall-gap batch' user/sidecar/fixtures/e7_abi_rows_probe.S &&    grep -qF '.Lpipe2:' user/sidecar/fixtures/e7_abi_rows_probe.S &&    grep -qF 'num=0000006E child=e7.abi.probe.0' tests/linux_abi_rows_probe_check.sh &&    grep -qF 'answered kernel-locally without a sidecar forward' tests/linux_abi_rows_probe_check.sh &&    grep -qF 'cmp +rax, 110' tests/linux_abi_rows_probe_check.sh &&    grep -qF 'wrote 53c' tests/linux_abi_rows_probe_check.sh; then
+    ok "AF3. the live probe and its check cover pipe/pipe2, dup/dup2/dup3, fcntl, socketpair, uname, gettimeofday and the kernel-local getppid path"
+else
+    bad "AF3. the increment-45 live probe or its check lost a clause — a batch syscall could stop working while the boot still read green"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

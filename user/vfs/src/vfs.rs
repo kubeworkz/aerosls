@@ -2693,6 +2693,52 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
         })
     }
 
+    /// Create a connected AF_UNIX SOCK_STREAM pair (socketpair(2)). The
+    /// two ends share cross-linked buffers, as uds(7) describes.
+    pub fn unix_socket_pair(&mut self, task: u32) -> Result<(u32, u32), Errno> {
+        let a_to_b: Arc<RefCell<VecDeque<u8>>> = Arc::new(RefCell::new(VecDeque::new()));
+        let b_to_a: Arc<RefCell<VecDeque<u8>>> = Arc::new(RefCell::new(VecDeque::new()));
+        let readers: Arc<Cell<u32>> = Arc::new(Cell::new(0));
+        let writers: Arc<Cell<u32>> = Arc::new(Cell::new(0));
+        let a = Arc::new(crate::fileobj::UnixSocketState::Connected {
+            rcv: b_to_a.clone(),
+            snd: a_to_b.clone(),
+            readers: readers.clone(),
+            writers: writers.clone(),
+        });
+        let b = Arc::new(crate::fileobj::UnixSocketState::Connected {
+            rcv: a_to_b,
+            snd: b_to_a,
+            readers,
+            writers,
+        });
+        let idx = self.task_mut(task)?.fds;
+        let table = &mut self.table_pool[idx];
+        let fa = table.alloc(FdEntry {
+            node: Arc::new(FileObj::UnixSocket(a)),
+            rights: R | W,
+            flags: 0,
+            cloexec: false,
+        })?;
+        let fb = match table.alloc(FdEntry {
+            node: Arc::new(FileObj::UnixSocket(b)),
+            rights: R | W,
+            flags: 0,
+            cloexec: false,
+        }) {
+            Ok(x) => x,
+            Err(e) => {
+                if let Some(prev) = table.entries[fa as usize].take() {
+                    prev.note_removed();
+                }
+                return Err(e);
+            }
+        };
+        if let Some(e) = table.get(fa) { e.note_added(); }
+        if let Some(e) = table.get(fb) { e.note_added(); }
+        Ok((fa, fb))
+    }
+
     /// Bind a Unix socket to a filesystem path. Registers in the global
     /// path → listener registry. Fails with `EAddrInuse` if the path
     /// is already bound.
@@ -4765,6 +4811,20 @@ mod tests {
         assert_eq!(&buf[..6], b"to-srv");
         assert_eq!(v.read(0, cli, &mut buf).unwrap(), 6);
         assert_eq!(&buf[..6], b"to-cli");
+    }
+
+    #[test]
+    fn unix_socket_pair_is_connected_both_ways() {
+        let mut v = Vfs::<dummy::NoKernel, dummy::NoAlloc>::new();
+        let (a, b) = v.unix_socket_pair(0).unwrap();
+        assert_ne!(a, b, "socketpair returns two distinct descriptors");
+        v.write(0, a, b"ping").unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(v.read(0, b, &mut buf).unwrap(), 4);
+        assert_eq!(&buf[..4], b"ping");
+        v.write(0, b, b"pong").unwrap();
+        assert_eq!(v.read(0, a, &mut buf).unwrap(), 4);
+        assert_eq!(&buf[..4], b"pong");
     }
 
     #[test]

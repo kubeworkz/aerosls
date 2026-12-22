@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# linux_abi_rows_probe_check.sh — the ten Python-census rows' boot probe.
+# linux_abi_rows_probe_check.sh — the ten Python-census rows' boot probe,
+# plus the increment-45 syscall-gap batch (pipe/pipe2, dup/dup2/dup3,
+# fcntl F_DUPFD/F_DUPFD_CLOEXEC, socketpair, uname, gettimeofday, getppid).
 #
 # kernel/linux_abi.c classifies ten numbers the Python candidate's census
 # measured and the table used to leave UNKNOWN: fstat 5, ioctl 16, readv 19,
@@ -72,6 +74,15 @@ row 104 LSC_LOCAL getgid
 row 107 LSC_LOCAL geteuid
 row 108 LSC_LOCAL getegid
 row 318 LSC_LOCAL getrandom
+row  22 LSC_FD    pipe
+row  32 LSC_FD    dup
+row  33 LSC_FD    dup2
+row  53 LSC_FD    socketpair
+row  63 LSC_LOCAL uname
+row  96 LSC_LOCAL gettimeofday
+row 110 LSC_TASK  getppid
+row 292 LSC_FD    dup3
+row 293 LSC_FD    pipe2
 
 # The arms themselves: one case per number in the sidecar, and the reply
 # plans the count-truth answers need. A row whose arm was deleted reddens
@@ -89,13 +100,20 @@ arm 'LINUX_READV =>'      readv
 arm 'LINUX_GETCWD =>'     getcwd
 arm 'LINUX_READLINK =>'   readlink
 arm 'LINUX_GETRANDOM =>'  getrandom
+arm 'LINUX_UNAME =>'      uname
+arm 'LINUX_GETTIMEOFDAY =>' gettimeofday
+arm 'LINUX_PIPE | LINUX_PIPE2 =>' pipe
+arm 'LINUX_SOCKETPAIR =>' socketpair
+arm 'LINUX_DUP | LINUX_DUP2 | LINUX_DUP3 =>' dup
+arm 'F_DUPFD | F_DUPFD_CLOEXEC =>' fcntl
 if grep -qF 'LINUX_GETUID | LINUX_GETGID | LINUX_GETEUID | LINUX_GETEGID =>' \
         user/sidecar/src/linux.rs; then
     sok "the four identities have one answer arm"
 else
     sbad "linux.rs no longer answers getuid/getgid/geteuid/getegid"
 fi
-for plan in LINUX_FSTAT LINUX_IOCTL LINUX_GETCWD LINUX_READLINK LINUX_GETRANDOM; do
+for plan in LINUX_FSTAT LINUX_IOCTL LINUX_GETCWD LINUX_READLINK LINUX_GETRANDOM \
+            LINUX_UNAME LINUX_GETTIMEOFDAY LINUX_PIPE LINUX_SOCKETPAIR; do
     if grep -qF "num == $plan" kernel/linux_abi.c; then
         sok "$plan has a kernel reply plan"
     else
@@ -105,6 +123,13 @@ done
 grep -qF 'if (num == LINUX_READV)' kernel/syscall_dispatch.c \
     && sok "the dispatcher stages readv's iovec" \
     || sbad "syscall_dispatch.c no longer stages readv"
+if ! grep -qE 'cmp +rax, 110' arch/x86/syscall.asm && \
+   grep -qF 'SYS_SLS_VALLOC arm' arch/x86/syscall.asm && \
+   grep -qF 'if (num == LINUX_GETPPID)' kernel/syscall_dispatch.c; then
+    sok "110 (Linux getppid) is not routed by the pre-personality asm table and reaches the kernel-local arm"
+else
+    sbad "arch/x86/syscall.asm routes 110 before the personality branch or getppid's kernel-local arm is gone"
+fi
 [ -s tests/linux_syscall_table_host_test.c ] \
     && sok "the table host test is present" \
     || sbad "tests/linux_syscall_table_host_test.c is missing"
@@ -211,6 +236,55 @@ num  104 00000068 getgid    0000000000000000
 num  107 0000006B geteuid   0000000000000000
 num  108 0000006C getegid   0000000000000000
 num  318 0000013E getrandom 0000000000000010
+num  22  00000016 pipe      0000000000000000
+num  33  00000021 dup2      0000000000000008
+num  292 00000124 dup3      0000000000000009
+num  32  00000020 dup       0000000000000005
+num  72d 00000048 fcntl-F_DUPFD        000000000000000a
+num  72c 00000048 fcntl-F_DUPFD_CLOEXEC 000000000000000b
+num  72g 00000048 fcntl-F_GETFD        0000000000000001
+num  53  00000035 socketpair 0000000000000000
+num  63  0000003F uname      0000000000000000
+num  96  00000060 gettimeofday 0000000000000000
+num  293 00000125 pipe2      0000000000000000
+
+# The write/read/content round trips in the same probe prove the descriptors
+# share real backing, and the field checks prove the payloads' first bytes.
+wrote() {
+    if grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
+            | grep -aqF "|$1 $2"; then
+        ok "$3 returned $2"
+    else
+        bad "$3: no write excerpt carrying '|$1 $2'"
+    fi
+}
+wrote 22w  0000000000000004 "pipe write"
+wrote 22r  0000000000000004 "pipe read"
+wrote 22c  0000000000000001 "pipe bytes"
+wrote 8w   0000000000000004 "dup2 write"
+wrote 8r   0000000000000004 "dup2 read"
+wrote 8c   0000000000000001 "dup2 bytes"
+wrote 63c  0000000000000001 "uname field"
+wrote 96c  0000000000000001 "gettimeofday epoch"
+wrote 53w  0000000000000004 "socketpair write"
+wrote 53r  0000000000000004 "socketpair read"
+wrote 53c  0000000000000001 "socketpair bytes"
+wrote 293w 0000000000000004 "pipe2 write"
+wrote 293r 0000000000000004 "pipe2 read"
+wrote 293c 0000000000000001 "pipe2 bytes"
+
+if grep -aqF "num=0000006E child=e7.abi.probe.0" "$LOG"; then
+    bad "getppid: reached the sidecar, expected the kernel-local parent pid"
+else
+    ok "getppid (110): answered kernel-locally without a sidecar forward"
+fi
+gp=$(grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
+     | grep -aoE '\|110 [0-9a-f]{16}' | head -1 | awk '{print $2}')
+if [ -n "$gp" ] && [ "$gp" != "0000000000000000" ]; then
+    ok "getppid returned nonzero parent pid $gp"
+else
+    bad "getppid: no nonzero '|110 <16 hex>' write excerpt (got '${gp:-none}')"
+fi
 
 # The serial is kept on a green run too: it IS the record of what the ten
 # rows answered (evidence/linux_abi_rows_probe_boot.log is this file from the

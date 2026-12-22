@@ -776,6 +776,10 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                     return (uint64_t)cur->tgid;
                 if (num == LINUX_GETTID)
                     return (uint64_t)cur->tid;
+                /* Increment 45: getppid is the parent process's group id
+                 * (linux_fork_process stamps parent_pid = parent->tgid). */
+                if (num == LINUX_GETPPID)
+                    return (uint64_t)cur->parent_pid;
                 /* P1-E: fork/vfork are kernel-local process creation. The
                  * child is born with a copied address space and returns 0
                  * from this same RIP; the parent receives the child pid in

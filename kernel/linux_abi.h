@@ -216,6 +216,21 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * owns only where the sixteen bytes land. */
 #define LINUX_CLOCK_GETTIME   228u
 #define LINUX_TIMESPEC_BYTES  16u
+/* Increment 45: the syscall-gap batch's numbers. pipe/pipe2 write their two
+ * new Linux descriptors at args[0]; uname fills one 390-byte utsname;
+ * gettimeofday fills a 16-byte timeval. getppid is kernel-local like getpid. */
+#define LINUX_PIPE            22u
+#define LINUX_DUP             32u
+#define LINUX_DUP2            33u
+#define LINUX_UNAME           63u
+#define LINUX_GETTIMEOFDAY    96u
+#define LINUX_GETPPID         110u
+#define LINUX_DUP3            292u
+#define LINUX_PIPE2           293u
+#define LINUX_SOCKETPAIR      53u
+#define LINUX_UTSNAME_BYTES   390u
+#define LINUX_TIMEVAL_BYTES   16u
+#define LINUX_PIPE_FD_BYTES   8u
 
 /* ─── The Python census's ten rows (boot probe: e7_abi_rows_probe.S) ──────
  * Each number below has a sidecar arm (user/sidecar/src/linux.rs) and, where

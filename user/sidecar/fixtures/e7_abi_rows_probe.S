@@ -175,6 +175,215 @@ _start:
     syscall
     call    .Lreport
 
+    /* ---- Increment 45: the syscall-gap batch ---- */
+
+    /* uname(63, scratch) and its first field. */
+    lea     .Luname(%rip), %r14
+    mov     $.Luname_end-.Luname, %r15
+    mov     %rbx, %rdi
+    mov     $63, %eax
+    syscall
+    call    .Lreport
+    movabs  $0x00000078756e694c, %rax
+    cmpq    %rax, (%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    lea     .Luname_c(%rip), %r14
+    mov     $.Luname_c_end-.Luname_c, %r15
+    call    .Lreport
+
+    /* gettimeofday(96, scratch, NULL) and the pinned epoch seconds. */
+    lea     .Lgtod(%rip), %r14
+    mov     $.Lgtod_end-.Lgtod, %r15
+    mov     %rbx, %rdi
+    xor     %esi, %esi
+    mov     $96, %eax
+    syscall
+    call    .Lreport
+    movabs  $1767744000, %rax
+    cmpq    %rax, (%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    lea     .Lgtod_c(%rip), %r14
+    mov     $.Lgtod_c_end-.Lgtod_c, %r15
+    call    .Lreport
+
+    /* getppid(110): the parent pid the fork/spawn path stamped. */
+    lea     .Lgetppid(%rip), %r14
+    mov     $.Lgetppid_end-.Lgetppid, %r15
+    mov     $110, %eax
+    syscall
+    call    .Lreport
+
+    /* pipe(22, scratch): write "PIPE", read it back, then dup2/dup3/dup/
+     * fcntl(F_DUPFD) must share the same pipe backing. */
+    lea     .Lpipe(%rip), %r14
+    mov     $.Lpipe_end-.Lpipe, %r15
+    lea     0x100(%rbx), %rdi
+    mov     $22, %eax
+    syscall
+    call    .Lreport
+    mov     0x100(%rbx), %r12d
+    mov     0x104(%rbx), %r13d
+    lea     .Lpipew(%rip), %r14
+    mov     $.Lpipew_end-.Lpipew, %r15
+    mov     %r13d, %edi
+    lea     .Ldata_pipe(%rip), %rsi
+    mov     $4, %edx
+    mov     $1, %eax
+    syscall
+    call    .Lreport
+    lea     .Lpiper(%rip), %r14
+    mov     $.Lpiper_end-.Lpiper, %r15
+    mov     %r12d, %edi
+    lea     0x120(%rbx), %rsi
+    mov     $8, %edx
+    xor     %eax, %eax
+    syscall
+    call    .Lreport
+    lea     .Lpipec(%rip), %r14
+    mov     $.Lpipec_end-.Lpipec, %r15
+    cmpl    $0x45504950, 0x120(%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    lea     .Ldup2(%rip), %r14
+    mov     $.Ldup2_end-.Ldup2, %r15
+    mov     %r13d, %edi
+    mov     $8, %esi
+    mov     $33, %eax
+    syscall
+    call    .Lreport
+    lea     .Ldup2w(%rip), %r14
+    mov     $.Ldup2w_end-.Ldup2w, %r15
+    mov     $8, %edi
+    lea     .Ldata_dup(%rip), %rsi
+    mov     $4, %edx
+    mov     $1, %eax
+    syscall
+    call    .Lreport
+    lea     .Ldup2r(%rip), %r14
+    mov     $.Ldup2r_end-.Ldup2r, %r15
+    mov     %r12d, %edi
+    lea     0x120(%rbx), %rsi
+    mov     $8, %edx
+    xor     %eax, %eax
+    syscall
+    call    .Lreport
+    lea     .Ldup2c(%rip), %r14
+    mov     $.Ldup2c_end-.Ldup2c, %r15
+    cmpl    $0x58505544, 0x120(%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    lea     .Ldup3(%rip), %r14
+    mov     $.Ldup3_end-.Ldup3, %r15
+    mov     %r13d, %edi
+    mov     $9, %esi
+    mov     $0x80000, %edx
+    mov     $292, %eax
+    syscall
+    call    .Lreport
+    lea     .Ldup(%rip), %r14
+    mov     $.Ldup_end-.Ldup, %r15
+    mov     %r13d, %edi
+    mov     $32, %eax
+    syscall
+    call    .Lreport
+    lea     .Lfdup(%rip), %r14
+    mov     $.Lfdup_end-.Lfdup, %r15
+    mov     %r12d, %edi
+    xor     %esi, %esi
+    mov     $10, %edx
+    mov     $72, %eax
+    syscall
+    call    .Lreport
+    lea     .Lfdupc(%rip), %r14
+    mov     $.Lfdupc_end-.Lfdupc, %r15
+    mov     %r12d, %edi
+    mov     $1030, %esi
+    mov     $11, %edx
+    mov     $72, %eax
+    syscall
+    call    .Lreport
+    lea     .Lfgetfd(%rip), %r14
+    mov     $.Lfgetfd_end-.Lfgetfd, %r15
+    mov     $11, %edi
+    mov     $1, %esi
+    mov     $72, %eax
+    syscall
+    call    .Lreport
+
+    /* socketpair(53, AF_UNIX=1, SOCK_STREAM=1, 0, scratch). */
+    lea     .Lsockp(%rip), %r14
+    mov     $.Lsockp_end-.Lsockp, %r15
+    mov     $1, %edi
+    mov     $1, %esi
+    xor     %edx, %edx
+    lea     0x100(%rbx), %r10
+    mov     $53, %eax
+    syscall
+    call    .Lreport
+    mov     0x100(%rbx), %r12d
+    mov     0x104(%rbx), %r13d
+    lea     .Lsockw(%rip), %r14
+    mov     $.Lsockw_end-.Lsockw, %r15
+    mov     %r12d, %edi
+    lea     .Ldata_sock(%rip), %rsi
+    mov     $4, %edx
+    mov     $1, %eax
+    syscall
+    call    .Lreport
+    lea     .Lsockr(%rip), %r14
+    mov     $.Lsockr_end-.Lsockr, %r15
+    mov     %r13d, %edi
+    lea     0x120(%rbx), %rsi
+    mov     $8, %edx
+    xor     %eax, %eax
+    syscall
+    call    .Lreport
+    lea     .Lsockc(%rip), %r14
+    mov     $.Lsockc_end-.Lsockc, %r15
+    cmpl    $0x4b434f53, 0x120(%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    /* pipe2(293, scratch, O_CLOEXEC=0x80000): the same pipe with flags. */
+    lea     .Lpipe2(%rip), %r14
+    mov     $.Lpipe2_end-.Lpipe2, %r15
+    lea     0x100(%rbx), %rdi
+    mov     $0x80000, %esi
+    mov     $293, %eax
+    syscall
+    call    .Lreport
+    mov     0x100(%rbx), %r12d
+    mov     0x104(%rbx), %r13d
+    lea     .Lpipe2w(%rip), %r14
+    mov     $.Lpipe2w_end-.Lpipe2w, %r15
+    mov     %r13d, %edi
+    lea     .Ldata_pipe2(%rip), %rsi
+    mov     $4, %edx
+    mov     $1, %eax
+    syscall
+    call    .Lreport
+    lea     .Lpipe2r(%rip), %r14
+    mov     $.Lpipe2r_end-.Lpipe2r, %r15
+    mov     %r12d, %edi
+    lea     0x120(%rbx), %rsi
+    mov     $8, %edx
+    xor     %eax, %eax
+    syscall
+    call    .Lreport
+    lea     .Lpipe2c(%rip), %r14
+    mov     $.Lpipe2c_end-.Lpipe2c, %r15
+    cmpl    $0x4b4f3250, 0x120(%rbx)
+    sete    %al
+    movzbl  %al, %eax
+    call    .Lreport
+
     lea     .Lend(%rip), %rsi
     mov     $.Lend_end-.Lend, %edx
     call    .Lputs
@@ -275,6 +484,62 @@ _start:
 .Lgetrandom:
     .ascii  "318 "
 .Lgetrandom_end:
+.Ldata_pipe: .ascii "PIPE"
+.Ldata_dup:  .ascii "DUPX"
+.Ldata_sock: .ascii "SOCK"
+.Ldata_pipe2: .ascii "P2OK"
+.Lpipe2:   .ascii "293 "
+.Lpipe2_end:
+.Lpipe2w:  .ascii "293w "
+.Lpipe2w_end:
+.Lpipe2r:  .ascii "293r "
+.Lpipe2r_end:
+.Lpipe2c:  .ascii "293c "
+.Lpipe2c_end:
+.Luname:    .ascii "63 "
+.Luname_end:
+.Luname_c:  .ascii "63c "
+.Luname_c_end:
+.Lgtod:     .ascii "96 "
+.Lgtod_end:
+.Lgtod_c:   .ascii "96c "
+.Lgtod_c_end:
+.Lgetppid:  .ascii "110 "
+.Lgetppid_end:
+.Lpipe:     .ascii "22 "
+.Lpipe_end:
+.Lpipew:    .ascii "22w "
+.Lpipew_end:
+.Lpiper:    .ascii "22r "
+.Lpiper_end:
+.Lpipec:    .ascii "22c "
+.Lpipec_end:
+.Ldup2:     .ascii "33 "
+.Ldup2_end:
+.Ldup2w:    .ascii "8w "
+.Ldup2w_end:
+.Ldup2r:    .ascii "8r "
+.Ldup2r_end:
+.Ldup2c:    .ascii "8c "
+.Ldup2c_end:
+.Ldup3:     .ascii "292 "
+.Ldup3_end:
+.Ldup:      .ascii "32 "
+.Ldup_end:
+.Lfdup:     .ascii "72d "
+.Lfdup_end:
+.Lfdupc:    .ascii "72c "
+.Lfdupc_end:
+.Lfgetfd:   .ascii "72g "
+.Lfgetfd_end:
+.Lsockp:    .ascii "53 "
+.Lsockp_end:
+.Lsockw:    .ascii "53w "
+.Lsockw_end:
+.Lsockr:    .ascii "53r "
+.Lsockr_end:
+.Lsockc:    .ascii "53c "
+.Lsockc_end:
 .Lend:
     .ascii  "E7AR-END\n"
 .Lend_end:

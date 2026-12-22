@@ -353,7 +353,15 @@ concentrated in *syscalls*, not in the loader:
    phase adds one `kernel-guards` step (or extends an existing one) and its own
    guard clause pinning the invocation.
 
-5. **Census changes are code, not comments.** The remaining new syscalls
+5. **Census changes are code, not comments.** Increment 45 (design §10.40)
+   landed the first syscall-gap batch — `pipe`/`pipe2`, `dup`/`dup2`/`dup3`,
+   `socketpair`, `uname`, `gettimeofday`, kernel-local `getppid`, and
+   `fcntl` `F_DUPFD`/`F_DUPFD_CLOEXEC` — with rows, reply plans, sidecar/VFS
+   arms, live ABI-rows probe coverage and guard clause AF; the 110
+   pre-personality asm collision with `SYS_SLS_VALLOC` was removed. Named
+   remainders are `nanosleep`/`clock_nanosleep`, `sendmsg`/`recvmsg`,
+   `getsockname`/`getsockopt`/`setsockopt`, epoll's event source and blocking
+   wait, broader futex, and mprotect W+X (still refused). The remaining new syscalls
    (`clone3` 435, `wait4` 61, `fork` 57, `vfork` 58) need a kernel-table row,
    the sidecar's documented refusal list, and a trace of their own. That is how
    `rt_sigreturn` (15) landed — row `kernel/linux_abi.c:148`, trace

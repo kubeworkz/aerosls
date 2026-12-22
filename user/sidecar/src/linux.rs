@@ -330,6 +330,18 @@ const LINUX_RENAME: u64 = 82;
 const LINUX_MKDIR: u64 = 83;
 const LINUX_UNLINK: u64 = 87;
 const LINUX_GETDENTS64: u64 = 217;
+/// Increment 45: the syscall-gap batch's fd/local numbers.
+const LINUX_PIPE: u64 = 22;
+const LINUX_DUP: u64 = 32;
+const LINUX_DUP2: u64 = 33;
+const LINUX_SOCKETPAIR: u64 = 53;
+const LINUX_UNAME: u64 = 63;
+const LINUX_GETTIMEOFDAY: u64 = 96;
+const LINUX_DUP3: u64 = 292;
+const LINUX_PIPE2: u64 = 293;
+const LINUX_UTSNAME_BYTES: usize = 390;
+const LINUX_TIMEVAL_BYTES: usize = 16;
+const LINUX_PIPE_FD_BYTES: usize = 8;
 
 /// The Python census's ten rows (boot probe: fixtures/e7_abi_rows_probe.S).
 /// Literals repeated from kernel/linux_abi.h (the twin discipline above);
@@ -1281,6 +1293,39 @@ fn answer(
             prng_fill(&mut b[..len]);
             Answer::ReplyBytes(len as u64, len, b)
         }
+        /* uname (63, LSC_LOCAL — increment 45): one 390-byte utsname
+         * (six 65-byte fields). The shim's identity is this side's fact. */
+        LINUX_UNAME => {
+            if args[0] == 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            let fields: [&[u8]; 6] = [
+                b"Linux", b"aerosls", b"0.1.0-aerosls",
+                b"#1 SMP", b"x86_64", b"(none)",
+            ];
+            for (i, f) in fields.iter().enumerate() {
+                let off = i * 65;
+                let n = f.len().min(65);
+                b[off..off + n].copy_from_slice(&f[..n]);
+            }
+            Answer::ReplyBytes(0, LINUX_UTSNAME_BYTES, b)
+        }
+        /* gettimeofday (96, LSC_LOCAL — increment 45): the same pinned
+         * epoch clock_gettime reports, as a 16-byte timeval. A non-NULL
+         * timezone is refused by name (no timezone state exists). */
+        LINUX_GETTIMEOFDAY => {
+            if args[1] != 0 {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            if args[0] == 0 {
+                return Answer::Reply(0, STATUS_OK);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[0..8].copy_from_slice(&GATE_EPOCH_SECS.to_le_bytes());
+            b[8..16].copy_from_slice(&0u64.to_le_bytes());
+            Answer::ReplyBytes(0, LINUX_TIMEVAL_BYTES, b)
+        }
         /* M2: sched_getaffinity (204) — the sidecar is one CPU, so an
          * 8-byte mask with bit 0 is the whole truth. A cpusetsize below
          * the mask size is EINVAL, as Linux answers it. */
@@ -2011,10 +2056,12 @@ const LO_KNOWN: u32 = 0x3 | 0x40 | 0x80 | 0x200 | 0x400
 /// non-blocking, and every other flag change stays ENOSYS by name
 /// (F_DUPFD included) — a fabricated answer to a command nobody
 /// measured is the placeholder failure in a new shape.
+const F_DUPFD: u64 = 0;
 const F_SETFD: u64 = 2;
 const F_GETFD: u64 = 1;
 const F_GETFL: u64 = 3;
 const F_SETFL: u64 = 4;
+const F_DUPFD_CLOEXEC: u64 = 1030;
 
 /// Resolve a descriptor against a task's table — pure over the slice, so
 /// every branch (slot present, slot empty, descriptor out of range) is
@@ -2044,6 +2091,43 @@ fn alloc_fd(fds: &mut [FdSlot], kind: u8, vfs_fd: u32, flags: u32) -> Result<u64
         }
     }
     Err(E_TABLEFULL)
+}
+
+fn alloc_fd_slot(fds: &mut [FdSlot], slot: FdSlot) -> Result<u64, i32> {
+    for (i, s) in fds.iter_mut().enumerate() {
+        if !s.used {
+            *s = slot;
+            return Ok(i as u64);
+        }
+    }
+    Err(E_TABLEFULL)
+}
+
+/// Increment 45: duplicate one descriptor's backing object. Files go through
+/// the VFS's own dup (sharing offset and pipe-end liveness); console/eventfd
+/// are stateless copies. Sockets and epoll instances stay ENOSYS by name:
+/// their close-side reference counts are not in this table.
+fn dup_backing<K: Kernel, A: BufferAlloc>(
+    vfs: &mut Vfs<K, A>,
+    vt: u32,
+    old: &FdSlot,
+    cloexec: bool,
+) -> Result<FdSlot, i32> {
+    let mut ns = *old;
+    ns.flags = (old.flags & !LO_CLOEXEC)
+        | if cloexec { LO_CLOEXEC } else { 0 };
+    ns.members = 0;
+    ns.sum = 0xFFFF_FFFF;
+    ns.sum_len = 0;
+    ns.off = 0;
+    match old.kind {
+        FD_KIND_FILE => {
+            ns.vfs_fd = vfs.dup(vt, old.vfs_fd).map_err(cap_of)?;
+        }
+        FD_KIND_CONSOLE | FD_KIND_EVENTFD => {}
+        _ => return Err(E_NOSYS),
+    }
+    Ok(ns)
 }
 
 /// The message length one request must arrive with — pure over (num,
@@ -2145,6 +2229,11 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
             && len <= FD_PAYLOAD_CAP,
         LINUX_GETDENTS64 => args[1] != 0 && len <= DENTS_PAYLOAD_CAP,
         LINUX_CLOCK_GETTIME => args[1] != 0 && len == TIMESPEC_BYTES,
+        LINUX_UNAME => args[0] != 0 && len == LINUX_UTSNAME_BYTES,
+        LINUX_GETTIMEOFDAY => if args[0] == 0 { len == 0 }
+                              else { len == LINUX_TIMEVAL_BYTES },
+        LINUX_PIPE | LINUX_PIPE2 => args[0] != 0 && len == LINUX_PIPE_FD_BYTES,
+        LINUX_SOCKETPAIR => args[3] != 0 && len == LINUX_PIPE_FD_BYTES,
         LINUX_WAIT4 => len == 0 || (args[1] != 0 && len == 4),
         LINUX_WAITID => args[2] != 0 && len == LINUX_SIGINFO_BYTES,
         /* M1: accept's reply is the fixed 20-byte address trailer when
@@ -2339,6 +2428,153 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                     Err(_) => None,
                 }
             }),
+        /* pipe/pipe2 (22/293, increment 45): the VFS's own pipe pair, mapped
+         * into two Linux fd slots. pipe2 accepts only the named flags. */
+        LINUX_PIPE | LINUX_PIPE2 => {
+            let pflags = if num == LINUX_PIPE2 { args[1] as u32 } else { 0 };
+            if pflags & !(LO_CLOEXEC | O_NONBLOCK) != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            match vfs.pipe(vt) {
+                Ok((rv, wv)) => {
+                    let cf = pflags & (LO_CLOEXEC | O_NONBLOCK);
+                    let rfd = match alloc_fd(fds, FD_KIND_FILE, rv, cf) {
+                        Ok(f) => f,
+                        Err(x) => {
+                            let _ = vfs.close(vt, rv);
+                            let _ = vfs.close(vt, wv);
+                            return Answer::Reply(0, x);
+                        }
+                    };
+                    let wfd = match alloc_fd(fds, FD_KIND_FILE, wv, 1 | cf) {
+                        Ok(f) => f,
+                        Err(x) => {
+                            fds[rfd as usize].used = false;
+                            let _ = vfs.close(vt, rv);
+                            let _ = vfs.close(vt, wv);
+                            return Answer::Reply(0, x);
+                        }
+                    };
+                    let mut b = [0u8; FD_PAYLOAD_CAP];
+                    b[0..4].copy_from_slice(&(rfd as u32).to_le_bytes());
+                    b[4..8].copy_from_slice(&(wfd as u32).to_le_bytes());
+                    Answer::ReplyBytes(0, LINUX_PIPE_FD_BYTES, b)
+                }
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* socketpair (53, increment 45): AF_UNIX SOCK_STREAM only, backed by
+         * the VFS's connected Unix-socket pair. */
+        LINUX_SOCKETPAIR => {
+            let ty = args[1] as u32;
+            if args[0] != 1 || (ty & 0xf) != 1 || args[2] != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            if ty & !(0xf | LO_CLOEXEC | O_NONBLOCK) != 0 {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            match vfs.unix_socket_pair(vt) {
+                Ok((av, bv)) => {
+                    let cf = ty & (LO_CLOEXEC | O_NONBLOCK);
+                    let afd = match alloc_fd(fds, FD_KIND_FILE, av,
+                                             O_RDWR | cf) {
+                        Ok(f) => f,
+                        Err(x) => {
+                            let _ = vfs.close(vt, av);
+                            let _ = vfs.close(vt, bv);
+                            return Answer::Reply(0, x);
+                        }
+                    };
+                    let bfd = match alloc_fd(fds, FD_KIND_FILE, bv,
+                                             O_RDWR | cf) {
+                        Ok(f) => f,
+                        Err(x) => {
+                            fds[afd as usize].used = false;
+                            let _ = vfs.close(vt, av);
+                            let _ = vfs.close(vt, bv);
+                            return Answer::Reply(0, x);
+                        }
+                    };
+                    let mut b = [0u8; FD_PAYLOAD_CAP];
+                    b[0..4].copy_from_slice(&(afd as u32).to_le_bytes());
+                    b[4..8].copy_from_slice(&(bfd as u32).to_le_bytes());
+                    Answer::ReplyBytes(0, LINUX_PIPE_FD_BYTES, b)
+                }
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* dup/dup2/dup3 (32/33/292, increment 45): share the VFS backing
+         * object; dup2/dup3 place it at the requested Linux slot. */
+        LINUX_DUP | LINUX_DUP2 | LINUX_DUP3 => {
+            let oldf = args[0];
+            let newf = args[1];
+            let old = match slot_of(fds, oldf) {
+                Ok(s) => s,
+                Err(x) => return Answer::Reply(0, x),
+            };
+            let mut cloexec = false;
+            if num == LINUX_DUP3 {
+                let dflags = args[2] as u32;
+                if dflags & !LO_CLOEXEC != 0 {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                if oldf == newf {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                cloexec = dflags & LO_CLOEXEC != 0;
+            }
+            let ns = match dup_backing(vfs, vt, &old, cloexec) {
+                Ok(s) => s,
+                Err(x) => return Answer::Reply(0, x),
+            };
+            if num == LINUX_DUP {
+                match alloc_fd_slot(fds, ns) {
+                    Ok(fd) => Answer::Reply(fd, STATUS_OK),
+                    Err(x) => {
+                        if ns.kind == FD_KIND_FILE {
+                            let _ = vfs.close(vt, ns.vfs_fd);
+                        }
+                        Answer::Reply(0, x)
+                    }
+                }
+            } else {
+                if newf >= LINUX_MAX_FDS as u64 {
+                    if ns.kind == FD_KIND_FILE {
+                        let _ = vfs.close(vt, ns.vfs_fd);
+                    }
+                    return Answer::Reply(0, E_BADF);
+                }
+                if oldf == newf {
+                    if ns.kind == FD_KIND_FILE {
+                        let _ = vfs.close(vt, ns.vfs_fd);
+                    }
+                    return Answer::Reply(newf, STATUS_OK);
+                }
+                let ni = newf as usize;
+                if fds[ni].used {
+                    let prev = fds[ni];
+                    if prev.kind == FD_KIND_FILE {
+                        if let Err(e) = vfs.close(vt, prev.vfs_fd) {
+                            if ns.kind == FD_KIND_FILE {
+                                let _ = vfs.close(vt, ns.vfs_fd);
+                            }
+                            return Answer::Reply(0, cap_of(e));
+                        }
+                    } else if prev.kind == FD_KIND_SOCKET {
+                        if let Some(n) = net.as_deref_mut() {
+                            let _ = n.close_socket(prev.vfs_fd);
+                        }
+                    }
+                    for e in fds.iter_mut() {
+                        if e.kind == FD_KIND_EPOLL {
+                            e.members &= !(1u16 << ni);
+                        }
+                    }
+                }
+                fds[ni] = ns;
+                Answer::Reply(newf, STATUS_OK)
+            }
+        }
         /* write (1): the file-class half of increment 5's console write.
          * The bytes arrived behind the request (the kernel's copy-out),
          * the fd table decides the destination, and the VFS's own write
@@ -2735,6 +2971,30 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                         fds[i].flags =
                             (s.flags & !LO_NONBLOCK) | (req & LO_NONBLOCK);
                         Answer::Reply(0, STATUS_OK)
+                    }
+                }
+                F_DUPFD | F_DUPFD_CLOEXEC => {
+                    let min = args[2] as usize;
+                    if min >= LINUX_MAX_FDS {
+                        return Answer::Reply(0, E_INVAL);
+                    }
+                    let cloexec = args[1] == F_DUPFD_CLOEXEC;
+                    let ns = match dup_backing(vfs, vt, &s, cloexec) {
+                        Ok(v) => v,
+                        Err(x) => return Answer::Reply(0, x),
+                    };
+                    match fds.iter().enumerate().skip(min)
+                        .find(|(_, sl)| !sl.used).map(|(i, _)| i) {
+                        Some(i) => {
+                            fds[i] = ns;
+                            Answer::Reply(i as u64, STATUS_OK)
+                        }
+                        None => {
+                            if ns.kind == FD_KIND_FILE {
+                                let _ = vfs.close(vt, ns.vfs_fd);
+                            }
+                            Answer::Reply(0, E_TABLEFULL)
+                        }
                     }
                 }
                 _ => Answer::Reply(0, E_NOSYS),
@@ -5225,8 +5485,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_STAT | LINUX_NEWFSTATAT | LINUX_READLINKAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_UNLINK
-            |            LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
-            | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1 =>
+            | LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
+            | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1
+            | LINUX_PIPE | LINUX_PIPE2 | LINUX_DUP | LINUX_DUP2
+            | LINUX_DUP3 | LINUX_SOCKETPAIR =>
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
                             &mut net, payload, console, now_ns, tasks()[i].gate),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
@@ -6098,6 +6360,52 @@ mod tests {
                        &mut sig, &[]);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)),
                 "a NULL timespec is refused defensively: {:?}", a);
+    }
+
+    #[test]
+    fn uname_and_gettimeofday_answer_the_shim_identity_and_epoch() {
+        let mut brk = ledger();
+        let mut sig = SigState::new();
+        let a = answer(63, &[0x6000, 0, 0, 0, 0, 0], &fds(), &mut brk,
+                       &mut sig, &[]);
+        match a {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, LINUX_UTSNAME_BYTES));
+                for (i, want) in [b"Linux".as_slice(), b"aerosls",
+                                  b"0.1.0-aerosls", b"#1 SMP",
+                                  b"x86_64", b"(none)"].iter().enumerate() {
+                    let off = i * 65;
+                    assert_eq!(&b[off..off + want.len()], *want,
+                               "uname field {}", i);
+                    assert_eq!(b[off + want.len()], 0,
+                               "uname field {} is NUL-terminated", i);
+                }
+            }
+            _ => panic!("uname did not answer a utsname: {:?}", a),
+        }
+        assert!(matches!(answer(63, &[0, 0, 0, 0, 0, 0], &fds(), &mut brk,
+                                 &mut sig, &[]),
+                         Answer::Reply(0, E_INVAL)),
+                "a NULL utsname is refused defensively");
+
+        let a = answer(96, &[0x6000, 0, 0, 0, 0, 0], &fds(), &mut brk,
+                       &mut sig, &[]);
+        match a {
+            Answer::ReplyBytes(ret, len, b) => {
+                assert_eq!((ret, len), (0, LINUX_TIMEVAL_BYTES));
+                assert_eq!(read_u64(&b, 0), GATE_EPOCH_SECS);
+                assert_eq!(read_u64(&b, 8), 0);
+            }
+            _ => panic!("gettimeofday did not answer a timeval: {:?}", a),
+        }
+        assert!(matches!(answer(96, &[0, 0, 0, 0, 0, 0], &fds(), &mut brk,
+                                 &mut sig, &[]),
+                         Answer::Reply(0, STATUS_OK)),
+                "a NULL timeval is a successful no-op");
+        assert!(matches!(answer(96, &[0x6000, 0x7000, 0, 0, 0, 0], &fds(),
+                                 &mut brk, &mut sig, &[]),
+                         Answer::Reply(0, E_NOSYS)),
+                "a non-NULL timezone is refused by name");
     }
 
     #[test]

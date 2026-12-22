@@ -98,8 +98,11 @@ syscall_entry_stub:
     ; ── Route on syscall number in RAX ───────────────────────────────────────
     cmp rax, 105
     je  .do_sls_allocate
-    cmp rax, 110
-    je  .do_sls_valloc
+    ; 110 (getppid in the Linux census, valloc in the SLS table) is
+    ; deliberately NOT routed here for the same reason as 131: the asm
+    ; table runs before do_syscall's personality branch, so number alone
+    ; cannot decide. SLS still reaches sys_sls_valloc through
+    ; do_syscall's SYS_SLS_VALLOC arm.
     cmp rax, 111
     je  .do_sls_vfree
     cmp rax, 112

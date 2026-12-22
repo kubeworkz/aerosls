@@ -189,6 +189,9 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * measured a handler returning */
     {  16, LSC_FD,     0 },   /* ioctl — the Python candidate's census */
     {  19, LSC_FD,     0 },   /* readv — the Python candidate's census */
+    {  22, LSC_FD,     0 },   /* pipe — increment 45 fd-table gap */
+    {  32, LSC_FD,     0 },   /* dup — increment 45 fd-table gap */
+    {  33, LSC_FD,     0 },   /* dup2 — increment 45 fd-table gap */
     {  39, LSC_TASK,   0 },   /* getpid — the group's leader pid (TG-1 I2) */
     /* M1 — the network bridge's eight numbers. Their semantics are the
      * sidecar's SocketOps, exactly as the fd class's are the VFS's. */
@@ -200,6 +203,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  48, LSC_NET,    0 },   /* shutdown */
     {  49, LSC_NET,    0 },   /* bind */
     {  50, LSC_NET,    0 },   /* listen */
+    {  53, LSC_FD,     0 },   /* socketpair — AF_UNIX stream pair over VFS */
     {  56, LSC_THREAD, 0 },   /* clone — the Go thread shape, kernel-local (I2) */
     {  57, LSC_SPAWN,  0 },   /* fork — P1-E eager page-table copy, kernel-local */
     {  58, LSC_SPAWN,  0 },   /* vfork — P1-E: shares parent's cr3; parent parks until exec/exit */
@@ -207,6 +211,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  60, LSC_TASK,   0 },   /* exit — thread-local teardown (TG-1 I2) */
     {  61, LSC_TASK,   0 },   /* wait4 — P1-E: child exit status + zombie */
     {  62, LSC_SIG,    0 },   /* kill — self-target signal delivery (increment 38) */
+    {  63, LSC_LOCAL,  0 },   /* uname — sidecar UTS identity (increment 45) */
     {  72, LSC_FD,     0 },   /* fcntl */
     {  74, LSC_FD,     0 },   /* fsync */
     {  77, LSC_FD,     0 },   /* ftruncate */
@@ -215,6 +220,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  83, LSC_FD,     0 },   /* mkdir */
     {  87, LSC_FD,     0 },   /* unlink */
     {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
+    {  96, LSC_LOCAL,  0 },   /* gettimeofday — sidecar timeval (increment 45) */
     /* The credentials the Python candidate asks for. Nothing kernel-side is
      * read: the sidecar owns identity (procmgr's getuid), so these are
      * sidecar-local answers, not LSC_TASK's kernel-local pid work. */
@@ -222,6 +228,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 104, LSC_LOCAL,  0 },   /* getgid — the Python candidate's census */
     { 107, LSC_LOCAL,  0 },   /* geteuid — the Python candidate's census */
     { 108, LSC_LOCAL,  0 },   /* getegid — the Python candidate's census */
+    { 110, LSC_TASK,   0 },   /* getppid — kernel-local parent pid (increment 45) */
     { 129, LSC_SIG,    0 },   /* rt_sigqueueinfo — siginfo payload queue (increment 42) */
     { 131, LSC_SIG,    0 },   /* sigaltstack — recorded, never delivered */
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
@@ -251,6 +258,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 292, LSC_FD,     0 },   /* dup3 — increment 45 fd-table gap */
+    { 293, LSC_FD,     0 },   /* pipe2 — increment 45 fd-table gap */
     { 297, LSC_SIG,    0 },   /* rt_tgsigqueueinfo — thread-targeted sigqueue payload */
     { 302, LSC_LOCAL,  0 },   /* prlimit64 — M2: ld.so limit probe */
     { 318, LSC_LOCAL,  0 },   /* getrandom — sidecar entropy; the Python
@@ -1232,6 +1241,40 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.aux  = LINUX_TIMESPEC_BYTES;
         p.kind = LINUX_STAGE_RAW;
         if (args[1] == 0) p.refuse = -LINUX_EFAULT;
+    } else if (num == LINUX_UNAME) {
+        /* uname(buf): one 390-byte utsname back at args[0]; NULL is EFAULT
+         * before any post. */
+        if (args[0] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[0];
+        p.len  = LINUX_UTSNAME_BYTES;
+        p.aux  = LINUX_UTSNAME_BYTES;
+        p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETTIMEOFDAY) {
+        /* gettimeofday(tv, tz): the common shape has tz NULL; a non-NULL tv
+         * gets one 16-byte timeval. A non-NULL tz is refused by the sidecar
+         * by name (no timezone state). */
+        if (args[0] != 0) {
+            p.dst  = args[0];
+            p.len  = LINUX_TIMEVAL_BYTES;
+            p.aux  = LINUX_TIMEVAL_BYTES;
+            p.kind = LINUX_STAGE_RAW;
+        }
+    } else if (num == LINUX_PIPE || num == LINUX_PIPE2 ||
+               num == LINUX_SOCKETPAIR) {
+        /* pipe/pipe2's args[0] and socketpair's args[3] receive two u32
+         * descriptors; NULL is EFAULT at the first trap. */
+        uint64_t dst = (num == LINUX_SOCKETPAIR) ? args[3] : args[0];
+        if (dst == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = dst;
+        p.len  = LINUX_PIPE_FD_BYTES;
+        p.aux  = LINUX_PIPE_FD_BYTES;
+        p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_POLL) {
         /* poll(2): the reply is the same array with revents rewritten. */
         if (args[1] > LINUX_POLL_MAX_FDS) {
@@ -1696,6 +1739,12 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
      * payload (or the wrong size) is refused before any byte is written. */
     if (num == LINUX_CLOCK_GETTIME)
         return ret == 0 && n == LINUX_TIMESPEC_BYTES;
+    if (num == LINUX_UNAME)
+        return ret == 0 && n == LINUX_UTSNAME_BYTES;
+    if (num == LINUX_GETTIMEOFDAY)
+        return ret == 0 && n == LINUX_TIMEVAL_BYTES;
+    if (num == LINUX_PIPE || num == LINUX_PIPE2 || num == LINUX_SOCKETPAIR)
+        return ret == 0 && n == LINUX_PIPE_FD_BYTES;
     /* sigaltstack: success and exactly one stack_t back when the caller
      * asked for the old one. */
     if (num == LINUX_SIGALTSTACK)
