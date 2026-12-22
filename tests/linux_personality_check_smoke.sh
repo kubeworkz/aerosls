@@ -146,6 +146,22 @@ FILES=(
     # path, which the declared-path coverage check cannot see: without these
     # two the baseline aborted with Z8 on any faithful copy.
     user/sidecar/src/lib.rs
+    # AK (increment 50) reads the Makefile's arm64 target, the arm64 smoke
+    # kernel sources and the arm64 scope check script; they were missing
+    # from this seed.
+    Makefile
+    kernel/kernel_arm64.c
+    arch/arm64/boot_arm64.S
+    arch/arm64/gic.c
+    arch/arm64/gic.h
+    arch/arm64/mmu.c
+    arch/arm64/mmu.h
+    arch/arm64/uart_pl011.c
+    arch/arm64/uart_pl011.h
+    arch/arm64/linker_arm64.ld
+    user/Cargo.toml
+    tests/linux_arm64_scope_check.sh
+    .github/workflows/ci.yml
 )
 
 for f in "${FILES[@]}" "$GUARD"; do
@@ -1516,6 +1532,13 @@ tooth fault-abandon-no-jump AE "the abandoning arm stopped popping rsp above its
 seed "$W/t175"
 sed -i '/crate::e7_thread_death::spawn_fault_abandon(/d' "$W/t175/user/sidecar/src/entry.rs"
 tooth fault-abandon-unspawned AE "the sidecar stopped spawning the abandoning arm" "$W/t175"
+
+# t176: the arm64 smoke kernel's source list gains the Linux ABI shim — the
+# exact "ARM64 userspace is built now" change the increment-50 policy says is
+# H2 item #1's work, not an arm64-elf edit.
+seed "$W/t176"
+sed -i 's#^AR_C_SRC    = kernel/kernel_arm64.c#AR_C_SRC    = kernel/linux_abi.c kernel/kernel_arm64.c#' "$W/t176/Makefile"
+tooth arm64-linux-abi AK "the arm64 smoke kernel now compiles the Linux ABI shim" "$W/t176"
 
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"

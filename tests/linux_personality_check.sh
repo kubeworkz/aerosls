@@ -125,6 +125,16 @@ PHUT=tests/linux_personality_host_test.c
 HUMAP=tests/user_map_identity_host_test.c
 LTHH=kernel/linux_thread.h
 LTHC=kernel/linux_thread.c
+# AK (increment 50, ARM64 out of scope by decision): the Makefile's arm64
+# target, the smoke kernel sources and the scope check script.
+ARMK=Makefile
+ARMC=kernel/kernel_arm64.c
+ARMBOOT=arch/arm64/boot_arm64.S
+ARMGIC=arch/arm64/gic.c
+ARMMMU=arch/arm64/mmu.c
+ARMUART=arch/arm64/uart_pl011.c
+ARMCL=tests/linux_arm64_scope_check.sh
+ARMCARGO=user/Cargo.toml
 
 # ─── B. The sibling per-CPU block, at the offsets the asm addresses ────────
 # The struct side is pinned by static asserts (a C reorder is a BUILD
@@ -2411,6 +2421,40 @@ if grep -qF '/* LINUX_AT_SYSINFO_EHDR is absent: there is no vDSO (§5.2/§5.5).
     ok "AJ. increment 49 pins no-vDSO live proof: auxv omits AT_SYSINFO_EHDR, clock_gettime/gettimeofday are real traps with sidecar log lines for e7.vdso.probe.0, and the probe/check wiring is present"
 else
     bad "AJ. an increment-49 no-vDSO live-proof pin is gone"
+fi
+
+# ─── AK. E7 increment 50: ARM64 userspace is not built (out of scope) ──────
+# D2/§4.1: the shim targets x86-64 only. ARM64 builds ONLY the SIMI
+# translation-and-scheduling smoke kernel; there is no ARM64 process table,
+# ELF loader, sidecar or Linux syscall ABI. The live check boots the smoke
+# kernel and requires the smoke markers with no [E7] line.
+arm_src="$(awk '/^AR_C_SRC[[:space:]]*=/{f=1} f{print} f&&!/\\$/{exit}' "$ARMK")"
+arm_src_clean=1
+case "$arm_src" in
+    *linux_abi*|*user/*|*elf64_load*|*syscall_dispatch*|*process.c*|*sidecar*|*chan.c*)
+        arm_src_clean=0 ;;
+esac
+if grep -qF 'AR_ASM_SRC  = arch/arm64/boot_arm64.S' "$ARMK" && \
+   grep -qF 'kernel/kernel_arm64.c' <<< "$arm_src" && \
+   grep -qF 'kernel/simi_arm.c' <<< "$arm_src" && \
+   grep -qF 'arch/arm64/mmu.c' <<< "$arm_src" && \
+   grep -qF 'arch/arm64/uart_pl011.c' <<< "$arm_src" && \
+   grep -qF 'arch/arm64/gic.c' <<< "$arm_src" && \
+   [ "$arm_src_clean" -eq 1 ] && \
+   grep -qF 'AR_ELF      = sls_arm64_kernel.elf' "$ARMK" && \
+   ! grep -qF 'arm64-iso' "$ARMK" && \
+   ! grep -qE 'aarch64-(unknown-linux|linux-musl)' "$ARMK" "$ARMCARGO" && \
+   ! grep -qE 'linux_abi|elf64_load|syscall_dispatch|create_sidecar|user_map_page|linux_personality' \
+        "$ARMBOOT" "$ARMGIC" "$ARMMMU" "$ARMUART" "$ARMC" && \
+   grep -qF 'AeroSLS ARM64 Node Kernel Online!' "$ARMC" && \
+   grep -qF 'make arm64-elf' .github/workflows/ci.yml && \
+   grep -qF 'sls_arm64_kernel.elf' .github/workflows/ci.yml && \
+   grep -qF 'AeroSLS ARM64 Node Kernel Online!' "$ARMCL" && \
+   grep -qF '[M4] issuing PSCI SYSTEM_OFF' "$ARMCL" && \
+   grep -qF '[E7]' "$ARMCL"; then
+    ok "AK. increment 50 pins the ARM64 out-of-scope-by-decision: make arm64-elf builds only the SIMI smoke kernel (boot_arm64.S, kernel_arm64.c, simi_arm.c, mmu.c, uart_pl011.c, gic.c) with no Linux ABI/ELF-loader/sidecar source, no arm64 ISO or userspace target, CI boots only sls_arm64_kernel.elf, and the scope check requires the smoke banner, EL0 result 42 and PSCI SYSTEM_OFF with no [E7] userspace line"
+else
+    bad "AK. an increment-50 ARM64-scope pin is gone: arm64-elf's smoke-only source list, no arm64 userspace target/ISO, or the live scope check's markers"
 fi
 
 echo

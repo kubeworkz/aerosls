@@ -775,7 +775,7 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 162 clause ids today, no `GUARD-KIND` — source-only, so it
+landed, 163 clause ids today, no `GUARD-KIND` — source-only, so it
 runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
@@ -1017,7 +1017,7 @@ lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
 29/29 and its smoke 18/18 unchanged in that run — a boot adds an
-observation, not a new clause (162 clause ids and 164 smoke teeth today).
+observation, not a new clause (163 clause ids and 165 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
@@ -6039,6 +6039,31 @@ keeps the passing serial.
 clock read keeps its trap and sidecar round trip cost. Reopening the decision
 would replace this probe's absence check with a vDSO mapping and an auxv entry.
 
+### 10.45 E7 increment 50 — ARM64 userspace is not built: out of scope by decision
+
+**Policy.** The Linux ABI shim targets x86-64 only (D2, §4.1). ARM64 builds
+only the SIMI translation-and-scheduling smoke kernel (`sls_arm64_kernel.elf`):
+`arch/arm64/boot_arm64.S`, `arch/arm64/{mmu.c,uart_pl011.c,gic.c}`,
+`kernel/kernel_arm64.c` and `kernel/simi_arm.c`. There is no ARM64 process
+table, partitions, capability table, ELF loader, sidecar or Linux syscall ABI;
+the ARM64 userspace OS remains H2 item #1 (2.5-month budget, memory-model gate).
+This pins the out-of-scope-by-decision policy with a source guard and a live
+boot rather than porting a userspace.
+
+**What changed.** Guard clause AK in `tests/linux_personality_check.sh` pins
+the Makefile's `arm64-elf` source list to the smoke kernel only, rejects any
+Linux ABI, ELF-loader or sidecar source in the ARM64 build, and requires no
+ARM64 ISO or userspace target. CI's `arm64-guards` job builds and boots only
+`sls_arm64_kernel.elf`. `tests/linux_arm64_scope_check.sh` (source half plus a
+live `qemu-system-aarch64 -M virt` boot) requires the smoke banner, the EL1
+drop, the EL0 SIMI result 42, `[M4] issuing PSCI SYSTEM_OFF` with QEMU exit 0,
+and the absence of any `[E7]` Linux-personality or sidecar line.
+`evidence/linux_arm64_scope_boot.log` keeps the passing serial.
+
+**Named limits.** ARM64 userspace, the ARM64 Linux personality, and an ARM64
+ISO or sidecar image remain unbuilt and are not claimed. Reopening this
+decision is H2 item #1's port, not a shim increment.
+
 ## Appendix A — Evidence index
 
 Everything this document asserts about the tree, with its source:
@@ -6102,7 +6127,7 @@ Everything this document asserts about the tree, with its source:
 
 ## Appendix B — Named gaps, each with its destination
 
-**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes and the signal remainders — together with ARM64 userspace; the process lifecycle row is now **LANDED** with its remaining limits named inside the row, whose own row names H2 item #1 as its destination; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, the memory class's last seam (`munmap`) at increment 25 (guard clause X), thread limits **LANDED** at increment 47 (§10.42, guard clause AH) with the 8-per-group cap and all-or-nothing shared clone flags kept as the policy, and namespaces/set_tid/`/proc` **LANDED as out-of-scope-by-name policy** at increment 48 (§10.43, guard clause AI), and the accepted no-vDSO decision **pinned live** at increment 49 (§10.44, guard clause AJ) — each named by its own row below.
+**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes and the signal remainders. The process lifecycle row is now **LANDED** with its remaining limits named inside the row; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, the memory class's last seam (`munmap`) at increment 25 (guard clause X), thread limits **LANDED** at increment 47 (§10.42, guard clause AH) with the 8-per-group cap and all-or-nothing shared clone flags kept as the policy, namespaces/set_tid/`/proc` **LANDED as out-of-scope-by-name policy** at increment 48 (§10.43, guard clause AI), the accepted no-vDSO decision **pinned live** at increment 49 (§10.44, guard clause AJ), and ARM64 userspace **pinned as out-of-scope-by-decision** at increment 50 (§10.45, guard clause AK), whose row names H2 item #1 as its destination — each named by its own row below.
 
 | Gap | Consequence if unaddressed | Destination |
 |---|---|---|
@@ -6117,7 +6142,7 @@ Everything this document asserts about the tree, with its source:
 | No `CAP_E*` → Linux errno table (and a `CAP_NONE` sentinel in returns) | silent wrong errors (§5.7) | **LANDED** — increment 1 (§10.5): `linux_errno_from_cap()`/`cap_code_from_linux_errno()` total over all twelve `CAP_E*`, the `CAP_ERR_*` family and the `CAP_NONE` sentinel, applied only at the reply; `tests/linux_errno_map_host_test.c` (51 checks in that run, exhaustive both ways; 19 `CHECK` sites today), and the flipped-mapping tooth reddens the forward clause |
 | Target designated, but no candidate binary and therefore no artifact | the table is still unmeasured; `--check` reports a named skip rather than a pass | **LANDED** — `backup/aerobackup/` (static musl, 27 tests, no dependencies) is designated in `tools/linux_abi_candidate.conf` and censused at `tools/linux_syscall_census.txt` (26 traced syscalls plus the proved vDSO backstop, §5.5); `tests/linux_syscall_table_host_test.c` (69 checks in that run: the 53 rows plus 16 singles) and the source-only `tests/linux_abi_census_check.sh` with its smoke hold the artifact and the anti-placeholder refusals |
 | No thread groups / `clone` / `futex` | Go and every threaded runtime are out (§7) | **LANDED** — the substrate, not the Go acceptance gate: `clone` (56), `gettid` (186), `getpid` (39), `exit` (60), `futex` (202) and `openat` (257) closed TG-1's six gaps, and none of them remains (`docs/AeroSLS-E7-Thread-Group-Gate-v0.1.md` §7, TG-1 I1–I5; TG-2d landed the group replay); `clone3` (435) is a real `LSC_THREAD` row (§10.31), and a thread now owns one forward pair with the lease deleted (§10.32). **Remainder, named:** the six shared flags are still required together (per-bit acceptance is P1-B item 2) and `clone3`'s `set_tid` is refused rather than honoured (no PID namespaces), both per §10.31's named limits, which this increment did not move; the Go gate (G1.1–G1.8) remains TG-1's acceptance run |
-| No ARM64 userspace OS | E7 cannot run there (§4.1) | H2 item #1 |
+| No ARM64 userspace OS | E7 cannot run there (§4.1) | **ACCEPTED, out of scope by decision at increment 50 (§10.45, guard clause AK)** — x86-64 first (D2); ARM64 builds only the SIMI smoke kernel (no process table, ELF loader, sidecar or Linux syscall ABI), pinned by guard clause AK and the live `tests/linux_arm64_scope_check.sh` boot of `sls_arm64_kernel.elf` (`evidence/linux_arm64_scope_boot.log`); the destination remains H2 item #1's ARM64 userspace port |
 | No environment checkpoint/restore | the inherited gate cannot be passed (§8) | **LANDED** — v0.2 P1a (commits #58/#62): the versioned record, the payload's pages, park state and console, and a partition quiesce that restores its prior pause state; `tests/env_checkpoint_restore_check.sh` proves a file and a shell variable survive a reboot. The Linux task's share rode it at increments 20–21 (§10.14) |
 | No Linux task in the checkpoint record or payload | the gate's cycle half restores the two sidecars and loses the first user; its descriptors and heap cannot come back | **LANDED** — increment 20 (§10.14): the record's third slot carries `entry`/stack/caps and the payload's `EnvPayloadTask` carries the 20-word context, `fs_base`, both cursors and every page's permission. Increment 21's live run replays it |
 | The Linux tenant resumes at its captured `rip`/`rsp` after a reboot | without it a restore either re-enters `_start` or holds the copy forever, and the cycle half never completes | **LANDED** — increment 21 (§10.14): one invocation, two boots, adopted at `rip=0x8057ab7 rsp=0x4000000a9778 stop=spent`, the copy finishing after the reboot with one `Copying`, one `Done (524288 bytes, 504 sparse holes, 4 kept)` and no `[FAULT]`; `evidence/e7_gate_reboot.log` |

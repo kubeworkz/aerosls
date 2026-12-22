@@ -2398,6 +2398,9 @@ jobs:
           [ "$mid" -ge 1 ] || fail "no EL0 excursion between [TICK 1] and [TICK 2]"
           echo "OK: M4a+M4b+M4c+M5+M5.1+M5.2+M5.3 arm64 kernel booted — banner + TTBR1 kernel + EL0 user pages + activation cache (1 MISS / 3 HITs) + contention-probe GIC ticks [TICK 1..4] interleaved with the EL0 excursions + nested virtual-timer IRQ ([TICK 5] window, [TICK 6] preempts the physical handler) + SIMI result 42 x4 + PSCI SYSTEM_OFF (rc=0)"
 
+      - name: Pin the ARM64 scope (smoke kernel only, no Linux ABI or userspace)
+        run: bash tests/linux_arm64_scope_check.sh
+
       - name: Teeth — the mem_touch EL0-only claim is machine-checked, not asserted (plan doc §10.203)
         run: |
           # §10.203: the stock boot asserts mem_touch returns its tooth
