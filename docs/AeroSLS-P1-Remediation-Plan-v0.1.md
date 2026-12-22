@@ -127,9 +127,10 @@ with its kernel row (`kernel/linux_abi.c:148`) and the interruptible park
    bitmask, so real-time signals collapse to one bit, there is no `sigqueueinfo`,
    and increment 38 added `kill`/`tgkill` rows; increment 39 resolves another
    task row (child or sibling) by pid or tgid/tid with a live boot probe check
-   in tests/linux_signal_probe_check.sh, while process-group targets still
-   answer ENOSYS and real-time queueing stays open. A real queue lands with a
-   wider target model.
+   for parent-to-child and sibling-to-sibling signals in
+   tests/linux_signal_probe_check.sh, while process-group targets still answer
+   ENOSYS and real-time queueing stays open. A real queue lands with a wider
+   target model.
 3. **fpstate (closed for legacy FXSAVE, increment 37).** The frame is 952
    bytes with fpstate at 440; fxsave at delivery and fxrstor at rt_sigreturn
    restore XMM, with MXCSR masked on restore. AVX/xsave and per-task XMM

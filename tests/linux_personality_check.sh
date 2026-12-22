@@ -2175,8 +2175,13 @@ if grep -qF '.Lsig_try:' "$FIX" && \
    grep -qF '.Lxkill_flow:' "$FIX" && \
    grep -qF 'XKILL-TG-OK reached the serial log' tests/linux_signal_probe_check.sh && \
    grep -qF 'XKILL-KILL-WAIT-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF '.Lsib_sender_child:' "$FIX" && \
+   grep -qF 'XSIB-TG-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF 'XSIB-SEND-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF 'XSIB-WAIT-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF '[E7] sig 14 (code 0) -> handler ' tests/linux_signal_probe_check.sh && \
    grep -qF '[E7] sig 12 (code 0) -> handler ' tests/linux_signal_probe_check.sh; then
-    ok "P12. the delivery has a LIVE proof, not only a host test: the probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and returns through rt_sigreturn, and increment 39 adds the cross-task arm (parent forks a child, parks it in poll, sends tgkill SIGUSR2 for XKILL-TG-OK and wait status 0, then kill SIGKILL for wait status 0x900); tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig 10 and sig 12 delivery lines with the frame and the 0x200 mask, with MARKERS 409-420 absent"
+    ok "P12. the delivery has a LIVE proof, not only a host test: the probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and returns through rt_sigreturn, increment 39 adds parent-to-child tgkill SIGUSR2 and kill SIGKILL checks, and the sibling arm has a forked sender child tgkill its parked sibling with SIGALRM (XSIB-TG-OK, XSIB-SEND-OK, XSIB-WAIT-OK); tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig 10, 12 and 14 delivery lines, with MARKERS 409-426 absent"
 else
     bad "P12. the live proof is incomplete: a fixture without the handler or without its terminal step, a kernel that stopped printing the delivery line, or a check that no longer reads it — any of these leaves the wired delivery asserted from source only, which is exactly what this increment was not allowed to do"
 fi

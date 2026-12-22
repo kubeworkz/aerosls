@@ -43,6 +43,12 @@
 #   418   tgkill(child, child, SIGUSR2) answered nonzero
 #   419   kill(child, SIGKILL) answered nonzero
 #   420   the tgkill target returned from poll without receiving its signal
+#   421   rt_sigaction refused the sibling SIGALRM handler install
+#   422   fork refused in the sibling-to-sibling flow
+#   423   the sender sibling's tgkill(sibling, sibling, SIGALRM) was nonzero
+#   424   parent wait4 for the sibling target did not see normal exit 0
+#   425   parent wait4 for the sender sibling did not see normal exit 0
+#   426   the sibling target returned from poll without receiving its signal
 #
 # Cross-task live evidence (E7 increment 39):
 #   XKILL-TG-OK          written by the TARGET child's SIGUSR2 handler
@@ -50,6 +56,11 @@
 #   XKILL-KILL-WAIT-OK   parent wait4 reaped the kill target with status 0x900
 #   [E7] sig 12 ...      the kernel's own frame delivery line for the target
 #   XKILL-TG-POLL-RET    absent: the target stayed parked until the frame came
+#   XSIB-SEND-OK         written by the sender sibling after tgkill returned 0
+#   XSIB-TG-OK           written by the sibling target's SIGALRM handler
+#   XSIB-WAIT-OK         parent wait4 reaped both siblings with exit status 0
+#   [E7] sig 14 ...      the kernel's own frame delivery line for the sibling
+#   XSIB-POLL-RET        absent: the sibling target stayed parked until the frame
 #
 # What proves the handler ran, in order of strength:
 #   1. SIGHAND-OK appears — only .Lhandler writes those bytes;
@@ -94,10 +105,10 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
 
 grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
 
-if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"; then
-    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), waits for both, and carries the target handler marker"
+if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"; then
+    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, waits for all, and carries the target handler markers"
 else
-    bad "the fixture lost the cross-task fork/tgkill/kill/wait flow or its target handler marker"
+    bad "the fixture lost the cross-task fork/tgkill/kill/wait or sibling-to-sibling flow or its target handler markers"
 fi
 
 # The refusal's own source shape, read from .Lsig_try up to the install's
@@ -179,7 +190,7 @@ done
 sleep 1
 # Wait for the parent's cross-task flow after the self-signal return.
 for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
-    grep -aqF 'XKILL-KILL-WAIT-OK' "$LOG" 2>/dev/null && break
+    grep -aqF 'XSIB-WAIT-OK' "$LOG" 2>/dev/null && break
     grep -aqF 'num=414' "$LOG" 2>/dev/null && break
     grep -aqF 'num=415' "$LOG" 2>/dev/null && break
     grep -aqF 'num=416' "$LOG" 2>/dev/null && break
@@ -187,6 +198,12 @@ for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
     grep -aqF 'num=418' "$LOG" 2>/dev/null && break
     grep -aqF 'num=419' "$LOG" 2>/dev/null && break
     grep -aqF 'num=420' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=421' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=422' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=423' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=424' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=425' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=426' "$LOG" 2>/dev/null && break
     ! kill -0 "$QPID" 2>/dev/null && break
     sleep 1
 done
@@ -267,6 +284,31 @@ if grep -aqF 'XKILL-TG-POLL-RET' "$LOG" 2>/dev/null; then
 else
     ok "XKILL-TG-POLL-RET absent, as success requires"
 fi
+if grep -aqF 'XSIB-SEND-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-SEND-OK reached the serial log — the sender sibling's tgkill returned 0"
+else
+    bad "no XSIB-SEND-OK: the sender sibling did not complete its tgkill call"
+fi
+if grep -aqF 'XSIB-TG-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-TG-OK reached the serial log — the sibling target entered its SIGALRM handler"
+else
+    bad "no XSIB-TG-OK: the sibling target never ran its handler"
+fi
+if grep -aqF '[E7] sig 14 (code 0) -> handler ' "$LOG" 2>/dev/null; then
+    ok "the kernel printed its own delivery line for signal 14 to the sibling task"
+else
+    bad "no [E7] sig 14 delivery line: the sibling signal frame was not built and entered"
+fi
+if grep -aqF 'XSIB-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-WAIT-OK reached the serial log — parent wait4 reaped both siblings with exit status 0"
+else
+    bad "no XSIB-WAIT-OK: the sibling pair did not complete with normal exits"
+fi
+if grep -aqF 'XSIB-POLL-RET' "$LOG" 2>/dev/null; then
+    bad "XSIB-POLL-RET appeared: the sibling target returned from poll without receiving its signal"
+else
+    ok "XSIB-POLL-RET absent, as success requires"
+fi
 
 # The refusal branch, live: a 15 with NO handler entered. The sidecar's 15
 # arm refuses (E_INVAL) and the gate must fall through to the errno the §5.7
@@ -318,7 +360,7 @@ else
     bad "the probe did not reach its earlier markers, so this boot proves less than claimed"
 fi
 
-for marker in 409 410 411 412 413 414 415 416 417 418 419 420; do
+for marker in 409 410 411 412 413 414 415 416 417 418 419 420 421 422 423 424 425 426; do
     if grep -aqE "(^|[^0-9])$marker([^0-9]|$)" "$LOG" 2>/dev/null \
        && grep -aqF "num=$marker" "$LOG" 2>/dev/null; then
         case "$marker" in
@@ -334,6 +376,12 @@ for marker in 409 410 411 412 413 414 415 416 417 418 419 420; do
             418) why='tgkill(child, child, SIGUSR2) answered nonzero' ;;
             419) why='kill(child, SIGKILL) answered nonzero' ;;
             420) why='the tgkill target returned from poll without receiving its signal' ;;
+            421) why='rt_sigaction refused the sibling SIGALRM handler install' ;;
+            422) why='fork refused in the sibling-to-sibling flow' ;;
+            423) why='the sender sibling tgkill answered nonzero' ;;
+            424) why='parent wait4 for the sibling target did not see normal exit 0' ;;
+            425) why='parent wait4 for the sender sibling did not see normal exit 0' ;;
+            426) why='the sibling target returned from poll without receiving its signal' ;;
         esac
         bad "MARKER $marker appeared: $why"
     else

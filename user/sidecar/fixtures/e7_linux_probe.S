@@ -718,6 +718,65 @@ _start:
     mov     $.Lxkill_killwait_end-.Lxkill_killwait_msg, %edx
     mov     $1, %eax
     syscall
+
+    /* Sibling-to-sibling delivery: parent forks target child (r12) and
+     * sender child (r13); the sender inherits r12 and sends tgkill to its
+     * sibling. The target parks in poll; its SIGALRM handler writes
+     * XSIB-TG-OK and exits 0. Both children are reaped by the parent. */
+    lea     .Lsib_handler(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $14, %edi                 /* SIGALRM */
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lsib_install_bad
+
+    mov     $57, %eax                 /* fork target sibling */
+    syscall
+    test    %rax, %rax
+    js      .Lsib_fork_bad
+    jz      .Lsib_target_child
+    mov     %rax, %r12                /* r12 = target sibling pid/tid */
+
+    mov     $57, %eax                 /* fork sender sibling */
+    syscall
+    test    %rax, %rax
+    js      .Lsib_fork_bad
+    jz      .Lsib_sender_child
+    mov     %rax, %r13                /* r13 = sender sibling pid */
+
+    mov     $61, %eax                 /* wait4(sender, rsp, 0, 0) */
+    mov     %r13, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r13, %rax
+    jne     .Lsib_sender_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lsib_sender_wait_bad
+    mov     $61, %eax                 /* wait4(target, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lsib_target_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lsib_target_wait_bad
+    lea     .Lsib_wait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsib_wait_end-.Lsib_wait_msg, %edx
+    mov     $1, %eax
+    syscall
     jmp     .Lsoft_tail
 
 .Lxkill_child:
@@ -790,6 +849,79 @@ _start:
 .Lsigret_msg:
     .ascii  "SIGRET-OK\n"
 
+
+.Lsib_target_child:
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $-1, %edx
+    mov     $7, %eax
+    syscall
+    lea     .Lsib_pollret_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsib_pollret_end-.Lsib_pollret_msg, %edx
+    mov     $1, %eax
+    syscall
+    mov     $426, %eax
+    syscall
+    mov     $3, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lsib_sender_child:
+    /* r12 was inherited from the parent's fork context: sibling target pid. */
+    mov     $234, %eax                /* tgkill(target, target, 14) */
+    mov     %r12, %rdi
+    mov     %r12, %rsi
+    mov     $14, %edx
+    syscall
+    test    %rax, %rax
+    jne     .Lsib_send_bad
+    lea     .Lsib_send_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsib_send_end-.Lsib_send_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lsib_handler:
+    lea     .Lsib_tg_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsib_tg_end-.Lsib_tg_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lsib_install_bad:
+    mov     $421, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lsib_fork_bad:
+    mov     $422, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lsib_send_bad:
+    mov     $423, %eax
+    syscall
+    mov     $4, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+.Lsib_target_wait_bad:
+    mov     $424, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lsib_sender_wait_bad:
+    mov     $425, %eax
+    syscall
+    jmp     .Lsoft_tail
+
 .Lnohand_msg:
     .ascii  "SIGRET-NOHAND-OK\n"
 .Lnohand_end:
@@ -809,6 +941,22 @@ _start:
 .Lxkill_pollret_msg:
     .ascii  "XKILL-TG-POLL-RET\n"
 .Lxkill_pollret_end:
+
+.Lsib_tg_msg:
+    .ascii  "XSIB-TG-OK\n"
+.Lsib_tg_end:
+
+.Lsib_send_msg:
+    .ascii  "XSIB-SEND-OK\n"
+.Lsib_send_end:
+
+.Lsib_wait_msg:
+    .ascii  "XSIB-WAIT-OK\n"
+.Lsib_wait_end:
+
+.Lsib_pollret_msg:
+    .ascii  "XSIB-POLL-RET\n"
+.Lsib_pollret_end:
 
 .Lmsg:
     .ascii  "E7FD-WRITE-OK\n"
