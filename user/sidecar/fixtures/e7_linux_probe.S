@@ -1293,11 +1293,12 @@ _start:
     syscall
     jmp     .Lsoft_tail
 
-/* Blocked standard signal flow: child installs SIGUSR1 (SA_SIGINFO) and
- * SIGUSR2, tkill's itself with SIGUSR2 to enter the outer handler, which
- * blocks SIGUSR1 and queues two standard payloads to itself. On return
- * through the restorer the mask is 0 and SIGUSR1 is pending with the first
- * payload; a parked poll receives that handler frame. */
+/* Blocked standard signal flow: child installs SIGUSR1 (SA_SIGINFO), blocks
+ * it, queues two rt_sigqueueinfo payloads to itself, then calls
+ * rt_sigprocmask UNBLOCK with an oldset pointer. The unblock reply delivers
+ * the handler directly with the FIRST payload; after the handler returns
+ * through the restorer, the oldset must hold the blocked mask 0x200 and the
+ * child writes XSTDQ-DONE-OK. */
 .Lstdq_child:
     lea     .Lstdq_inner(%rip), %rax
     mov     %rax, 0(%rsp)
@@ -1314,62 +1315,15 @@ _start:
     test    %rax, %rax
     jne     .Lstdq_install_bad
 
-    lea     .Lstdq_outer(%rip), %rax
-    mov     %rax, 0(%rsp)
-    movq    $0, 8(%rsp)
-    movq    $0, 16(%rsp)
-    lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
-    mov     $12, %edi
-    lea     (%rsp), %rsi
-    xor     %edx, %edx
-    mov     $8, %r10d
-    mov     $13, %eax
-    syscall
-    test    %rax, %rax
-    jne     .Lstdq_install_bad
-
-    mov     $39, %eax                 /* getpid -> own pid/tid */
-    syscall
-    mov     %rax, %r12
-    mov     $200, %eax                /* tkill(pid, SIGUSR2) */
-    mov     %r12, %rdi
-    mov     $12, %esi
-    syscall
-    test    %rax, %rax
-    jne     .Lstdq_send_bad
-    lea     .Lstdq_outer_msg(%rip), %rsi
-    mov     $1, %edi
-    mov     $.Lstdq_outer_end-.Lstdq_outer_msg, %edx
-    mov     $1, %eax
-    syscall
-
-    mov     $7, %eax                  /* parked poll wakes into SIGUSR1 */
-    xor     %edi, %edi
-    xor     %esi, %esi
-    mov     $200, %edx
-    syscall
-    lea     .Lstdq_done_msg(%rip), %rsi
-    mov     $1, %edi
-    mov     $.Lstdq_done_end-.Lstdq_done_msg, %edx
-    mov     $1, %eax
-    syscall
-    xor     %edi, %edi
-    mov     $231, %eax
-    syscall
-    jmp     .Lhang
-
-.Lstdq_outer:
-    sub     $160, %rsp
     movq    $0x200, 0(%rsp)           /* SIGUSR1 bit */
     xor     %edi, %edi                /* SIG_BLOCK */
-    mov     %rsp, %rsi
+    lea     (%rsp), %rsi
     xor     %edx, %edx
     mov     $8, %r10d
     mov     $14, %eax
     syscall
     test    %rax, %rax
-    jne     .Lstdq_handler_bad
+    jne     .Lstdq_send_bad
 
     xor     %eax, %eax
     mov     %rax, 32(%rsp)
@@ -1402,7 +1356,7 @@ _start:
     lea     32(%rsp), %rdx
     syscall
     test    %rax, %rax
-    jne     .Lstdq_handler_bad
+    jne     .Lstdq_send_bad
     movabs  $0x99999999aaaaaaaa, %rax
     mov     %rax, 56(%rsp)
     mov     $129, %eax
@@ -1411,17 +1365,32 @@ _start:
     lea     32(%rsp), %rdx
     syscall
     test    %rax, %rax
-    jne     .Lstdq_handler_bad
-    add     $160, %rsp
-    jmp     .Lrestorer
-.Lstdq_handler_bad:
-    lea     .Lstdq_bad_msg(%rip), %rsi
+    jne     .Lstdq_send_bad
+
+    movq    $0, 8(%rsp)               /* oldset destination */
+    movq    $0x200, 0(%rsp)
+    mov     $1, %edi                  /* SIG_UNBLOCK */
+    lea     (%rsp), %rsi
+    lea     8(%rsp), %rdx
+    mov     $8, %r10d
+    mov     $14, %eax
+    syscall                           /* delivers SIGUSR1 directly */
+    cmpq    $0x200, 8(%rsp)
+    jne     .Lstdq_send_bad
+    lea     .Lstdq_oldset_msg(%rip), %rsi
     mov     $1, %edi
-    mov     $.Lstdq_bad_end-.Lstdq_bad_msg, %edx
+    mov     $.Lstdq_oldset_end-.Lstdq_oldset_msg, %edx
     mov     $1, %eax
     syscall
-    add     $160, %rsp
-    jmp     .Lrestorer
+    lea     .Lstdq_done_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_done_end-.Lstdq_done_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
 
 .Lstdq_inner:
     cmpl    $10, 0(%rsi)
@@ -1552,9 +1521,9 @@ _start:
     .ascii  "XSTDQ-P1-OK\n"
 .Lstdq_p1_end:
 
-.Lstdq_outer_msg:
-    .ascii  "XSTDQ-OUTER-OK\n"
-.Lstdq_outer_end:
+.Lstdq_oldset_msg:
+    .ascii  "XSTDQ-OLDSET-OK\n"
+.Lstdq_oldset_end:
 
 .Lstdq_bad_msg:
     .ascii  "XSTDQ-PAYLOAD-BAD\n"

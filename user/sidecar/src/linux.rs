@@ -888,11 +888,10 @@ fn reveal_verdict(sig: &SigState, new_mask: u64) -> (u8, u64) {
         {
             continue; /* discard — its delivery is a no-op */
         } else if dispo(sig, sig_no as u64) == DISPO_HANDLER {
-            /* A handler this shim recorded but cannot invoke (no signal
-             * frame, no rt_sigreturn). Refuse the CALL before the mask
-             * moves — running the default action instead would be a signal
-             * the caller never asked for. */
-            return (2, 0);
+            /* Verdict 3: the ordinary 14 arm delivers this handler frame
+             * after committing the new mask. The tagged probe maps it to
+             * E_NOSYS because a trap-delivered handler must not nest. */
+            return (3, sig_no as u64);
         } else if default_action(sig_no as u64) == ACT_TERMINATE {
             return (1, sig_no as u64);
         } else {
@@ -1702,6 +1701,7 @@ fn answer(
                 match verdict {
                     1 => Answer::SignalKill(kill_sig),
                     2 => Answer::Reply(0, E_NOSYS),
+                    3 => Answer::Reply(0, E_NOSYS),
                     _ => {
                         sig_keep_pending_mask(sig, new_mask);
                         Answer::Reply(0, STATUS_OK)
@@ -1742,6 +1742,27 @@ fn answer(
                         match verdict {
                             1 => Answer::SignalKill(kill_sig),
                             2 => Answer::Reply(0, E_NOSYS),
+                            3 => {
+                                /* Increment 44: the ordinary unblock
+                                 * delivers a revealed pending handler
+                                 * directly. Keep that signal's pending bit
+                                 * for pending_handler_frame to consume, drop
+                                 * the other revealed bits as before, move
+                                 * the mask, then build the frame with
+                                 * `blocked = new_mask`. The kernel writes
+                                 * oldset from its staged mask and commits
+                                 * the handler frame in the same reply. */
+                                let handler_no = kill_sig;
+                                let keep = new_mask
+                                    | (1u64 << (handler_no - 1));
+                                sig_keep_pending_mask(sig, keep);
+                                sig.mask = new_mask;
+                                match pending_handler_frame(sig, handler_no) {
+                                    Some(frame) =>
+                                        Answer::SignalFrame(frame, handler_no),
+                                    None => Answer::Reply(0, E_NOSYS),
+                                }
+                            }
                             _ => {
                                 /* Pass 2: apply — the revealed discards
                                  * leave the pending set (pending &= mask
@@ -5628,7 +5649,14 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 let n = fmt_sig_line(&mut ex, b" sig=", signo,
                                      b" handler -> frame\n");
                 enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
-                reply_bytes(k, ch_w, rr.tag, num, 0, &frame);
+                if num == LINUX_RT_SIGPROCMASK {
+                    /* Increment 44: an unblock reply rides on 14's RAW
+                     * oldset plan, so mark it LSGF for the kernel's
+                     * signal-frame reply branch. */
+                    reply_sigframe(k, ch_w, rr.tag, num, &frame);
+                } else {
+                    reply_bytes(k, ch_w, rr.tag, num, 0, &frame);
+                }
             }
             Answer::SignalKill(kill_sig) => {
                 /* E7 increment 10 (§10.13's step 2): a signal's default
@@ -6619,6 +6647,31 @@ mod tests {
         assert_eq!(cleared.std_payload[STD as usize], first);
         sig_clear_pending(&mut cleared);
         assert_eq!(cleared.std_payload[STD as usize], SigPayload::NONE);
+
+        /* Increment 44: the ordinary rt_sigprocmask unblock itself builds
+         * the pending standard signal's handler frame from the retained
+         * first payload, with new_mask as the frame's blocked set. */
+        let mut via_unblock = fresh();
+        via_unblock.act[STD as usize] =
+            [0x401000, SIG_SA_SIGINFO | SIG_SA_NODEFER, 0, 0x402000];
+        via_unblock.mask = std_bit;
+        assert!(sig_add_pending_with_payload(&mut via_unblock, STD, first));
+        assert!(sig_add_pending_with_payload(&mut via_unblock, STD, second));
+        let a = answer(14, &[1, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+                       &mut via_unblock, &set_payload(std_bit));
+        match a {
+            Answer::SignalFrame(f, signo) => {
+                assert_eq!(signo, STD);
+                assert_eq!(read_u64(&f, 4) as u32 as i32, -1);
+                assert_eq!(read_u64(&f, 88), first.value,
+                           "unblock frame carries the first standard payload");
+                assert_eq!(read_u64(&f, 48), 0,
+                           "frame blocked set is the new mask");
+            }
+            other => panic!("unblock must deliver standard handler: {:?}", other),
+        }
+        assert_eq!(via_unblock.pending & std_bit, 0);
+        assert_eq!(via_unblock.std_payload[STD as usize], SigPayload::NONE);
     }
 
     #[test]
@@ -6688,9 +6741,9 @@ mod tests {
         assert_ne!(sig.mask & (1 << 9), 0,
                    "and the handler runs with its own signal blocked");
 
-        /* Blocked: the signal PENDS (Linux's own answer) and no frame is
-         * built yet; the unblock that would reveal it refuses the CALL —
-         * the reveal path's delivery is not wired (named limit). */
+        /* Blocked: the signal PENDS (Linux's own answer). Increment 44:
+         * the ordinary unblock delivers the revealed handler frame directly
+         * with the new mask as its blocked set. */
         let mut sig = fresh();
         answer(13, &[10, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
                &mut sig, &act_payload(0x800abcd));
@@ -6700,12 +6753,41 @@ mod tests {
                        &mut sig, &[]);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "blocked: {:?}", a);
         assert_ne!(sig.pending & (1 << 9), 0);
-        let before = sig.mask;
         let a = answer(14, &[1, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
                        &mut sig, &set_payload(1 << 9));
-        assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "unblock: {:?}", a);
-        assert_eq!(sig.mask, before, "the refusal moved no mask");
-        assert_ne!(sig.pending & (1 << 9), 0, "and no pending bit vanished");
+        match a {
+            Answer::SignalFrame(f, signo) => {
+                assert_eq!(signo, 10);
+                assert_eq!(read_u64(&f, 16), 0x800abcd,
+                           "unblock frame carries the handler address");
+                assert_eq!(read_u64(&f, 48), 0,
+                           "the frame's blocked set is new_mask");
+            }
+            other => panic!("unblock handler must emit a delivery: {:?}", other),
+        }
+        assert_eq!(sig.pending & (1 << 9), 0, "delivery consumed the bit");
+        assert_ne!(sig.mask & (1 << 9), 0,
+                   "the handler runs with its own signal blocked");
+        assert_eq!(sig.saved_mask, 0, "saved mask is new_mask");
+        assert!(sig.handler_active);
+
+        /* The tagged fault-window probe still refuses a handler reveal: a
+         * trap-delivered handler must not nest another frame. */
+        let mut tag = fresh();
+        answer(13, &[10, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut tag, &act_payload(0x800abcd));
+        answer(14, &[2, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut tag, &set_payload(1 << 9));
+        answer(200, &[TID, 10, 0, 0, 0, 0], &fds(), &mut ledger(),
+               &mut tag, &[]);
+        let before = tag.mask;
+        let a = answer(14, &[1, 0x4000, 0, 8, 0, SIG_MASK_REVEAL_TAG],
+                       &fds(), &mut ledger(), &mut tag, &set_payload(1 << 9));
+        assert!(matches!(a, Answer::Reply(0, E_NOSYS)),
+                "tagged handler reveal stays refused: {:?}", a);
+        assert_eq!(tag.mask, before, "the refusal moved no mask");
+        assert_ne!(tag.pending & (1 << 9), 0,
+                   "and no pending bit vanished");
     }
 
     #[test]

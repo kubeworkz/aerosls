@@ -127,8 +127,8 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
 
 grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
 
-if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"    && grep -qF '.Lgrp_handler:' "$FIX" && grep -qF '.Lgrp_child:' "$FIX"    && grep -qF 'XGRP-TG-OK' "$FIX" && grep -qF 'XGRP-WAIT-OK' "$FIX"    && grep -qF 'XGRP-POLL-RET' "$FIX" && grep -qF 'mov     $39, %eax' "$FIX"    && grep -qF 'neg     %rdi' "$FIX" && grep -qF '.Lrtq_handler:' "$FIX"    && grep -qF '.Lrtq_child:' "$FIX" && grep -qF 'XRTQ-HAND-OK' "$FIX"    && grep -qF 'XRTQ-P1-OK' "$FIX"    && grep -qF 'XRTQ-P2-OK' "$FIX" && grep -qF 'XRTQ-P3-OK' "$FIX"    && grep -qF 'XRTQ-PAYLOAD-BAD' "$FIX" && grep -qF 'XRTQ-DONE-OK' "$FIX" && grep -qF 'XRTQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $297, %eax' "$FIX"    && grep -qF 'mov     $32, %edi' "$FIX"    && grep -qF '.Lstdq_child:' "$FIX"    && grep -qF '.Lstdq_outer:' "$FIX"    && grep -qF '.Lstdq_inner:' "$FIX"    && grep -qF 'XSTDQ-HAND-OK' "$FIX"    && grep -qF 'XSTDQ-P1-OK' "$FIX"    && grep -qF 'XSTDQ-PAYLOAD-BAD' "$FIX"    && grep -qF 'XSTDQ-OUTER-OK' "$FIX"    && grep -qF 'XSTDQ-DONE-OK' "$FIX"    && grep -qF 'XSTDQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $129, %eax' "$FIX"; then
-    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, sends kill(-pgid) to two group children, queues three SIGRT 32 sigqueue payloads to a polling child, blocks SIGUSR1 inside a SIGUSR2 handler and queues two standard payloads before a parked poll wakes into the first, waits for all, and carries the target handler markers"
+if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"    && grep -qF '.Lgrp_handler:' "$FIX" && grep -qF '.Lgrp_child:' "$FIX"    && grep -qF 'XGRP-TG-OK' "$FIX" && grep -qF 'XGRP-WAIT-OK' "$FIX"    && grep -qF 'XGRP-POLL-RET' "$FIX" && grep -qF 'mov     $39, %eax' "$FIX"    && grep -qF 'neg     %rdi' "$FIX" && grep -qF '.Lrtq_handler:' "$FIX"    && grep -qF '.Lrtq_child:' "$FIX" && grep -qF 'XRTQ-HAND-OK' "$FIX"    && grep -qF 'XRTQ-P1-OK' "$FIX"    && grep -qF 'XRTQ-P2-OK' "$FIX" && grep -qF 'XRTQ-P3-OK' "$FIX"    && grep -qF 'XRTQ-PAYLOAD-BAD' "$FIX" && grep -qF 'XRTQ-DONE-OK' "$FIX" && grep -qF 'XRTQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $297, %eax' "$FIX"    && grep -qF 'mov     $32, %edi' "$FIX"    && grep -qF '.Lstdq_child:' "$FIX"    && grep -qF '.Lstdq_inner:' "$FIX"    && grep -qF 'XSTDQ-HAND-OK' "$FIX"    && grep -qF 'XSTDQ-P1-OK' "$FIX"    && grep -qF 'XSTDQ-PAYLOAD-BAD' "$FIX"    && grep -qF 'XSTDQ-OLDSET-OK' "$FIX"    && grep -qF 'XSTDQ-DONE-OK' "$FIX"    && grep -qF 'XSTDQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $129, %eax' "$FIX"; then
+    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, sends kill(-pgid) to two group children, queues three SIGRT 32 sigqueue payloads to a polling child, blocks SIGUSR1, queues two standard payloads, then unblocks with rt_sigprocmask so the syscall itself delivers the handler and writes the blocked mask to oldset, waits for all, and carries the target handler markers"
 else
     bad "the fixture lost the cross-task fork/tgkill/kill/wait, sibling-to-sibling, process-group, real-time queue, or blocked standard signal payload flow or its target handler markers"
 fi
@@ -413,6 +413,11 @@ if [ "$xstdq_n" -eq 1 ] && [ "$xstdq_p1" -eq 1 ]    && ! grep -aqF 'XSTDQ-PAYLOA
 else
     bad "blocked standard payload markers wrong (HAND=$xstdq_n P1=$xstdq_p1, BAD seen?)"
 fi
+if grep -aqF 'XSTDQ-OLDSET-OK' "$LOG" 2>/dev/null; then
+    ok "XSTDQ-OLDSET-OK reached the serial log — rt_sigprocmask wrote the pre-unblock mask 0x200 to oldset before the handler ran"
+else
+    bad "no XSTDQ-OLDSET-OK: the unblock syscall did not write the oldset before delivering the handler"
+fi
 if grep -aqF 'XSTDQ-DONE-OK' "$LOG" 2>/dev/null; then
     ok "XSTDQ-DONE-OK reached the serial log — the standard-signal child completed its poll after the retained payload"
 else
@@ -455,16 +460,14 @@ sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$LOG" 2>/dev/null)"
 fr_ok="$(grep -acE '^E7FR-OK\r?$' "$LOG" 2>/dev/null)"
 chld_ok="$(grep -acE '^E7CHLD-HANDLER\r?$' "$LOG" 2>/dev/null)"
 chld_futex_ok="$(grep -acE '^E7CHLD-FUTEX-HANDLER\r?$' "$LOG" 2>/dev/null)"
-stdq_outer="$(grep -acE '^XSTDQ-OUTER-OK?$' "$LOG" 2>/dev/null)"
 stdq_done="$(grep -acE '^XSTDQ-DONE-OK?$' "$LOG" 2>/dev/null)"
 nrest="${nrest:-0}"; sigret_ok="${sigret_ok:-0}"; fr_ok="${fr_ok:-0}"
 chld_ok="${chld_ok:-0}"; chld_futex_ok="${chld_futex_ok:-0}"
-stdq_outer="${stdq_outer:-0}"; stdq_done="${stdq_done:-0}"
-expected=$((sigret_ok + fr_ok + chld_ok + chld_futex_ok + stdq_outer + stdq_done))
+expected=$((sigret_ok + fr_ok + chld_ok + chld_futex_ok + stdq_done))
 if [ "$sigret_ok" -ge 1 ] && [ "$fr_ok" -ge 1 ] && [ "$nrest" -eq "$expected" ]; then
-    ok "one [E7] rt_sigreturn: restored line per returned handler ($nrest restore(s): $sigret_ok SIGRET-OK tkill/RT return(s) + $fr_ok E7FR-OK fault return(s) + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_outer XSTDQ-OUTER-OK + $stdq_done XSTDQ-DONE-OK) — the refused 15 restored nothing"
+    ok "one [E7] rt_sigreturn: restored line per returned handler ($nrest restore(s): $sigret_ok SIGRET-OK tkill/RT return(s) + $fr_ok E7FR-OK fault return(s) + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK) — the refused 15 restored nothing"
 else
-    bad "the log carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_outer XSTDQ-OUTER-OK + $stdq_done XSTDQ-DONE-OK): an extra restore is the refused 15 being restored anyway"
+    bad "the log carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK): an extra restore is the refused 15 being restored anyway"
 fi
 
 # …and the refusal came FIRST: the marker was written before the return trip's

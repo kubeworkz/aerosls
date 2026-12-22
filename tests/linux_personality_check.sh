@@ -852,10 +852,12 @@ if grep -qF 'sig.act[args[0] as usize] = act;' "$LRS" && \
    grep -qF 'dispo(sig, no) == DISPO_HANDLER {' "$LRS" && \
    grep -qF 'dispo(sig, sig_no as u64) == DISPO_HANDLER {' "$LRS" && \
    grep -qF 'if sig.tid == 0 || args[0] as u32 != sig.tid as u32 {' "$LRS" && \
-   grep -qF 'sig.pending |= bit;' "$LRS"; then
-    ok "R5. the seam's honesty lines hold: rt_sigaction RECORDS the whole 32-byte act — handler address, flags, mask and restorer, returned verbatim by oldact — but never invokes it, the self-signal arm (tkill/kill/tgkill) and the unblock reveal both refuse a handler disposition ENOSYS by name BEFORE any action (no signal frame/rt_sigreturn exists), tkill's tid is the set_tid_address echo at u32 width (ESRCH otherwise — never silently re-targeted), and a blocked signal PENDS so the unblock arm is where it delivers"
+   grep -qF 'sig.pending |= bit;' "$LRS" && 
+   grep -qF 'if num == LINUX_RT_SIGPROCMASK {' "$LRS" && 
+   grep -qF 'if (dst == 0 && staged) dst = sva;' "$CANC"; then
+    ok "R5. the seam's honesty lines hold: rt_sigaction RECORDS the whole 32-byte act — handler address, flags, mask and restorer, returned verbatim by oldact — the self-signal arm (tkill/kill/tgkill) enters a handler with a frame, the ordinary unblock reveal now delivers a pending handler directly via an LSGF reply while the tagged fault-window probe still refuses nesting ENOSYS, tkill's tid is the set_tid_address echo at u32 width (ESRCH otherwise — never silently re-targeted), and a blocked signal PENDS so the unblock arm is where it delivers"
 else
-    bad "R5. one of the seam's honesty lines is gone — a recorded handler could be invoked with no frame to return through (or silently turned into a default kill the caller never asked for), a tid mismatch could kill a task that never asked, or a blocked raise() would be lost outright instead of pending"
+    bad "R5. one of the seam's honesty lines is gone — a recorded handler could be invoked with no frame to return through (or silently turned into a default kill the caller never asked for), the unblock handler delivery lost its LSGF/oldset path, a tid mismatch could kill a task that never asked, or a blocked raise() would be lost outright instead of pending"
 fi
 if grep -qF 'linux_sig_copy_plan(' "$PHUT" && \
    grep -qF 'p.refuse == -LINUX_EINVAL && p.len == 0' "$PHUT"; then
@@ -1939,7 +1941,7 @@ if grep -qF '#define LINUX_SIG_REVEAL_TAG 0x53475256ull' "$LABH" && \
    grep -qF 'const SIG_MASK_REVEAL_TAG: u64 = 0x5347_5256;' "$LRS" && \
    grep -qF '} else if args[5] == SIG_MASK_REVEAL_TAG {' "$LRS" && \
    grep -qF 'fn reveal_verdict(sig: &SigState, new_mask: u64) -> (u8, u64) {' "$LRS" && \
-   [ "$(grep -cF 'sig.mask = new_mask;' "$LRS")" -eq 1 ] && \
+   [ "$(grep -cF 'sig.mask = new_mask;' "$LRS")" -eq 2 ] && \
    grep -qF 'linux_sig_mask_reveals(0x4400ull, 0x400ull) == 1' tests/linux_sig_mask_host_test.c && \
    grep -qF 'linux_sig_mask_fault_plan(0x4400ull, 1, term_bit, &new_mask,' tests/linux_sig_mask_host_test.c && \
    grep -qF 'linux_sig_mask_reveals(0x400ull, 0x400ull) == 0' tests/linux_sig_mask_host_test.c && \
@@ -1949,7 +1951,7 @@ if grep -qF '#define LINUX_SIG_REVEAL_TAG 0x53475256ull' "$LABH" && \
    grep -qF 'sig=15 default-action -> kill' tests/linux_fault_reveal_check.sh; then
     ok "AD. an unmask inside a trap-delivered handler REVEALS what it frees: a bit that leaves the mask (old & ~new) may be pending, and only the sidecar knows the pending set and the dispositions that decide what revealing it means — so the kernel forwards a TAGGED control probe (the mask in args[4], LINUX_SIG_REVEAL_TAG in args[5]) instead of the child's call, the sidecar runs the SAME reveal ladder the tkill arm has always run while leaving its own mask alone, and the kernel commits its copy (and writes the oldset) only on the sidecar's consent, so a refusal moves nothing and the two copies still agree after the return. The prerequisite is wired too: every 14 now stages the mask it moved to, so a signal blocked BEFORE a fault is in the fault frame's mask and can be freed inside the handler at all — a tkill-delivered handler's unblock is untouched, still answered by the sidecar. The live arm blocks SIGTERM, pends it with tkill, faults, and unblocks it from the handler: the sidecar's ladder must kill the task inside that call (\`sig=15 default-action -> kill\`, after E7RV-ARM), so the handler's own E7RV-AFTER is the named failure."
 else
-    bad "AD. an unmask inside a trap-delivered handler still skips the reveal, in one of the ways that matter: without the probe the bit stays pending until after the return (the handler runs on and writes E7RV-AFTER); a probe that fired on a mask which never freed a bit would spend a round trip on every BLOCK, and one that used new & ~old would call every BLOCK a reveal; a sidecar arm that moved its own mask would recreate the divergence increment 33 closed; a commit before the sidecar's consent would move the mask on a call that answers E_NOSYS; and a kernel whose mask only moves at DELIVERIES cannot see a block made before the fault, so the handler could not free that bit even with the probe wired."
+    bad "AD. an unmask inside a trap-delivered handler still skips the reveal, in one of the ways that matter: without the probe the bit stays pending until after the return (the handler runs on and writes E7RV-AFTER); a probe that fired on a mask which never freed a bit would spend a round trip on every BLOCK, and one that used new & ~old would call every BLOCK a reveal; the only mask moves on 14 are pass 2 and the increment-44 unblock delivery arm, and a probe arm that moved its own mask would recreate the divergence increment 33 closed; a commit before the sidecar's consent would move the mask on a call that answers E_NOSYS; and a kernel whose mask only moves at DELIVERIES cannot see a block made before the fault, so the handler could not free that bit even with the probe wired."
 fi
 
 # ─── AE. E7 increment 35 (P1-C): the frame a handler ABANDONS ─────────

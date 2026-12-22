@@ -1079,6 +1079,35 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
                     if (!pd)
                         return (uint64_t)(int64_t)linux_errno_from_cap(
                             CAP_ERR_TARGET);
+                    /* E7 increment 44: the ordinary rt_sigprocmask unblock
+                     * delivers a revealed pending handler directly. The
+                     * sidecar already moved its mask and sent the handler
+                     * frame; write the oldset from the kernel's staged mask
+                     * and then enter the handler through the same apply as
+                     * tkill. The frame's uc_sigmask carries new_mask, so
+                     * linux_sig_reply_prepare commits the handler's mask. */
+                    if (expect_num == LINUX_RT_SIGPROCMASK &&
+                        pd->linux_sig_mask_stage_valid) {
+                        uint64_t old = pd->linux_sig_mask_stage_old;
+                        uint64_t dst = pd->linux_sig_mask_stage_dst;
+                        int was_probe = pd->linux_sig_mask_stage_probe;
+                        /* Ordinary 14 stages its oldset in the REPLY plan
+                         * (the fault window stages it here); accept either
+                         * destination for the oldset write. */
+                        if (dst == 0 && staged) dst = sva;
+                        pd->linux_sig_mask_stage_valid = 0;
+                        pd->linux_sig_mask_stage_probe = 0;
+                        pd->linux_sig_mask_stage_old   = 0;
+                        pd->linux_sig_mask_stage_new   = 0;
+                        pd->linux_sig_mask_stage_dst   = 0;
+                        if (was_probe)
+                            return (uint64_t)(int64_t)(-LINUX_EPROTO);
+                        if (dst != 0 &&
+                            linux_user_copy_in((const uint8_t *)&old,
+                                               pd->cr3, dst,
+                                               LINUX_SIGSET_BYTES) != 0)
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
                     return (uint64_t)(int64_t)
                         linux_sig_reply_apply(pd, rbuf + sizeof(struct SLSLinuxSyscallRequest),
                                               n);
