@@ -865,6 +865,73 @@ _start:
     mov     $.Lgrp_wait_end-.Lgrp_wait_msg, %edx
     mov     $1, %eax
     syscall
+
+    /* Real-time queue: install SIGRT 32 -> .Lrtq_handler returning via the
+     * restorer, fork one child that polls three times, and send
+     * tgkill(child, child, 32) three times. The first delivery enters the
+     * handler; the next two queue behind the auto-blocked signal. After each
+     * rt_sigreturn the child writes SIGRET-OK and parks again, draining one
+     * queued instance per handler entry. The flow still runs inside the
+     * group flow's r12-r14 save, so the soft-page tail keeps its r13. */
+    lea     .Lrtq_handler(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $32, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lrtq_install_bad
+
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lrtq_fork_bad
+    jz      .Lrtq_child
+    mov     %rax, %r12
+
+    mov     $234, %eax                /* tgkill(child, child, 32) x3 */
+    mov     %r12, %rdi
+    mov     %r12, %rsi
+    mov     $32, %edx
+    syscall
+    test    %rax, %rax
+    jne     .Lrtq_send_bad
+    mov     $234, %eax
+    mov     %r12, %rdi
+    mov     %r12, %rsi
+    mov     $32, %edx
+    syscall
+    test    %rax, %rax
+    jne     .Lrtq_send_bad
+    mov     $234, %eax
+    mov     %r12, %rdi
+    mov     %r12, %rsi
+    mov     $32, %edx
+    syscall
+    test    %rax, %rax
+    jne     .Lrtq_send_bad
+
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lrtq_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lrtq_wait_bad
+    lea     .Lrtq_wait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_wait_end-.Lrtq_wait_msg, %edx
+    mov     $1, %eax
+    syscall
     pop     %r14
     pop     %r13
     pop     %r12
@@ -1064,6 +1131,60 @@ _start:
     syscall
     jmp     .Lsoft_tail
 
+/* Real-time queue flow: the child drains three queued SIGRT 32
+ * deliveries. Each handler entry writes XRTQ-HAND-OK and returns through
+ * .Lrestorer; execution resumes after the poll syscall, writes SIGRET-OK,
+ * and parks again for the next queued instance. */
+.Lrtq_child:
+    mov     $3, %r12
+.Lrtq_poll:
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $200, %edx                /* finite so a lost instance fails */
+    mov     $7, %eax
+    syscall
+    lea     .Lsigret_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $10, %edx
+    mov     $1, %eax
+    syscall
+    dec     %r12
+    jnz     .Lrtq_poll
+    lea     .Lrtq_done_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_done_end-.Lrtq_done_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lrtq_handler:
+    lea     .Lrtq_hand_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_hand_end-.Lrtq_hand_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrestorer
+
+.Lrtq_install_bad:
+    mov     $433, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lrtq_fork_bad:
+    mov     $434, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lrtq_send_bad:
+    mov     $435, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lrtq_wait_bad:
+    mov     $436, %eax
+    syscall
+    jmp     .Lsoft_tail
+
 .Lnohand_msg:
     .ascii  "SIGRET-NOHAND-OK\n"
 .Lnohand_end:
@@ -1111,6 +1232,18 @@ _start:
 .Lgrp_pollret_msg:
     .ascii  "XGRP-POLL-RET\n"
 .Lgrp_pollret_end:
+
+.Lrtq_hand_msg:
+    .ascii  "XRTQ-HAND-OK\n"
+.Lrtq_hand_end:
+
+.Lrtq_done_msg:
+    .ascii  "XRTQ-DONE-OK\n"
+.Lrtq_done_end:
+
+.Lrtq_wait_msg:
+    .ascii  "XRTQ-WAIT-OK\n"
+.Lrtq_wait_end:
 
 .Lmsg:
     .ascii  "E7FD-WRITE-OK\n"

@@ -235,6 +235,15 @@ const SIG_MASK_REVEAL_TAG: u64 = 0x5347_5256;   /* "SGRV" */
 /// rt_sigaction's EINVAL case, never an index).
 const SIG_MAX: usize = 64;
 
+/// x86-64 real-time signals are 32..=64. Standard signals collapse to one
+/// pending bit; real-time signals queue multiple instances up to this bound.
+const SIG_RT_MIN: u64 = 32;
+const RT_QUEUE_MAX: u8 = 16;
+
+fn sig_is_rt(no: u64) -> bool {
+    no >= SIG_RT_MIN && no <= SIG_MAX as u64
+}
+
 /// How a recorded `sa_handler` word classifies for DELIVERY — the only
 /// decision the recorded bytes feed. SIG_DFL (0) and SIG_IGN (1) are
 /// Linux's two reserved handler words; any other word is a handler
@@ -678,6 +687,11 @@ struct SigState {
     /// unblock signals a delivery never blocked.
     handler_active: bool,
     pending: u64, /* blocked signals that have arrived              */
+    /// Queued instances for real-time signals 32..=64. A standard signal
+    /// uses only its `pending` bit; an RT signal keeps its bit set while
+    /// `rt_count[no]` is nonzero, so repeated sends survive to later
+    /// deliveries instead of collapsing.
+    rt_count: [u8; SIG_MAX + 1],
     /// The RECORDED kernel-ABI `struct sigaction` per signal number —
     /// sa_handler, sa_flags, sa_mask, sa_restorer (four u64 words: the
     /// 32 bytes rt_sigaction installs and oldact returns). Record-only:
@@ -696,6 +710,7 @@ impl SigState {
             saved_mask: 0,
             handler_active: false,
             pending: 0,
+            rt_count: [0; SIG_MAX + 1],
             act: [[0u64; SIGACT_WORDS]; SIG_MAX + 1],
         }
     }
@@ -711,6 +726,60 @@ fn dispo(sig: &SigState, no: u64) -> u8 {
         1 => DISPO_IGN,
         _ => DISPO_HANDLER,
     }
+}
+
+/// Queue one pending instance. Returns false when an RT signal's bounded
+/// queue is full; the caller reports EAGAIN and changes nothing. Standard
+/// signals collapse to their single pending bit.
+fn sig_add_pending(sig: &mut SigState, no: u64) -> bool {
+    if no == 0 || no > SIG_MAX as u64 {
+        return false;
+    }
+    let bit = 1u64 << (no - 1);
+    if sig_is_rt(no) {
+        let c = &mut sig.rt_count[no as usize];
+        if *c >= RT_QUEUE_MAX {
+            return false;
+        }
+        *c += 1;
+    }
+    sig.pending |= bit;
+    true
+}
+
+/// Consume one pending instance. An RT signal keeps its pending bit while
+/// more instances remain queued; a standard signal clears the bit.
+fn sig_consume_pending(sig: &mut SigState, no: u64) {
+    if no == 0 || no > SIG_MAX as u64 {
+        return;
+    }
+    let bit = 1u64 << (no - 1);
+    if sig_is_rt(no) {
+        let c = &mut sig.rt_count[no as usize];
+        if *c > 1 {
+            *c -= 1;
+            return;
+        }
+        *c = 0;
+    }
+    sig.pending &= !bit;
+}
+
+/// Keep only the masked pending set, discarding queued RT depth for every
+/// signal that leaves it (the ignored-reveal discard path).
+fn sig_keep_pending_mask(sig: &mut SigState, keep: u64) {
+    let dropped = sig.pending & !keep;
+    sig.pending &= keep;
+    for no in (SIG_RT_MIN as usize)..=SIG_MAX {
+        if dropped & (1u64 << (no - 1)) != 0 {
+            sig.rt_count[no] = 0;
+        }
+    }
+}
+
+fn sig_clear_pending(sig: &mut SigState) {
+    sig.pending = 0;
+    sig.rt_count = [0; SIG_MAX + 1];
 }
 
 /// E7 increment 34: the REVEAL ladder, one decision in one place. What does
@@ -843,7 +912,7 @@ fn pending_handler_frame(sig: &mut SigState, no: u64) -> Option<[u8; SIGDELIVER_
     sig.saved_mask = before;
     sig.handler_active = true;
     sig.mask = frame_mask;
-    sig.pending &= !bit;
+    sig_consume_pending(sig, no);
     Some(sig_frame_bytes(no, sig.act[idx][0], sig.act[idx][3], flags,
                          sig.act[idx][2], before))
 }
@@ -953,7 +1022,9 @@ fn sig_self_deliver(sig: &mut SigState, no: u64) -> Answer {
     }
     let bit = 1u64 << (no - 1);
     if sig.mask & bit != 0 {
-        sig.pending |= bit;
+        if !sig_add_pending(sig, no) {
+            return Answer::Reply(0, E_AGAIN); /* bounded RT queue is full */
+        }
         return Answer::Reply(0, STATUS_OK); /* blocked: arrives as pending */
     }
     if dispo(sig, no) == DISPO_HANDLER {
@@ -1544,7 +1615,7 @@ fn answer(
                     1 => Answer::SignalKill(kill_sig),
                     2 => Answer::Reply(0, E_NOSYS),
                     _ => {
-                        sig.pending &= new_mask;
+                        sig_keep_pending_mask(sig, new_mask);
                         Answer::Reply(0, STATUS_OK)
                     }
                 }
@@ -1590,7 +1661,7 @@ fn answer(
                                  * the mask moves. Both refusals above
                                  * return before this line: a failed call
                                  * never half-changes the mask. */
-                                sig.pending &= new_mask;
+                                sig_keep_pending_mask(sig, new_mask);
                                 sig.mask = new_mask;
                                 if args[2] != 0 {
                                     Answer::ReplyBytes(0,
@@ -4274,13 +4345,16 @@ fn task_identity_rows<K: Kernel>(
 }
 
 fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64) -> Answer {
-    let bit = 1u64 << (signo - 1);
     let mut trial = tasks()[target].sig;
-    trial.pending |= bit;
+    if !sig_add_pending(&mut trial, signo) {
+        return Answer::Reply(0, E_AGAIN);
+    }
     let frame = match pending_handler_frame(&mut trial, signo) {
         Some(f) => f,
         None => {
-            tasks()[target].sig.pending |= bit;
+            if !sig_add_pending(&mut tasks()[target].sig, signo) {
+                return Answer::Reply(0, E_AGAIN);
+            }
             return Answer::Reply(0, STATUS_OK);
         }
     };
@@ -4322,7 +4396,9 @@ fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64) -> Answer
         enosys_log(LINUX_KILL as u32, &name[..nlen], &ex[..n]);
         return Answer::Reply(0, STATUS_OK);
     }
-    tasks()[target].sig.pending |= bit;
+    if !sig_add_pending(&mut tasks()[target].sig, signo) {
+        return Answer::Reply(0, E_AGAIN);
+    }
     Answer::Reply(0, STATUS_OK)
 }
 fn kill_target_row<K: Kernel, A: BufferAlloc>(
@@ -4374,8 +4450,11 @@ fn apply_cross_signal<K: Kernel, A: BufferAlloc>(
     match sig_target_decide(&tasks()[target].sig, signo) {
         TargetDecision::Reply(st) => st,
         TargetDecision::Pending => {
-            tasks()[target].sig.pending |= 1u64 << (signo - 1);
-            STATUS_OK
+            if sig_add_pending(&mut tasks()[target].sig, signo) {
+                STATUS_OK
+            } else {
+                E_AGAIN
+            }
         }
         TargetDecision::Handler => match deliver_target_handler(k, target, signo) {
             Answer::Reply(_, st) => st,
@@ -4573,7 +4652,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 } else {
                     LINUX_POLL
                 };
-                tasks()[i].sig.pending &= !(1u64 << (no - 1));
+                sig_consume_pending(&mut tasks()[i].sig, no);
                 tasks()[i].fwd[f].pending = PENDING_NONE;
                 let mut ex = [0u8; 64];
                 let n = fmt_sig_line(&mut ex, b" sig=", no,
@@ -4819,7 +4898,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                         nt.fwd[0] = Forward { used: true, ch_r: far_r, ch_w: far_w,
                                               ..Forward::EMPTY };
                         nt.sig.tid = child_pid as u64;
-                        nt.sig.pending = 0;
+                        sig_clear_pending(&mut nt.sig);
                         nt.sig.saved_mask = 0;
                         nt.sig.handler_active = false;
                         nt.children = [ChildState::EMPTY; CHILD_MAX];
@@ -6218,6 +6297,72 @@ mod tests {
         let a = answer(200, &[TID, 20, 0, 0, 0, 0],
                        &fds(), &mut ledger(), &mut sig, &[]);
         assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "TSTP: {:?}", a);
+    }
+
+    #[test]
+    fn real_time_signals_queue_instances_while_standard_signals_collapse() {
+        const RT: u64 = 32;
+        let rt_bit = 1u64 << (RT - 1);
+        let mut sig = fresh();
+        let block = answer(14, &[0, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+                           &mut sig, &set_payload(rt_bit));
+        assert!(matches!(block, Answer::Reply(0, STATUS_OK)));
+        for n in 1..=3u8 {
+            let a = answer(200, &[TID, RT, 0, 0, 0, 0], &fds(), &mut ledger(),
+                           &mut sig, &[]);
+            assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "RT send {}: {:?}", n, a);
+            assert_eq!(sig.rt_count[RT as usize], n);
+            assert_ne!(sig.pending & rt_bit, 0);
+        }
+        /* One handler frame consumes one queued instance; the bit stays set
+         * until the third frame drains the queue. */
+        sig.act[RT as usize] = [0x401000, SIG_SA_NODEFER, 0, 0x402000];
+        sig.mask = 0;
+        for remaining in (0..3u8).rev() {
+            let frame = pending_handler_frame(&mut sig, RT)
+                .expect("queued RT instance must build a frame");
+            assert_eq!(read_u64(&frame, 0) & 0xffff_ffff, RT);
+            assert_eq!(sig.rt_count[RT as usize], remaining);
+            assert_eq!(sig.pending & rt_bit != 0, remaining > 0);
+        }
+        assert!(pending_handler_frame(&mut sig, RT).is_none());
+
+        /* A standard signal collapses repeated sends to one pending bit. */
+        const STD: u64 = 10;
+        let std_bit = 1u64 << (STD - 1);
+        let mut s = fresh();
+        answer(14, &[0, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut s, &set_payload(std_bit));
+        for _ in 0..3 {
+            let a = answer(200, &[TID, STD, 0, 0, 0, 0], &fds(), &mut ledger(),
+                           &mut s, &[]);
+            assert!(matches!(a, Answer::Reply(0, STATUS_OK)));
+        }
+        assert_eq!(s.rt_count[STD as usize], 0);
+        assert_ne!(s.pending & std_bit, 0);
+        s.act[STD as usize] = [0x401000, SIG_SA_NODEFER, 0, 0x402000];
+        s.mask = 0;
+        assert!(pending_handler_frame(&mut s, STD).is_some());
+        assert_eq!(s.pending & std_bit, 0);
+        assert!(pending_handler_frame(&mut s, STD).is_none());
+
+        /* Bounded RT queue: the next send answers EAGAIN and changes nothing;
+         * dropping the pending mask clears the stored depth too. */
+        let mut cap = fresh();
+        answer(14, &[0, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut cap, &set_payload(rt_bit));
+        for _ in 0..RT_QUEUE_MAX {
+            let a = answer(200, &[TID, RT, 0, 0, 0, 0], &fds(), &mut ledger(),
+                           &mut cap, &[]);
+            assert!(matches!(a, Answer::Reply(0, STATUS_OK)));
+        }
+        let full = answer(200, &[TID, RT, 0, 0, 0, 0], &fds(), &mut ledger(),
+                          &mut cap, &[]);
+        assert!(matches!(full, Answer::Reply(0, E_AGAIN)), "full: {:?}", full);
+        assert_eq!(cap.rt_count[RT as usize], RT_QUEUE_MAX);
+        sig_keep_pending_mask(&mut cap, 0);
+        assert_eq!(cap.pending & rt_bit, 0);
+        assert_eq!(cap.rt_count[RT as usize], 0);
     }
 
     #[test]
