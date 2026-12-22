@@ -3347,6 +3347,143 @@ int linux_futex_requeue_threads(uint32_t group_id, uint64_t uaddr,
     return woken + (int)requeued;
 }
 
+static int linux_futex_pi_read_word(const struct ProcessDescriptor* cur,
+                                    uint64_t uaddr, uint32_t* out) {
+    uint8_t wb[4];
+    if (!cur || !out || !linux_fs_addr_is_user_canonical(uaddr) ||
+        linux_user_copy_out(wb, cur->cr3, uaddr, 4) != 0)
+        return -LINUX_EFAULT;
+    *out = (uint32_t)wb[0] | ((uint32_t)wb[1] << 8) |
+           ((uint32_t)wb[2] << 16) | ((uint32_t)wb[3] << 24);
+    return 0;
+}
+
+static int linux_futex_pi_write_word(const struct ProcessDescriptor* cur,
+                                     uint64_t uaddr, uint32_t word) {
+    uint8_t wb[4];
+    if (!cur || !linux_fs_addr_is_user_canonical(uaddr)) return -LINUX_EFAULT;
+    wb[0] = (uint8_t)(word & 0xFFu);
+    wb[1] = (uint8_t)((word >> 8) & 0xFFu);
+    wb[2] = (uint8_t)((word >> 16) & 0xFFu);
+    wb[3] = (uint8_t)((word >> 24) & 0xFFu);
+    if (linux_user_copy_in(wb, cur->cr3, uaddr, 4) != 0)
+        return -LINUX_EFAULT;
+    return 0;
+}
+
+int linux_futex_pi_lock(struct ProcessDescriptor* cur, uint32_t group_id,
+                        uint64_t uaddr, uint64_t deadline, int try_only) {
+    uint32_t word = 0, owner;
+    struct ProcessDescriptor* next;
+    int rc, enq;
+
+    if (!cur || group_id == 0) return -LINUX_EINVAL;
+    rc = linux_futex_pi_read_word(cur, uaddr, &word);
+    if (rc != 0) {
+        kernel_serial_printf(
+            "[E7] futex pi lock at 0x%lx refused: bad user word (EFAULT)\n",
+            (unsigned long)uaddr);
+        return rc;
+    }
+    owner = word & LINUX_FUTEX_TID_MASK;
+    if (owner == cur->tid) {
+        kernel_serial_printf(
+            "[E7] futex pi lock: TID %u group %u uaddr=0x%lx refused: "
+            "already owned by self (EDEADLK)\n",
+            cur->tid, group_id, (unsigned long)uaddr);
+        return -LINUX_EDEADLK;
+    }
+    if (owner == 0 || (word & LINUX_FUTEX_OWNER_DIED_BIT)) {
+        rc = linux_futex_pi_write_word(cur, uaddr, cur->tid);
+        if (rc != 0) return rc;
+        kernel_serial_printf(
+            "[E7] futex pi lock: TID %u group %u uaddr=0x%lx acquired\n",
+            cur->tid, group_id, (unsigned long)uaddr);
+        return 0;
+    }
+    if (try_only) {
+        kernel_serial_printf(
+            "[E7] futex pi trylock: TID %u group %u uaddr=0x%lx refused: "
+            "owner=%u (EBUSY)\n",
+            cur->tid, group_id, (unsigned long)uaddr, owner);
+        return -LINUX_EBUSY;
+    }
+    if (!(word & LINUX_FUTEX_WAITERS_BIT)) {
+        rc = linux_futex_pi_write_word(cur, uaddr,
+                                       word | LINUX_FUTEX_WAITERS_BIT);
+        if (rc != 0) return rc;
+    }
+    enq = linux_futex_pi_enqueue(group_id, uaddr, cur->tid, deadline);
+    if (enq != 0)
+        return enq == -LINUX_EINVAL ? -LINUX_EINVAL : -LINUX_ENOMEM;
+
+    proc_capture_entry_regs(&cur->park_ctx);
+    cur->park_req     = 0;
+    cur->park_syscall = SYS_LINUX_FUTEX_RESUME;
+    cur->state        = PROC_BLOCKED;
+
+    next = pick_next_runnable();
+    if (!next) {
+        linux_futex_wait_cancel(cur->tid);
+        cur->park_syscall = 0;
+        cur->state        = PROC_RUNNING;
+        kernel_serial_printf(
+            "[E7] futex pi lock: TID %u group %u is the only runnable task — "
+            "EAGAIN\n", cur->tid, group_id);
+        return -LINUX_EAGAIN;
+    }
+    kernel_serial_printf(
+        "[E7] futex pi lock: TID %u group %u uaddr=0x%lx owner=%u parked\n",
+        cur->tid, group_id, (unsigned long)uaddr, owner);
+    kernel_switch_next(next);
+    return 0;
+}
+
+int linux_futex_pi_unlock(struct ProcessDescriptor* cur, uint32_t group_id,
+                          uint64_t uaddr) {
+    uint32_t word = 0, owner, next_tid = 0;
+    int rc, taken;
+
+    if (!cur || group_id == 0) return -LINUX_EINVAL;
+    rc = linux_futex_pi_read_word(cur, uaddr, &word);
+    if (rc != 0) {
+        kernel_serial_printf(
+            "[E7] futex pi unlock at 0x%lx refused: bad user word (EFAULT)\n",
+            (unsigned long)uaddr);
+        return rc;
+    }
+    owner = word & LINUX_FUTEX_TID_MASK;
+    if (owner != cur->tid) {
+        kernel_serial_printf(
+            "[E7] futex pi unlock: TID %u group %u uaddr=0x%lx refused: "
+            "owner=%u (EPERM)\n",
+            cur->tid, group_id, (unsigned long)uaddr, owner);
+        return -LINUX_EPERM;
+    }
+    taken = linux_futex_pi_collect(group_id, uaddr, &next_tid);
+    if (taken < 0) return taken;
+    if (taken == 1) {
+        rc = linux_futex_pi_write_word(cur, uaddr, next_tid);
+        if (rc != 0) return rc;
+        if (!linux_futex_resume_thread(next_tid, 0))
+            kernel_serial_printf(
+                "[E7] futex pi unlock: group %u uaddr=0x%lx waiter TID %u has "
+                "no parked descriptor\n",
+                group_id, (unsigned long)uaddr, next_tid);
+        kernel_serial_printf(
+            "[E7] futex pi unlock: group %u uaddr=0x%lx owner=%u handoff=1 "
+            "next=%u\n",
+            group_id, (unsigned long)uaddr, owner, next_tid);
+        return 0;
+    }
+    rc = linux_futex_pi_write_word(cur, uaddr, 0);
+    if (rc != 0) return rc;
+    kernel_serial_printf(
+        "[E7] futex pi unlock: group %u uaddr=0x%lx owner=%u handoff=0 next=0\n",
+        group_id, (unsigned long)uaddr, owner);
+    return 0;
+}
+
 int linux_futex_wake_op_threads(uint32_t group_id, uint64_t uaddr,
                                 uint64_t uaddr2, uint32_t nr_wake,
                                 uint32_t nr_wake2, uint32_t oldval,

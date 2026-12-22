@@ -62,6 +62,7 @@
  *   E7FX-BITSET-OK    WAIT_BITSET parked, mismatch wake returned 0, matching woke it
  *   E7FX-REQUEUE-OK   CMP_REQUEUE mismatch EAGAIN, a parked waiter requeued and woken
  *   E7FX-WAKE-OP-OK   WAKE_OP woke a parked waiter and updated the second word
+ *   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -99,6 +100,10 @@
  *   0x7c u32 wo_src      WAKE_OP's first wake word the child waits on
  *   0x80 u32 wo_dst      WAKE_OP's read-modify-write second word
  *   0x84 u32 wo_done     child: 1 after the WAKE_OP woke its wait
+ *   0x88 u32 pi_start    parent: 1 requests the child's PI phase
+ *   0x8c u32 pi_ready    child: 1 before it calls LOCK_PI on pi_word
+ *   0x90 u32 pi_done     child: 1 after lock+unlock succeed, 2 on a bad result
+ *   0x94 u32 pi_word     the PI futex word: owner TID + WAITERS bit
  */
 
     .text
@@ -388,6 +393,95 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* ── Phase 6 (increment 57): LOCK_PI / UNLOCK_PI / TRYLOCK_PI ────── */
+    movl    $0, 0x88(%r12)            /* pi_start = 0 */
+    movl    $0, 0x8c(%r12)            /* pi_ready = 0 */
+    movl    $0, 0x90(%r12)            /* pi_done = 0 */
+    movl    $0, 0x94(%r12)            /* pi_word = unlocked */
+    lea     0x94(%r12), %rdi
+    mov     $134, %esi                /* LOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpl    $0, 0x94(%r12)
+    je      .Lfail                    /* owner TID must be in the word */
+    /* Re-locking from the owner is EDEADLK (-35). */
+    lea     0x94(%r12), %rdi
+    mov     $134, %esi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    cmp     $-35, %rax
+    jne     .Lfail
+    movl    $1, 0x88(%r12)            /* ask the child to contend */
+.Lpi_ready_wait:
+    cmpl    $1, 0x8c(%r12)
+    jne     .Lpi_ready_wait
+    /* Let the child run and park in LOCK_PI: a 100 ms relative wait on the
+     * never-written gate2 is a wall-clock grace, not a spin count. */
+    movq    $100000000, 0x30(%r12)
+    lea     0x20(%r12), %rdi
+    mov     $128, %esi                /* WAIT_PRIVATE */
+    xor     %edx, %edx
+    lea     0x28(%r12), %r10
+    mov     $202, %eax
+    syscall
+    lea     0x94(%r12), %rdi
+    mov     $135, %esi                /* UNLOCK_PI_PRIVATE: hand off */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+.Lpi_done_wait:
+    cmpl    $1, 0x90(%r12)
+    je      .Lpi_child_done
+    cmpl    $2, 0x90(%r12)
+    je      .Lfail
+    jmp     .Lpi_done_wait
+.Lpi_child_done:
+    cmpl    $0, 0x94(%r12)
+    jne     .Lfail                    /* the child unlocked the word */
+    lea     0x94(%r12), %rdi
+    mov     $136, %esi                /* TRYLOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpl    $0, 0x94(%r12)
+    je      .Lfail
+    lea     0x94(%r12), %rdi
+    mov     $135, %esi                /* UNLOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    movl    $0, 0x88(%r12)            /* release the child */
+    lea     .Lpi_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lpi_ok_end-.Lpi_ok, %edx
+    mov     $1, %eax
+    syscall
+
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
@@ -441,6 +535,8 @@ _start:
     je      .Lrq_loop
     cmpl    $1, 0x78(%r12)            /* WAKE_OP phase requested? */
     je      .Lwo_loop
+    cmpl    $1, 0x88(%r12)            /* PI phase requested? */
+    je      .Lpi_loop
 
     movl    $1, (%r12)                /* gate = 1 */
     mov     %r12, %rdi
@@ -547,6 +643,43 @@ _start:
     movl    $0, 0x84(%r12)
     jmp     .Lloop
 
+    /* ── PI phase (increment 57) ──────────────────────────────────────── */
+.Lpi_loop:
+    movl    $1, 0x8c(%r12)            /* pi_ready = 1 */
+    lea     0x94(%r12), %rdi
+    mov     $134, %esi                /* LOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lpi_locked
+    movl    $2, 0x90(%r12)
+    jmp     .Lpi_hold
+.Lpi_locked:
+    lea     0x94(%r12), %rdi
+    mov     $135, %esi                /* UNLOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lpi_ok_child
+    movl    $2, 0x90(%r12)
+    jmp     .Lpi_hold
+.Lpi_ok_child:
+    movl    $1, 0x90(%r12)            /* pi_done = 1 */
+.Lpi_hold:
+    cmpl    $1, 0x88(%r12)
+    je      .Lpi_hold
+    movl    $0, 0x8c(%r12)
+    movl    $0, 0x90(%r12)
+    jmp     .Lloop
+
 .Lchild_done:
     movl    $1, 0x0c(%r12)            /* seen = 1 */
     xor     %edi, %edi
@@ -584,6 +717,9 @@ _start:
 .Lwakeop_ok:
     .ascii  "E7FX-WAKE-OP-OK\n"
 .Lwakeop_ok_end:
+.Lpi_ok:
+    .ascii  "E7FX-PI-OK\n"
+.Lpi_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

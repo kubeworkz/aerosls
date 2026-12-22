@@ -35,6 +35,7 @@ void linux_futex_init(void) {
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
     }
 }
 
@@ -57,13 +58,18 @@ int linux_futex_op_supported(uint32_t op) {
     case LINUX_FUTEX_OP_CMP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:
     case LINUX_FUTEX_OP_WAKE_OP:
     case LINUX_FUTEX_OP_WAKE_OP | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_LOCK_PI:
+    case LINUX_FUTEX_OP_LOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_UNLOCK_PI:
+    case LINUX_FUTEX_OP_UNLOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_TRYLOCK_PI:
+    case LINUX_FUTEX_OP_TRYLOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:
         return 0;
     default:
-        /* Every other word: WAKE_OP with an unknown flag, LOCK_PI/
-         * UNLOCK_PI/TRYLOCK_PI, CLOCK_REALTIME on a non-WAIT_BITSET op, and
-         * any op with an unknown flag bit. Refused by name rather than
-         * degraded to WAIT/WAKE, because each promises state this kernel
-         * does not hold (an owner, priority inheritance). */
+        /* Every other word: FUTEX_FD, FUTEX_CMP_REQUEUE_PI, FUTEX_WAIT_REQUEUE_PI,
+         * LOCK_PI2, CLOCK_REALTIME on a non-WAIT_BITSET op, and any op with
+         * an unknown flag bit. Refused by name rather than degraded to
+         * WAIT/WAKE, because each promises state this kernel does not hold. */
         return -LINUX_ENOSYS;
     }
 }
@@ -143,6 +149,42 @@ int linux_futex_wait_enqueue_bitset(uint32_t group_id, uint64_t uaddr,
     linux_futex_table[slot].uaddr = uaddr;
     linux_futex_table[slot].deadline = deadline;
     linux_futex_table[slot].bitset = bitset;
+    linux_futex_table[slot].pi = 0;
+    return 0;
+}
+
+int linux_futex_pi_enqueue(uint32_t group_id, uint64_t uaddr, uint32_t tid,
+                           uint64_t deadline) {
+    int rc = linux_futex_wait_enqueue_bitset(group_id, uaddr, tid, deadline,
+                                             LINUX_FUTEX_BITSET_MATCH_ANY);
+    if (rc != 0) return rc;
+    for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS; i++) {
+        if (linux_futex_table[i].used && linux_futex_table[i].tid == tid) {
+            linux_futex_table[i].pi = 1;
+            break;
+        }
+    }
+    return 0;
+}
+
+int linux_futex_pi_collect(uint32_t group_id, uint64_t uaddr,
+                           uint32_t* out_tid) {
+    if (!out_tid) return -LINUX_EINVAL;
+    for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS; i++) {
+        if (!linux_futex_table[i].used) continue;
+        if (!linux_futex_table[i].pi) continue;
+        if (linux_futex_table[i].group_id != group_id) continue;
+        if (linux_futex_table[i].uaddr != uaddr) continue;
+        *out_tid = linux_futex_table[i].tid;
+        linux_futex_table[i].used = 0;
+        linux_futex_table[i].pi = 0;
+        linux_futex_table[i].group_id = 0;
+        linux_futex_table[i].tid = 0;
+        linux_futex_table[i].uaddr = 0;
+        linux_futex_table[i].deadline = 0;
+        linux_futex_table[i].bitset = 0;
+        return 1;
+    }
     return 0;
 }
 
@@ -163,6 +205,7 @@ int linux_futex_wait_cancel(uint32_t tid) {
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
         return 1;
     }
     return 0;
@@ -218,6 +261,7 @@ int linux_futex_wake_collect_bitset(uint32_t group_id, uint64_t uaddr,
 
     for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS && taken < count && taken < max; i++) {
         if (!linux_futex_table[i].used) continue;
+        if (linux_futex_table[i].pi) continue;
         if (linux_futex_table[i].group_id != group_id) continue;
         if (linux_futex_table[i].uaddr != uaddr) continue;
         if ((linux_futex_table[i].bitset & bitset) == 0) continue;
@@ -228,6 +272,7 @@ int linux_futex_wake_collect_bitset(uint32_t group_id, uint64_t uaddr,
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
     }
     return (int)taken;
 }
@@ -254,6 +299,7 @@ int linux_futex_requeue_collect(uint32_t group_id, uint64_t uaddr,
      * clearing their records exactly as linux_futex_wake_collect does. */
     for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS && woken < nr_wake; i++) {
         if (!linux_futex_table[i].used) continue;
+        if (linux_futex_table[i].pi) continue;
         if (linux_futex_table[i].group_id != group_id) continue;
         if (linux_futex_table[i].uaddr != uaddr) continue;
         if (woken < max) out_tids[woken] = linux_futex_table[i].tid;
@@ -264,12 +310,14 @@ int linux_futex_requeue_collect(uint32_t group_id, uint64_t uaddr,
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
     }
 
     /* Pass 2: move up to nr_requeue remaining waiters of the source key to
      * uaddr2; their tid, deadline and bitset travel unchanged. */
     for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS && requeued < nr_requeue; i++) {
         if (!linux_futex_table[i].used) continue;
+        if (linux_futex_table[i].pi) continue;
         if (linux_futex_table[i].group_id != group_id) continue;
         if (linux_futex_table[i].uaddr != uaddr) continue;
         linux_futex_table[i].uaddr = uaddr2;
@@ -295,6 +343,7 @@ int linux_futex_expire(uint64_t now, uint32_t* out_tids, uint32_t max) {
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
     }
     return (int)taken;
 }
@@ -312,6 +361,7 @@ int linux_futex_forget_group(uint32_t group_id) {
         linux_futex_table[i].uaddr = 0;
         linux_futex_table[i].deadline = 0;
         linux_futex_table[i].bitset = 0;
+        linux_futex_table[i].pi = 0;
         removed++;
     }
     return removed;
@@ -340,6 +390,7 @@ int linux_futex_waiter_info(uint32_t tid, struct LinuxFutexWaitInfo* out) {
         out->uaddr    = linux_futex_table[i].uaddr;
         out->deadline = linux_futex_table[i].deadline;
         out->bitset   = linux_futex_table[i].bitset;
+        out->pi       = linux_futex_table[i].pi;
         return 1;
     }
     return 0;

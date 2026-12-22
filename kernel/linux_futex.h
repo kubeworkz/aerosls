@@ -40,7 +40,10 @@
  * waiters and move up to nr_requeue remaining waiters from uaddr to uaddr2.
  * Increment 56 adds FUTEX_WAKE_OP: one atomic read-modify-write on uaddr2,
  * then up to nr_wake waiters on uaddr and, when the old value satisfies the
- * comparison, up to nr_wake2 waiters on uaddr2. PI futexes, robust-list
+ * comparison, up to nr_wake2 waiters on uaddr2. Increment 57 adds FUTEX_LOCK_PI,
+ * FUTEX_UNLOCK_PI and FUTEX_TRYLOCK_PI: the user word holds the owner TID, a
+ * contended LOCK_PI parks in the table with the pi flag, and UNLOCK_PI hands
+ * the word straight to the oldest PI waiter (or writes 0). Robust-list
  * ownership and process-shared futexes are refused ENOSYS by name rather
  * than silently treated as their nearest relative.
  */
@@ -56,6 +59,9 @@
 #define LINUX_FUTEX_OP_REQUEUE      3u
 #define LINUX_FUTEX_OP_CMP_REQUEUE  4u
 #define LINUX_FUTEX_OP_WAKE_OP      5u
+#define LINUX_FUTEX_OP_LOCK_PI      6u
+#define LINUX_FUTEX_OP_UNLOCK_PI    7u
+#define LINUX_FUTEX_OP_TRYLOCK_PI   8u
 #define LINUX_FUTEX_OP_WAIT_BITSET  9u
 #define LINUX_FUTEX_OP_WAKE_BITSET  10u
 #define LINUX_FUTEX_OP_MASK         0x7Fu
@@ -77,6 +83,11 @@
 #define LINUX_FUTEX_OP_CMP_LE       3u
 #define LINUX_FUTEX_OP_CMP_GT       4u
 #define LINUX_FUTEX_OP_CMP_GE       5u
+
+/* PI futex word bits. The low 30 bits carry the owner TID (0 = unlocked). */
+#define LINUX_FUTEX_TID_MASK        0x3FFFFFFFu
+#define LINUX_FUTEX_WAITERS_BIT     0x80000000u
+#define LINUX_FUTEX_OWNER_DIED_BIT  0x40000000u
 
 /* The pinned realtime gate epoch (the sidecar's GATE_EPOCH_SECS).
  * CLOCK_REALTIME absolute timeouts are offset from this epoch, the same base
@@ -101,7 +112,8 @@
 
 struct LinuxFutexWaiter {
     uint8_t  used;
-    uint8_t  _pad[3];
+    uint8_t  pi;         /* 1 for a LOCK_PI waiter (owner handoff, not wake) */
+    uint8_t  _pad[2];
     uint32_t group_id;
     uint32_t tid;
     uint32_t bitset;     /* WAIT/WAKE use MATCH_ANY; bitset ops store val3 */
@@ -156,6 +168,18 @@ int linux_futex_wait_enqueue_bitset(uint32_t group_id, uint64_t uaddr,
                                     uint32_t tid, uint64_t deadline,
                                     uint32_t bitset);
 
+/* Enqueue a PI lock waiter: bitset match-any, pi=1 so normal wake/requeue
+ * skip it and only UNLOCK_PI's handoff (or expiry) takes it. A duplicate tid
+ * replaces its record. */
+int linux_futex_pi_enqueue(uint32_t group_id, uint64_t uaddr, uint32_t tid,
+                           uint64_t deadline);
+
+/* UNLOCK_PI's handoff: take the oldest PI waiter of (group_id, uaddr) into
+ * *out_tid and remove it. Returns 1 when one was taken, 0 when none exists,
+ * or -LINUX_EINVAL for a NULL out_tid. */
+int linux_futex_pi_collect(uint32_t group_id, uint64_t uaddr,
+                           uint32_t* out_tid);
+
 /* Remove one tid's record. Returns 1 when it was waiting, 0 otherwise. */
 int linux_futex_wait_cancel(uint32_t tid);
 
@@ -208,6 +232,7 @@ struct LinuxFutexWaitInfo {
     uint32_t group_id;
     uint32_t tid;
     uint32_t bitset;
+    uint8_t  pi;
     uint64_t uaddr;
     uint64_t deadline;
 };

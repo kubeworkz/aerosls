@@ -1589,6 +1589,12 @@ seed "$W/t182"
 sed -i '/case LINUX_FUTEX_OP_WAKE_OP | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t182/kernel/linux_futex.c"
 tooth futex-wake-op-refused AQ "the futex allowlist no longer serves WAKE_OP_PRIVATE" "$W/t182"
 
+# t183: the futex allowlist stops serving LOCK_PI_PRIVATE, so PI mutex
+# locking is refused ENOSYS even though the handoff helpers are present.
+seed "$W/t183"
+sed -i '/case LINUX_FUTEX_OP_LOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t183/kernel/linux_futex.c"
+tooth futex-lock-pi-refused AR "the futex allowlist no longer serves LOCK_PI_PRIVATE" "$W/t183"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

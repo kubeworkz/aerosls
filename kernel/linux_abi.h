@@ -64,6 +64,7 @@
 #define LINUX_ENFILE      23
 #define LINUX_ENOSPC      28
 #define LINUX_ERANGE      34
+#define LINUX_EDEADLK     35
 #define LINUX_ENOSYS      38
 #define LINUX_EPROTO      71
 #define LINUX_ENOBUFS    105

@@ -2630,6 +2630,45 @@ else
     bad "AQ. an increment-56 WAKE_OP pin is gone: a constant, allowlist arm, word-eval case, dispatcher read/write/arg, process helper, host check, or live marker/line"
 fi
 
+# --- AR. E7 increment 57: futex LOCK_PI/UNLOCK_PI/TRYLOCK_PI -------------
+if grep -qF '#define LINUX_FUTEX_OP_LOCK_PI      6u' "$LFH" &&\
+   grep -qF '#define LINUX_FUTEX_OP_UNLOCK_PI    7u' "$LFH" &&\
+   grep -qF '#define LINUX_FUTEX_OP_TRYLOCK_PI   8u' "$LFH" &&\
+   grep -qF '#define LINUX_FUTEX_TID_MASK        0x3FFFFFFFu' "$LFH" &&\
+   grep -qF 'uint8_t  pi;' "$LFH" &&\
+   grep -qF '#define LINUX_EDEADLK     35' "$LABH" &&\
+   grep -qF 'case LINUX_FUTEX_OP_LOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" &&\
+   grep -qF 'case LINUX_FUTEX_OP_TRYLOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" &&\
+   grep -qF 'if (linux_futex_table[i].pi) continue;' "$LFC" &&\
+   grep -qF 'int linux_futex_pi_enqueue(' "$LFC" &&\
+   grep -qF 'int linux_futex_pi_collect(' "$LFC" &&\
+   grep -qF 'int linux_futex_pi_lock(' "$PDC" &&\
+   grep -qF '(EDEADLK)' "$PDC" &&\
+   grep -qF 'word | LINUX_FUTEX_WAITERS_BIT' "$PDC" &&\
+   grep -qF 'int linux_futex_pi_unlock(' "$PDC" &&\
+   grep -qF 'handoff=1 ' "$PDC" &&\
+   grep -qF 'handoff=0 next=0' "$PDC" &&\
+   grep -qF 'linux_futex_pi_enqueue(group_id' "$PDC" &&\
+   grep -qF 'linux_futex_pi_collect(group_id, uaddr, &next_tid)' "$PDC" &&\
+   grep -qF 'fcmd == LINUX_FUTEX_OP_LOCK_PI ||' "$DISP" &&\
+   grep -qF 'linux_futex_pi_lock(' "$DISP" &&\
+   grep -qF 'fcmd == LINUX_FUTEX_OP_UNLOCK_PI' "$DISP" &&\
+   grep -qF 'linux_futex_pi_unlock(' "$DISP" &&\
+   grep -qF 'KERNEL_TICK_NS, 1, &deadline' "$DISP" &&\
+   grep -qF 'a PI waiter is stored with pi=1' "$LFHUT" &&\
+   grep -qF 'a plain wake skips a PI waiter' "$LFHUT" &&\
+   grep -qF 'PI handoff takes the oldest PI waiter off its key' "$LFHUT" &&\
+   grep -qF 'E7FX-PI-OK' "$LFP" &&\
+   grep -qF 'mov     $134, %esi' "$LFP" &&\
+   grep -qF 'mov     $136, %esi' "$LFP" &&\
+   grep -qF 'E7FX-PI-OK' "$LFCK" &&\
+   grep -qF 'handoff=1' "$LFCK" &&\
+   grep -qF 'EDEADLK' "$LFCK"; then
+    ok "AR. increment 57 pins futex LOCK_PI(6)/UNLOCK_PI(7)/TRYLOCK_PI(8) plain/PRIVATE: owner-word bits and EDEADLK, PI waiter flag skipped by wake/requeue, enqueue/collect, dispatcher LOCK_PI absolute-realtime timeout and UNLOCK_PI arm, process lock/unlock with handoff and logs, host PI checks, and live E7FX-PI-OK marker with handoff=1 line"
+else
+    bad "AR. an increment-57 PI-futex pin is gone: a constant, allowlist arm, pi skip, enqueue/collect, dispatcher/process helper or log, host check, or live marker/line"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

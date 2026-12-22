@@ -86,11 +86,20 @@ int main(void) {
               linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_OP |
                                        LINUX_FUTEX_PRIVATE_FLAG) == 0,
               "WAKE_OP (5), with or without PRIVATE, is served");
+        CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_LOCK_PI) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_LOCK_PI |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_UNLOCK_PI) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_UNLOCK_PI |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_TRYLOCK_PI) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_TRYLOCK_PI |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0,
+              "LOCK_PI (6), UNLOCK_PI (7) and TRYLOCK_PI (8), plain or PRIVATE, are served");
         CHECK(linux_futex_op_supported(2) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(6) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(7) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(8) == -LINUX_ENOSYS,
-              "FUTEX_FD, LOCK_PI, UNLOCK_PI and TRYLOCK_PI are refused ENOSYS by name");
+              linux_futex_op_supported(11) == -LINUX_ENOSYS &&
+              linux_futex_op_supported(13) == -LINUX_ENOSYS,
+              "FUTEX_FD, FUTEX_WAIT_REQUEUE_PI and LOCK_PI2 are refused ENOSYS by name");
         CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAIT |
                                        LINUX_FUTEX_CLOCK_REALTIME) ==
               -LINUX_ENOSYS &&
@@ -361,6 +370,42 @@ int main(void) {
                                        (32u << 12), &wake2) == -LINUX_EINVAL &&
               w == 9,
               "WAKE_OP OPARG_SHIFT above 31 is refused EINVAL and leaves the word unchanged");
+    }
+
+    /* ── 3e. PI waiters: flagged, skipped by plain wake/requeue, handed off ─ */
+    {
+        const uint64_t A = 0x0000700000003000ull;
+        const uint64_t B = 0x0000700000003100ull;
+        uint32_t tids[4];
+        uint32_t requeued = 99, tid = 0;
+        struct LinuxFutexWaitInfo info;
+
+        linux_futex_init();
+        CHECK(linux_futex_pi_enqueue(950, A, 951, 0) == 0 &&
+              linux_futex_waiter_info(951, &info) && info.pi == 1 &&
+              info.bitset == LINUX_FUTEX_BITSET_MATCH_ANY &&
+              linux_futex_pending(950, A) == 1,
+              "a PI waiter is stored with pi=1 and match-any bitset");
+        CHECK(linux_futex_wake_collect(950, A, 8, tids, 4) == 0 &&
+              linux_futex_pending(950, A) == 1,
+              "a plain wake skips a PI waiter");
+        CHECK(linux_futex_wait_enqueue(950, A, 952, 0) == 0 &&
+              linux_futex_requeue_collect(950, A, B, 0, 8, tids, 4,
+                                          &requeued) == 0 &&
+              requeued == 1 && linux_futex_pending(950, B) == 1 &&
+              linux_futex_pending(950, A) == 1,
+              "requeue moves the plain waiter and leaves the PI waiter on the source word");
+        CHECK(linux_futex_pi_collect(950, A, &tid) == 1 && tid == 951 &&
+              linux_futex_pending(950, A) == 0,
+              "PI handoff takes the oldest PI waiter off its key");
+        CHECK(linux_futex_pi_collect(950, A, &tid) == 0 &&
+              linux_futex_pi_collect(950, A, NULL) == -LINUX_EINVAL,
+              "PI handoff on an empty key answers 0 and a NULL out-tid is EINVAL");
+        linux_futex_init();
+        CHECK(linux_futex_pi_enqueue(960, A, 961, 50) == 0 &&
+              linux_futex_expire(50, tids, 8) == 1 && tids[0] == 961 &&
+              linux_futex_pending(960, A) == 0,
+              "a finite PI waiter still expires at its deadline");
     }
 
     /* ── 4. Duplicate tid replaces, full table refuses ───────────────────── */

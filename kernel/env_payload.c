@@ -541,6 +541,9 @@ static int ep_fill_futex_task(const struct ProcessDescriptor* pd,
     if (info.tid != pd->tid || info.group_id == 0 || info.uaddr == 0)
         return 0;
     if (pd->tgid != 0 && info.group_id != pd->tgid) return 0;
+    /* Named limit (increment 57): FORM_FUTEX carries no PI flag or owner
+     * handoff, so a PI waiter is not captured as a plain futex wait. */
+    if (info.pi) return 0;
     if (!ep_read_user_u32(pd->cr3, info.uaddr, &value)) return 0;
 
     tk->form = ENV_PAYLOAD_FORM_FUTEX;

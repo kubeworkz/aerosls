@@ -19,6 +19,7 @@
 #   E7FX-BITSET-OK    WAIT_BITSET parked; mismatched wake returned 0, matching woke
 #   E7FX-REQUEUE-OK   CMP_REQUEUE mismatch EAGAIN, a parked waiter requeued and woken
 #   E7FX-WAKE-OP-OK   WAKE_OP woke a parked waiter and updated the second word
+#   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
 #   E7FX-OK           the exchange completed
 #   E7FX-FAIL         any refusal/mismatch (must be absent)
 # Kernel lines:
@@ -49,7 +50,7 @@ sbad() { echo "FAIL: $1"; src_fails=$((src_fails + 1)); }
     || sbad "user/sidecar/fixtures/e7_futex_probe.flat is missing/empty"
 if grep -qF 'E7FX-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S 2>/dev/null && \
    grep -qF 'E7FX-BITSET-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S && \
-   grep -qF 'E7FX-BITSET-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'E7FX-REQUEUE-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $132, %esi' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $131, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-WAKE-OP-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $133, %esi' user/sidecar/fixtures/e7_futex_probe.S; then
+   grep -qF 'E7FX-BITSET-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'E7FX-REQUEUE-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $132, %esi' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $131, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-WAKE-OP-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $133, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-PI-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $134, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $136, %esi' user/sidecar/fixtures/e7_futex_probe.S; then
     sok "the fixture carries the timeout, bitset and requeue markers"
 else
     sbad "the fixture lost E7FX-TIMEOUT-OK, E7FX-BITSET-TIMEOUT-OK or E7FX-BITSET-OK"
@@ -60,7 +61,7 @@ if grep -qF 'LINUX_FUTEX_OP_WAIT_BITSET' kernel/linux_futex.h && \
    grep -qF 'linux_futex_wake_threads_bitset' kernel/syscall_dispatch.c && \
    grep -qF 'LINUX_FUTEX_OP_WAKE_BITSET' kernel/syscall_dispatch.c && \
    grep -qF 'linux_futex_deadline_abs' kernel/syscall_dispatch.c && \
-   grep -qF 'linux_futex_wait_enqueue_bitset' kernel/process.c &&    grep -qF 'LINUX_FUTEX_OP_CMP_REQUEUE' kernel/syscall_dispatch.c &&    grep -qF 'linux_futex_requeue_collect' kernel/linux_futex.c &&    grep -qF 'linux_futex_requeue_threads' kernel/process.c && grep -qF 'LINUX_FUTEX_OP_WAKE_OP' kernel/linux_futex.c && grep -qF 'linux_futex_wake_op_word' kernel/syscall_dispatch.c && grep -qF 'linux_futex_wake_op_threads' kernel/process.c; then
+   grep -qF 'linux_futex_wait_enqueue_bitset' kernel/process.c &&    grep -qF 'LINUX_FUTEX_OP_CMP_REQUEUE' kernel/syscall_dispatch.c &&    grep -qF 'linux_futex_requeue_collect' kernel/linux_futex.c &&    grep -qF 'linux_futex_requeue_threads' kernel/process.c && grep -qF 'LINUX_FUTEX_OP_WAKE_OP' kernel/linux_futex.c && grep -qF 'linux_futex_wake_op_word' kernel/syscall_dispatch.c && grep -qF 'linux_futex_wake_op_threads' kernel/process.c && grep -qF 'LINUX_FUTEX_OP_LOCK_PI' kernel/linux_futex.c && grep -qF 'linux_futex_pi_lock' kernel/syscall_dispatch.c && grep -qF 'linux_futex_pi_unlock' kernel/process.c; then
     sok "the kernel carries the WAIT_BITSET/WAKE_BITSET allowlist, absolute deadline, bitset table, requeue ops and dispatch"
 else
     sbad "a kernel bitset-futex symbol is missing"
@@ -191,6 +192,9 @@ grep -aqF 'E7FX-REQUEUE-OK' "$LOG" \
 grep -aqF 'E7FX-WAKE-OP-OK' "$LOG" \
     && ok "WAKE_OP woke a parked waiter on uaddr and wrote uaddr2" \
     || bad "E7FX-WAKE-OP-OK is missing"
+grep -aqF 'E7FX-PI-OK' "$LOG" \
+    && ok "LOCK_PI acquired, contended, handed off and TRYLOCK_PI re-acquired" \
+    || bad "E7FX-PI-OK is missing"
 grep -aqF 'E7FX-OK' "$LOG" \
     && ok "the probe completed its whole exchange" \
     || bad "E7FX-OK is missing"
@@ -229,6 +233,10 @@ if [ -n "$gid" ]; then
         grep -aqF 'newval=0x4d nr_wake=0 nr_wake2=0 woken=0' "$LOG" \
         && ok "WAKE_OP SET 77 ran on the second word with no waiters" \
         || bad "no WAKE_OP SET 77 log line for group $gid"
+    grep -aqF "[E7] futex pi unlock: group $gid " "$LOG" && \
+        grep -aqF 'handoff=1' "$LOG" && grep -aqF 'EDEADLK' "$LOG" \
+        && ok "an UNLOCK_PI handed the word to the parked PI waiter and a self relock answered EDEADLK" \
+        || bad "no handoff=1 UNLOCK_PI line or EDEADLK line for group $gid"
     grep -aqF "[E7] thread exit: TID $ctid " "$LOG" \
         && ok "exit(60) logged the child TID $ctid as a thread-local exit" \
         || bad "no thread-exit line for the cloned TID $ctid"

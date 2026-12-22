@@ -894,7 +894,8 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                         kernel_serial_printf(
                             "[E7] futex op=0x%lx refused: serves only "
                             "WAIT(0)/WAKE(1)/REQUEUE(3)/CMP_REQUEUE(4)/"
-                            "WAKE_OP(5)/WAIT_BITSET(9)/WAKE_BITSET(10), "
+                            "WAKE_OP(5)/LOCK_PI(6)/UNLOCK_PI(7)/"
+                            "TRYLOCK_PI(8)/WAIT_BITSET(9)/WAKE_BITSET(10), "
                             "private optional\n",
                             (unsigned long)largs[1]);
                         return (uint64_t)(int64_t)(-LINUX_ENOSYS);
@@ -904,6 +905,33 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             "[E7] futex refused: TID %u is in no thread "
                             "group\n", cur->tid);
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                    }
+                    if (fcmd == LINUX_FUTEX_OP_LOCK_PI ||
+                        fcmd == LINUX_FUTEX_OP_TRYLOCK_PI) {
+                        int try_only = (fcmd == LINUX_FUTEX_OP_TRYLOCK_PI);
+                        uint64_t deadline = 0;
+                        if (!try_only && largs[3] != 0) {
+                            uint64_t tv[2];
+                            int pt;
+                            if (linux_user_copy_out((uint8_t*)tv, cur->cr3,
+                                                    largs[3],
+                                                    LINUX_TIMESPEC_BYTES) != 0)
+                                return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                            if ((int64_t)tv[0] < 0 || (int64_t)tv[1] < 0)
+                                return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                            pt = linux_futex_deadline_abs(
+                                tv[0], tv[1], kernel_tick_counter,
+                                KERNEL_TICK_NS, 1, &deadline);
+                            if (pt != 0) return (uint64_t)(int64_t)pt;
+                            if (deadline <= kernel_tick_counter)
+                                return (uint64_t)(int64_t)(-LINUX_ETIMEDOUT);
+                        }
+                        return (uint64_t)(int64_t)linux_futex_pi_lock(
+                            cur, fg->group_id, largs[0], deadline, try_only);
+                    }
+                    if (fcmd == LINUX_FUTEX_OP_UNLOCK_PI) {
+                        return (uint64_t)(int64_t)linux_futex_pi_unlock(
+                            cur, fg->group_id, largs[0]);
                     }
                     if (fcmd == LINUX_FUTEX_OP_WAKE_OP) {
                         uint8_t wb[4];
