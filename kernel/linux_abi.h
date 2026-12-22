@@ -676,6 +676,12 @@ uint64_t linux_user_page_frame(uint64_t root, uint64_t va);
  * 80-byte reply belongs to; the classification table still decides the
  * class, and nothing here adds a row to it. */
 #define LINUX_TKILL         200u
+/* E7 increment 38: kill (62) and tgkill (234) are the self-target signal
+ * producers. The sidecar accepts only a target that matches its own
+ * recorded tid; other-process signals remain open. Their reply carries
+ * the same 80-byte delivery request as tkill when a handler runs. */
+#define LINUX_KILL           62u
+#define LINUX_TGKILL        234u
 #define LINUX_STACK_T_BYTES  24u          /* kernel-ABI struct stack_t:
                                            * ss_sp u64, ss_flags i32 + pad,
                                            * ss_size u64                    */

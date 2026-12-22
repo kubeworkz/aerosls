@@ -843,22 +843,17 @@ if grep -qF '{  13, LSC_SIG,' "$LABC" && \
 else
     bad "R3. a sig number fell out of the class table — the dispatch's plan branch never runs for it, so its payload crosses unmeasured (or not at all) while the census still shows the row green"
 fi
-if grep -qF 'LINUX_RT_SIGACTION => {' "$LRS" && \
-   grep -qF 'LINUX_RT_SIGPROCMASK => {' "$LRS" && \
-   grep -qF 'LINUX_TKILL => {' "$LRS" && \
-   grep -qF 'ACT_TERMINATE => Answer::SignalKill(args[1]),' "$LRS" && \
-   grep -qF '1 => Answer::SignalKill(kill_sig),' "$LRS" && \
-   grep -qF 'Answer::SignalKill(kill_sig) => {' "$LRS"; then
-    ok "R4. the sidecar answers all three numbers, and every path that RUNS a default-terminate action (tkill's own delivery and the unblock arm's reveal) converges on SignalKill — the one variant service reaps through exit_group's path with no reply, exactly where real Linux dies inside the delivering syscall"
+if grep -qF 'LINUX_RT_SIGACTION => {' "$LRS" &&    grep -qF 'LINUX_RT_SIGPROCMASK => {' "$LRS" &&    grep -qF 'LINUX_TKILL => {' "$LRS" &&    grep -qF 'LINUX_KILL => {' "$LRS" &&    grep -qF 'LINUX_TGKILL => {' "$LRS" &&    grep -qF 'fn sig_self_deliver(' "$LRS" &&    grep -qF 'fn kill_tgkill_answer<' "$LRS" &&    grep -qF 'fn match_kill_target(' "$LRS" &&    grep -qF 'fn match_tgkill_target(' "$LRS" &&    grep -qF 'ACT_TERMINATE => Answer::SignalKill(no),' "$LRS" &&    grep -qF '1 => Answer::SignalKill(kill_sig),' "$LRS" &&    grep -qF 'Answer::SignalKill(kill_sig) => {' "$LRS"; then
+    ok "R4. the sidecar answers all three tkill numbers plus increment 38's kill/tgkill rows, increment 39 resolves another row by pid or tgid/tid (match_kill_target/match_tgkill_target in kill_tgkill_answer) while self stays on sig_self_deliver, and every path that RUNS a default-terminate action (tkill/kill/tgkill delivery and the unblock arm's reveal) converges on SignalKill — the one variant service reaps through exit_group's path with no reply, exactly where real Linux dies inside the delivering syscall"
 else
     bad "R4. an arm or the SignalKill convergence is gone — raise(SIGABRT) would refuse or reply successfully, abort() would walk on into its hlt, and the boot would show [FAULT] at 0x805260c again (§10.13's step-1 wall)"
 fi
 if grep -qF 'sig.act[args[0] as usize] = act;' "$LRS" && \
-   grep -qF 'dispo(sig, args[1]) == DISPO_HANDLER {' "$LRS" && \
+   grep -qF 'dispo(sig, no) == DISPO_HANDLER {' "$LRS" && \
    grep -qF 'dispo(sig, sig_no as u64) == DISPO_HANDLER {' "$LRS" && \
    grep -qF 'if sig.tid == 0 || args[0] as u32 != sig.tid as u32 {' "$LRS" && \
-   grep -qF 'sig.pending |= 1u64 << (args[1] - 1);' "$LRS"; then
-    ok "R5. the seam's honesty lines hold: rt_sigaction RECORDS the whole 32-byte act — handler address, flags, mask and restorer, returned verbatim by oldact — but never invokes it, tkill's own delivery and the unblock reveal both refuse a handler disposition ENOSYS by name BEFORE any action (no signal frame/rt_sigreturn exists), tkill's tid is the set_tid_address echo at u32 width (ESRCH otherwise — never silently re-targeted), and a blocked signal PENDS so the unblock arm is where it delivers"
+   grep -qF 'sig.pending |= bit;' "$LRS"; then
+    ok "R5. the seam's honesty lines hold: rt_sigaction RECORDS the whole 32-byte act — handler address, flags, mask and restorer, returned verbatim by oldact — but never invokes it, the self-signal arm (tkill/kill/tgkill) and the unblock reveal both refuse a handler disposition ENOSYS by name BEFORE any action (no signal frame/rt_sigreturn exists), tkill's tid is the set_tid_address echo at u32 width (ESRCH otherwise — never silently re-targeted), and a blocked signal PENDS so the unblock arm is where it delivers"
 else
     bad "R5. one of the seam's honesty lines is gone — a recorded handler could be invoked with no frame to return through (or silently turned into a default kill the caller never asked for), a tid mismatch could kill a task that never asked, or a blocked raise() would be lost outright instead of pending"
 fi
@@ -868,10 +863,10 @@ if grep -qF 'linux_sig_copy_plan(' "$PHUT" && \
 else
     bad "R6. the host test no longer drives the plan — the seam's pure half would be argued from the guard's greps alone, every branch reachable only at boot"
 fi
-if grep -qF 'fmt_sig_line(&mut ex, b" ok sig=", args[1], b"\n")' "$LRS" && \
+if grep -qF 'fmt_sig_line(&mut ex, b" ok sig=", signo, b"\n")' "$LRS" && \
    grep -qF 'fmt_sig_line(&mut ex, b" sig=", kill_sig,' "$LRS" && \
    grep -qF 'SignalKill(u64),' "$LRS"; then
-    ok "R7. the signal NUMBER rides its line: tkill's ok prints the sig it was asked for (the pending-then-unblock flow's evidence), the kill line prints the signal it is delivering (carried on the Answer itself) — WHICH signal is read off the log, never inferred from which arms ran"
+    ok "R7. the signal NUMBER rides its line: tkill/kill/tgkill's ok prints the sig it was asked for (the pending-then-unblock flow's evidence), the kill line prints the signal it is delivering (carried on the Answer itself) — WHICH signal is read off the log, never inferred from which arms ran"
 else
     bad "R7. a signal number no longer rides its line — tkill's pending ask or the killing delivery goes back to arithmetic (the exact inference the child= field removed for refusals: a count that fits three children is not a line that proves one)"
 fi
@@ -2129,7 +2124,7 @@ if grep -qF 'LINUX_STAGE_SIGFRAME' "$LABH" "$LABC" && \
    grep -qF 'p.kind = LINUX_STAGE_SIGFRAME;' "$LABC" && \
    grep -qF 'p.len  = LINUX_SIGDELIVER_BYTES;' "$LABC" && \
    grep -qF 'p.aux  = LINUX_SIGDELIVER_BYTES;' "$LABC" && \
-   grep -qF 'if (num == LINUX_TKILL)' "$LABC" && \
+   grep -qF 'num == LINUX_TKILL || num == LINUX_KILL ||' "$LABC" && \
    grep -qF 'if (skind == LINUX_STAGE_SIGFRAME) {' kernel/chan.c && \
    grep -qF 'linux_sig_reply_apply(pd, pay, n)' kernel/chan.c && \
    grep -qF 'Answer::SignalFrame(' "$LINUXRS" && \
@@ -2159,7 +2154,7 @@ if grep -qF 'r = linux_sig_park_install(w, LINUX_PARK_WORDS, &entry);' kernel/pr
    grep -A 3 'r = linux_sig_park_install(w, LINUX_PARK_WORDS, &regs);' kernel/process.c | grep -qF 'if (r != 0) return r;' && \
    grep -qF 'pd->linux_sig_mask   = mask;' kernel/process.c && \
    grep -qF 'let before = sig.mask;' "$LINUXRS" && \
-   grep -qF 'let mut frame_mask = before | sig.act[no][2] | bit;' "$LINUXRS" && \
+   grep -qF 'let mut frame_mask = before | sig.act[idx][2] | bit;' "$LINUXRS" && \
    grep -qF 'sig.mask = frame_mask;' "$LINUXRS" && \
    grep -qF 'frame_mask &= !bit;' "$LINUXRS"; then
     ok "P11. one mask, two languages, and no resume without an install (in both directions now: the return installs through the same bridge, checks its refusal before clearing the mask, and only then resumes): the sidecar moves its mask to blocked|sa_mask|the signal (minus the signal under SA_NODEFER) BEFORE it answers, the kernel computes the same number in the frame and stores it as linux_sig_mask, and the only calls into the resume are the two signal installs after their refusal checks and P1-E execve's new-entry resume after its own complete map/stack swap — so every failure path answers the syscall with an errno and the task keeps running, rather than jumping into a handler or image with half a context"
@@ -2176,8 +2171,12 @@ if grep -qF '.Lsig_try:' "$FIX" && \
    grep -qF '[E7] sig %u (code %u) -> handler %lx' kernel/process.c && \
    [ -s tests/linux_signal_probe_check.sh ] && \
    grep -qF 'SIGHAND-OK reached the serial log' tests/linux_signal_probe_check.sh && \
-   grep -qF 'mask 200$' tests/linux_signal_probe_check.sh; then
-    ok "P12. the delivery has a LIVE proof, not only a host test: the existing probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and then finishes the soft-mprotect case (the probe's original terminal step, so nothing was lost by putting the delivery last), and tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig N -> handler line with the frame and the 0x200 mask both ends computed, with MARKERS 409/410/411/413 absent (413 = the handler's xmm0 clobber survived rt_sigreturn)"
+   grep -qF 'mask 200$' tests/linux_signal_probe_check.sh && \
+   grep -qF '.Lxkill_flow:' "$FIX" && \
+   grep -qF 'XKILL-TG-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF 'XKILL-KILL-WAIT-OK reached the serial log' tests/linux_signal_probe_check.sh && \
+   grep -qF '[E7] sig 12 (code 0) -> handler ' tests/linux_signal_probe_check.sh; then
+    ok "P12. the delivery has a LIVE proof, not only a host test: the probe installs SIGUSR1 and raises it with tkill (13 then 200), its handler writes SIGHAND-OK and returns through rt_sigreturn, and increment 39 adds the cross-task arm (parent forks a child, parks it in poll, sends tgkill SIGUSR2 for XKILL-TG-OK and wait status 0, then kill SIGKILL for wait status 0x900); tests/linux_signal_probe_check.sh boots the ISO and reads the kernel's own [E7] sig 10 and sig 12 delivery lines with the frame and the 0x200 mask, with MARKERS 409-420 absent"
 else
     bad "P12. the live proof is incomplete: a fixture without the handler or without its terminal step, a kernel that stopped printing the delivery line, or a check that no longer reads it — any of these leaves the wired delivery asserted from source only, which is exactly what this increment was not allowed to do"
 fi

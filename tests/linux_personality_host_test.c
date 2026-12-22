@@ -1744,13 +1744,31 @@ int main(void)
         /* The live run's last read: EOF (0 bytes) on a staged destination
          * is a success, while a staged fixed-struct number keeps the
          * shape-1 refusal. */
+        {
+            uint64_t sa[6] = { 0, 0, 0, 0, 0, 0 };
+            struct LinuxFdReplyPlan kp = linux_fd_reply_plan(LINUX_KILL, sa);
+            struct LinuxFdReplyPlan tp = linux_fd_reply_plan(LINUX_TGKILL, sa);
+            CHECK(kp.kind == LINUX_STAGE_SIGFRAME &&
+                  kp.len == LINUX_SIGDELIVER_BYTES && kp.dst == 0 &&
+                  tp.kind == LINUX_STAGE_SIGFRAME &&
+                  tp.len == LINUX_SIGDELIVER_BYTES && tp.dst == 0,
+                  "kill/tgkill stage the same 80-byte SIGFRAME delivery bound\n"
+                  "      as tkill, with no user destination (increment 38)\n");
+        }
         CHECK(linux_reply_zero_ok(LINUX_READ) == 1 &&
               linux_reply_zero_ok(LINUX_GETDENTS64) == 1 &&
               /* sigaltstack(&new, NULL) owes no old-stack payload. */
               linux_reply_zero_ok(LINUX_SIGALTSTACK) == 1 &&
               /* tkill's payload is the delivery; a pending, ignored or
-               * SIG 0 answer owes none and is a 0-byte success. */
+               * SIG 0 answer owes none and is a 0-byte success. kill and
+               * tgkill are the same delivery shape (increment 38). */
               linux_reply_zero_ok(LINUX_TKILL) == 1 &&
+              linux_reply_zero_ok(LINUX_KILL) == 1 &&
+              linux_reply_zero_ok(LINUX_TGKILL) == 1 &&
+              linux_reply_shape_ok(LINUX_KILL, 0, LINUX_SIGDELIVER_BYTES) == 1 &&
+              linux_reply_shape_ok(LINUX_TGKILL, 0, LINUX_SIGDELIVER_BYTES) == 1 &&
+              linux_reply_shape_ok(LINUX_KILL, 0, LINUX_SIGDELIVER_BYTES - 1) == 0 &&
+              linux_reply_shape_ok(LINUX_TGKILL, 0, LINUX_SIGDELIVER_BYTES + 1) == 0 &&
               linux_reply_zero_ok(LINUX_STAT) == 0 &&
               linux_reply_zero_ok(LINUX_CLOCK_GETTIME) == 0 &&
               linux_reply_zero_ok(LINUX_RT_SIGACTION) == 0,

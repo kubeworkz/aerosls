@@ -192,6 +192,10 @@ const LINUX_SIGALTSTACK: u64 = 131;
 const STACK_T_BYTES: usize = 24; /* ss_sp u64, ss_flags i32 + pad, ss_size u64 */
 const SS_DISABLE: u16 = 2;       /* stack_t.ss_flags: no alternative stack */
 const LINUX_TKILL: u64 = 200;
+/// E7 increment 38: kill (62) and tgkill (234) are self-target producers
+/// in v1; the kernel stages the same 80-byte delivery reply as tkill.
+const LINUX_KILL: u64 = 62;
+const LINUX_TGKILL: u64 = 234;
 /// mmap(9) — armed since E7 increment 16 (§5.4's anonymous-map half):
 /// the 9 arm below answers the measured allocator's shapes from the
 /// ledger, and every refusal's LOG line carries the request's own
@@ -844,6 +848,23 @@ fn pending_handler_frame(sig: &mut SigState, no: u64) -> Option<[u8; SIGDELIVER_
                          sig.act[idx][2], before))
 }
 
+/// Lowest pending, unblocked signal with a real handler. Used by the parked
+/// read/poll path so a signal from another task wakes its target the same way
+/// SIGCHLD already did.
+fn pending_handler_next(sig: &SigState) -> Option<u64> {
+    let mut no: u64 = 1;
+    while no <= SIG_MAX as u64 {
+        let bit = 1u64 << (no - 1);
+        if sig.pending & bit != 0 && sig.mask & bit == 0
+            && dispo(sig, no) == DISPO_HANDLER
+        {
+            return Some(no);
+        }
+        no += 1;
+    }
+    None
+}
+
 /// The bytes an oldact reply payload carries (E7 increment 12, §10.13's
 /// step 3; widened to the full record by the Go gate) — the kernel-ABI
 /// struct sigaction exactly as this state recorded it: sa_handler,
@@ -916,6 +937,120 @@ fn prng_fill(buf: &mut [u8]) {
 /// Pid/name resolution and the console
 /// handle belong to the caller (`service`), because they need `Kernel`
 /// and the entry loop's objects.
+/// The self-signal delivery ladder shared by tkill (200), kill (62) and
+/// tgkill (234): validate the signal, discard SIG_IGN or default-ignore,
+/// pend a blocked signal, enter a handler with its 80-byte frame request,
+/// or run the default action. `no` is the signal number.
+fn sig_self_deliver(sig: &mut SigState, no: u64) -> Answer {
+    if no == 0 {
+        return Answer::Reply(0, STATUS_OK); /* existence probe */
+    }
+    if no > SIG_MAX as u64 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    if dispo(sig, no) == DISPO_IGN {
+        return Answer::Reply(0, STATUS_OK); /* ignored: 0 IS the delivery */
+    }
+    let bit = 1u64 << (no - 1);
+    if sig.mask & bit != 0 {
+        sig.pending |= bit;
+        return Answer::Reply(0, STATUS_OK); /* blocked: arrives as pending */
+    }
+    if dispo(sig, no) == DISPO_HANDLER {
+        let idx = no as usize;
+        let before = sig.mask;
+        let flags = sig.act[idx][1];
+        let mut frame_mask = before | sig.act[idx][2] | bit;
+        if flags & SIG_SA_NODEFER != 0 {
+            frame_mask &= !bit;
+        }
+        sig.saved_mask = before;
+        sig.handler_active = true;
+        sig.mask = frame_mask;
+        return Answer::SignalFrame(
+            sig_frame_bytes(no, sig.act[idx][0], sig.act[idx][3],
+                            flags, sig.act[idx][2], before),
+            no);
+    }
+    match default_action(no) {
+        ACT_TERMINATE => Answer::SignalKill(no),
+        ACT_IGNORE => Answer::Reply(0, STATUS_OK),
+        _ => Answer::Reply(0, E_NOSYS),
+    }
+}
+
+/// What one task's signal state says about a signal sent from another task.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TargetDecision {
+    Reply(i32),
+    Pending,
+    Handler,
+    Kill(u64),
+}
+
+fn sig_target_decide(sig: &SigState, no: u64) -> TargetDecision {
+    if no == 0 {
+        return TargetDecision::Reply(STATUS_OK);
+    }
+    if no > SIG_MAX as u64 {
+        return TargetDecision::Reply(E_INVAL);
+    }
+    if dispo(sig, no) == DISPO_IGN {
+        return TargetDecision::Reply(STATUS_OK);
+    }
+    let bit = 1u64 << (no - 1);
+    if sig.mask & bit != 0 {
+        return TargetDecision::Pending;
+    }
+    if dispo(sig, no) == DISPO_HANDLER {
+        return TargetDecision::Handler;
+    }
+    match default_action(no) {
+        ACT_TERMINATE => TargetDecision::Kill(no),
+        ACT_IGNORE => TargetDecision::Reply(STATUS_OK),
+        _ => TargetDecision::Reply(E_NOSYS),
+    }
+}
+
+/// Resolve `kill(pid)` against the sidecar table's (pid, tid) identities.
+/// `None` slots are unused rows or rows without a resolved pid.
+fn match_kill_target(
+    rows: &[Option<(u32, u32)>; MAX_LINUX_TASKS],
+    pid: u32,
+) -> Option<usize> {
+    if pid == 0 {
+        return None;
+    }
+    for j in 0..MAX_LINUX_TASKS {
+        if let Some((p, _)) = rows[j] {
+            if p == pid {
+                return Some(j);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve `tgkill(tgid, tid)` against the same table. A row matches when
+/// both the process id and its recorded tid agree.
+fn match_tgkill_target(
+    rows: &[Option<(u32, u32)>; MAX_LINUX_TASKS],
+    tgid: u32,
+    tid: u32,
+) -> Option<usize> {
+    if tgid == 0 || tid == 0 {
+        return None;
+    }
+    for j in 0..MAX_LINUX_TASKS {
+        if let Some((p, t)) = rows[j] {
+            if p == tgid && t == tid {
+                return Some(j);
+            }
+        }
+    }
+    None
+}
+
 fn answer(
     num: u64,
     args: &[u64; 6],
@@ -1487,48 +1622,31 @@ fn answer(
         LINUX_TKILL => {
             if sig.tid == 0 || args[0] as u32 != sig.tid as u32 {
                 Answer::Reply(0, E_TARGET)
-            } else if args[1] == 0 {
-                Answer::Reply(0, STATUS_OK) /* existence probe */
-            } else if args[1] > SIG_MAX as u64 {
-                Answer::Reply(0, E_INVAL)
-            } else if dispo(sig, args[1]) == DISPO_IGN {
-                Answer::Reply(0, STATUS_OK) /* ignored: 0 IS the delivery */
-            } else if sig.mask & (1u64 << (args[1] - 1)) != 0 {
-                sig.pending |= 1u64 << (args[1] - 1);
-                Answer::Reply(0, STATUS_OK) /* blocked: arrives as pending */
-            } else if dispo(sig, args[1]) == DISPO_HANDLER {
-                /* E7 increment 28 (P1-C's wire-up): the handler RUNS. The
-                 * answer is the 80-byte delivery request — act words the
-                 * kernel re-checks and a frame it builds — instead of the
-                 * old record-only E_NOSYS. Deliverable means: installed
-                 * (dispo's HANDLER), not blocked (the arm above caught
-                 * that), so the mask moves HERE, before the reply, to
-                 * exactly what the frame's sigset will carry: the
-                 * thread's mask | sa_mask | the signal itself. The kernel
-                 * installs the same number on its side (clause P9 holds
-                 * the two to one decision) — and the pending bit is NOT
-                 * set: this delivery consumed it. */
-                let no = args[1] as usize;
-                let bit = 1u64 << (args[1] - 1);
-                let before = sig.mask;             /* the frame's `blocked` */
-                let flags = sig.act[no][1];
-                let mut frame_mask = before | sig.act[no][2] | bit;
-                if flags & SIG_SA_NODEFER != 0 {
-                    frame_mask &= !bit;
-                }
-                sig.saved_mask = before;          /* what a return restores */
-                sig.handler_active = true;
-                sig.mask = frame_mask;            /* the handler runs under it */
-                Answer::SignalFrame(
-                    sig_frame_bytes(args[1], sig.act[no][0], sig.act[no][3],
-                                    flags, sig.act[no][2], before),
-                    args[1])
             } else {
-                match default_action(args[1]) {
-                    ACT_TERMINATE => Answer::SignalKill(args[1]),
-                    ACT_IGNORE => Answer::Reply(0, STATUS_OK),
-                    _ => Answer::Reply(0, E_NOSYS), /* stop-default: not landed */
-                }
+                sig_self_deliver(sig, args[1])
+            }
+        }
+        /* kill (62) and tgkill (234) — E7 increment 38's self-target
+         * producers. The recorded tid is the only target v1 can name:
+         * kill accepts pid 0 (own process group) or its own tid, and
+         * tgkill requires both tgid and tid to equal that tid. Other
+         * targets answer ESRCH, never a silent re-target; other-process
+         * signals stay open. The signal decision is sig_self_deliver. */
+        LINUX_KILL => {
+            if sig.tid == 0 || (args[0] as u32 != sig.tid as u32 && args[0] != 0) {
+                Answer::Reply(0, E_TARGET)
+            } else {
+                sig_self_deliver(sig, args[1])
+            }
+        }
+        LINUX_TGKILL => {
+            if sig.tid == 0 || args[0] == 0 || args[1] == 0
+                || args[0] as u32 != sig.tid as u32
+                || args[1] as u32 != sig.tid as u32
+            {
+                Answer::Reply(0, E_TARGET)
+            } else {
+                sig_self_deliver(sig, args[2])
             }
         }
         /* rt_sigreturn (15): the handler's restorer issues it, and the only
@@ -4092,6 +4210,190 @@ fn reap_pending_if_closed<K: Kernel, A: BufferAlloc>(
 /// name it, this function performs on it (increment 5), and the loop's own
 /// pump drains what lands there to the kernel console channel on the next
 /// pass, so a write becomes serial output without a second path.
+fn task_effective_pid<K: Kernel>(k: &K, idx: usize) -> u32 {
+    if tasks()[idx].pid != 0 {
+        return tasks()[idx].pid;
+    }
+    let mut name = [0u8; 48];
+    let nlen = tasks()[idx].name_len;
+    name[..nlen].copy_from_slice(&tasks()[idx].name[..nlen]);
+    let n = core::str::from_utf8(&name[..nlen]).unwrap_or("");
+    k.sidecar_pid(n, tasks()[idx].partition)
+}
+
+fn task_identity_rows<K: Kernel>(
+    k: &K,
+    caller: usize,
+    caller_sig: &SigState,
+) -> [Option<(u32, u32)>; MAX_LINUX_TASKS] {
+    let mut rows = [None; MAX_LINUX_TASKS];
+    for j in 0..MAX_LINUX_TASKS {
+        if !tasks()[j].used {
+            continue;
+        }
+        let mut pid = task_effective_pid(k, j);
+        if pid == 0 && j == caller && caller_sig.tid != 0 {
+            pid = caller_sig.tid as u32;
+        }
+        rows[j] = Some((pid, tasks()[j].sig.tid as u32));
+    }
+    rows
+}
+
+fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64) -> Answer {
+    let bit = 1u64 << (signo - 1);
+    let mut trial = tasks()[target].sig;
+    trial.pending |= bit;
+    let frame = match pending_handler_frame(&mut trial, signo) {
+        Some(f) => f,
+        None => {
+            tasks()[target].sig.pending |= bit;
+            return Answer::Reply(0, STATUS_OK);
+        }
+    };
+    let mut parked: Option<(u32, u32, u64)> = None;
+    for tf in 0..MAX_LINUX_FORWARDS {
+        if !tasks()[target].fwd[tf].used {
+            continue;
+        }
+        let p = tasks()[target].fwd[tf].pending;
+        if p == PENDING_READ || p == PENDING_POLL {
+            let num = if p == PENDING_READ { LINUX_READ } else { LINUX_POLL };
+            parked = Some((tasks()[target].fwd[tf].ch_w,
+                           tasks()[target].fwd[tf].pending_tag, num));
+            tasks()[target].fwd[tf].pending = PENDING_NONE;
+            break;
+        }
+    }
+    if let Some((ch_w, tag, num)) = parked {
+        tasks()[target].sig = trial;
+        let mut name = [0u8; 48];
+        let nlen = tasks()[target].name_len;
+        name[..nlen].copy_from_slice(&tasks()[target].name[..nlen]);
+        let mut ex = [0u8; 64];
+        let n = fmt_sig_line(&mut ex, b" sig=", signo,
+                             b" handler -> frame on parked fd wait (target)\n");
+        enosys_log(num as u32, &name[..nlen], &ex[..n]);
+        reply_sigframe(k, ch_w, tag, num, &frame);
+        return Answer::Reply(0, STATUS_OK);
+    }
+    let pid = task_effective_pid(k, target);
+    if pid != 0 && k.linux_sig_futex_deliver(pid, &frame) {
+        tasks()[target].sig = trial;
+        let mut name = [0u8; 48];
+        let nlen = tasks()[target].name_len;
+        name[..nlen].copy_from_slice(&tasks()[target].name[..nlen]);
+        let mut ex = [0u8; 64];
+        let n = fmt_sig_line(&mut ex, b" sig=", signo,
+                             b" handler -> frame on futex wait (target)\n");
+        enosys_log(LINUX_KILL as u32, &name[..nlen], &ex[..n]);
+        return Answer::Reply(0, STATUS_OK);
+    }
+    tasks()[target].sig.pending |= bit;
+    Answer::Reply(0, STATUS_OK)
+}
+fn kill_target_row<K: Kernel, A: BufferAlloc>(
+    k: &K,
+    vfs: &mut Vfs<K, A>,
+    target: usize,
+    signo: u64,
+) {
+    let pid = task_effective_pid(k, target);
+    if pid == 0 {
+        return;
+    }
+    let pidx = tasks()[target].parent_idx;
+    if pidx >= 0 {
+        let pi = pidx as usize;
+        if pi < MAX_LINUX_TASKS && tasks()[pi].used {
+            let st = (signo as u32) & 0x7f;
+            for c in tasks()[pi].children.iter_mut() {
+                if c.used && c.pid == pid && !c.exited {
+                    c.exited = true;
+                    c.status = st;
+                    break;
+                }
+            }
+            tasks()[pi].sig.pending |= 1u64 << (LINUX_SIGCHLD - 1);
+            let parent_pid = task_effective_pid(k, pi);
+            let mut trial = tasks()[pi].sig;
+            if let Some(frame) = pending_handler_frame(&mut trial, LINUX_SIGCHLD) {
+                if parent_pid != 0 && k.linux_sig_futex_deliver(parent_pid, &frame) {
+                    tasks()[pi].sig = trial;
+                }
+            }
+        }
+    }
+    k.proc_kill(pid);
+    let vt = tasks()[target].vfs_task;
+    let _ = vfs.exit_task(vt);
+    tasks()[target].used = false;
+}
+
+fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
+    k: &K,
+    vfs: &mut Vfs<K, A>,
+    caller: usize,
+    num: u64,
+    args: &[u64; 6],
+    caller_sig: &mut SigState,
+) -> Answer {
+    let rows = task_identity_rows(k, caller, caller_sig);
+    let (target_opt, signo) = if num == LINUX_KILL {
+        let pid_i = args[0] as u32 as i32;
+        let signo = args[1];
+        if pid_i < 0 {
+            return Answer::Reply(0, E_NOSYS); /* process groups not modeled */
+        }
+        if pid_i == 0 {
+            (Some(caller), signo)
+        } else {
+            let mut t = match_kill_target(&rows, pid_i as u32);
+            if t.is_none() && caller_sig.tid != 0
+                && args[0] as u32 == caller_sig.tid as u32
+            {
+                t = Some(caller);
+            }
+            (t, signo)
+        }
+    } else {
+        let tgid_i = args[0] as u32 as i32;
+        let tid_i = args[1] as u32 as i32;
+        let signo = args[2];
+        if tgid_i <= 0 || tid_i <= 0 {
+            (None, signo)
+        } else {
+            let mut t = match_tgkill_target(&rows, tgid_i as u32, tid_i as u32);
+            if t.is_none() && caller_sig.tid != 0
+                && args[0] as u32 == caller_sig.tid as u32
+                && args[1] as u32 == caller_sig.tid as u32
+            {
+                t = Some(caller);
+            }
+            (t, signo)
+        }
+    };
+    let target = match target_opt {
+        Some(t) => t,
+        None => return Answer::Reply(0, E_TARGET),
+    };
+    if target == caller {
+        return sig_self_deliver(caller_sig, signo);
+    }
+    match sig_target_decide(&tasks()[target].sig, signo) {
+        TargetDecision::Reply(st) => Answer::Reply(0, st),
+        TargetDecision::Pending => {
+            tasks()[target].sig.pending |= 1u64 << (signo - 1);
+            Answer::Reply(0, STATUS_OK)
+        }
+        TargetDecision::Handler => deliver_target_handler(k, target, signo),
+        TargetDecision::Kill(s) => {
+            kill_target_row(k, vfs, target, s);
+            Answer::Reply(0, STATUS_OK)
+        }
+    }
+}
+
 pub fn service<K: Kernel, A: BufferAlloc>(
     k: &K,
     console: &CharNode,
@@ -4136,24 +4438,25 @@ pub fn service<K: Kernel, A: BufferAlloc>(
              * not answered -EINTR. Only shared-fd waits (read/poll) take this
              * path; wait4 keeps its child-status answer. */
             let pending = tasks()[i].fwd[f].pending;
-            if (pending == PENDING_READ || pending == PENDING_POLL)
-                && tasks()[i].sig.pending & (1u64 << (LINUX_SIGCHLD - 1)) != 0
-            {
-                if let Some(frame) = pending_handler_frame(&mut tasks()[i].sig,
-                                                            LINUX_SIGCHLD) {
-                    let tag = tasks()[i].fwd[f].pending_tag;
-                    let num = if pending == PENDING_READ {
-                        LINUX_READ
-                    } else {
-                        LINUX_POLL
-                    };
-                    tasks()[i].fwd[f].pending = PENDING_NONE;
-                    let mut ex = [0u8; 64];
-                    let n = fmt_sig_line(&mut ex, b" sig=", LINUX_SIGCHLD,
-                                         b" handler -> frame on parked fd wait\n");
-                    enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
-                    reply_sigframe(k, ch_w, tag, num, &frame);
-                    continue;
+            if pending == PENDING_READ || pending == PENDING_POLL {
+                if let Some(no) = pending_handler_next(&tasks()[i].sig) {
+                    if let Some(frame) = pending_handler_frame(&mut tasks()[i].sig,
+                                                                no) {
+                        let tag = tasks()[i].fwd[f].pending_tag;
+                        let num = if pending == PENDING_READ {
+                            LINUX_READ
+                        } else {
+                            LINUX_POLL
+                        };
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
+                        let mut ex = [0u8; 64];
+                        let n = fmt_sig_line(&mut ex, b" sig=", no,
+                                             b" handler -> frame on parked fd wait (target)
+");
+                        enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
+                        reply_sigframe(k, ch_w, tag, num, &frame);
+                        continue;
+                    }
                 }
             }
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
@@ -4551,7 +4854,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * module, so the fd class's read arm cannot stay kernel-side
          * (its data crosses back as the reply's payload, count-truth). */
         let old_mtop = tasks()[i].brk_mtop;
-        let mut ans = match num {
+        let mut ans = if num == LINUX_KILL || num == LINUX_TGKILL {
+            kill_tgkill_answer(k, vfs, i, num, &args, &mut sigstate)
+        } else {
+          match num {
             /* M1: the network class's eight numbers route to their own
              * translation over SocketOps; the file class below is
              * unchanged. */
@@ -4577,6 +4883,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
                             &mut net, payload, console, now_ns, tasks()[i].gate),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
+          }
         };
         /* File-backed mmap: the grant decision (address, refusals) is in the
          * 9 arm; here the sidecar stages the file bytes into the arena and
@@ -4730,14 +5037,17 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     off = dec_into(&mut ex, off, args[1]);
                     off = push_bytes(&mut ex, off, b"\n");
                     enosys_log(num as u32, &name_buf[..nlen], &ex[..off]);
-                } else if num == LINUX_TKILL {
+                } else if num == LINUX_TKILL || num == LINUX_KILL
+                          || num == LINUX_TGKILL {
                     /* tkill's SIG rides its line (increment 14): WHICH
                      * signal was asked for is the fact the pending →
                      * unblock flow later cashes in — read off the line,
                      * never reconstructed from which arms ran. The
-                     * existence probe (sig 0) prints itself as itself. */
+                     * existence probe (sig 0) prints itself as itself.
+                     * kill carries the signal in args[1], tgkill in args[2]. */
                     let mut ex = [0u8; 32];
-                    let n = fmt_sig_line(&mut ex, b" ok sig=", args[1], b"\n");
+                    let signo = if num == LINUX_TGKILL { args[2] } else { args[1] };
+                    let n = fmt_sig_line(&mut ex, b" ok sig=", signo, b"\n");
                     enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
                 } else {
                     /* An answered syscall must be visible too: this line
@@ -5660,6 +5970,93 @@ mod tests {
         let a = answer(200, &[0, 17, 0, 0, 0, 0],
                        &fds(), &mut ledger(), &mut naked, &[]);
         assert!(matches!(a, Answer::Reply(0, E_TARGET)), "no tid: {:?}", a);
+    }
+
+    #[test]
+    fn kill_and_tgkill_self_target_share_tkill_delivery() {
+        let mut sig = fresh();
+        let a = answer(LINUX_KILL, &[0, 6, 0, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::SignalKill(6)), "kill(0, SIGABRT): {:?}", a);
+        let a = answer(LINUX_KILL, &[TID, 0, 0, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "kill probe: {:?}", a);
+        let a = answer(LINUX_KILL, &[TID + 1, 6, 0, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, E_TARGET)), "kill other: {:?}", a);
+        let a = answer(LINUX_KILL, &[TID, 65, 0, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, E_INVAL)), "kill range: {:?}", a);
+
+        let mut sig = fresh();
+        let a = answer(LINUX_TGKILL, &[TID, TID, 6, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::SignalKill(6)), "tgkill self: {:?}", a);
+        let a = answer(LINUX_TGKILL, &[TID, TID + 1, 6, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, E_TARGET)), "tgkill other tid: {:?}", a);
+        let a = answer(LINUX_TGKILL, &[TID + 1, TID, 6, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, E_TARGET)), "tgkill other tgid: {:?}", a);
+        let a = answer(LINUX_TGKILL, &[TID, TID, 65, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, E_INVAL)), "tgkill range: {:?}", a);
+
+        let mut sig = fresh();
+        answer(13, &[10, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut sig, &act_payload(0x800abcd));
+        let a = answer(LINUX_TGKILL, &[TID, TID, 10, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::SignalFrame(_, 10)),
+                "tgkill handler delivery: {:?}", a);
+        assert!(sig.handler_active);
+        assert_ne!(sig.mask & (1 << 9), 0);
+
+        let mut sig = fresh();
+        answer(14, &[2, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut sig, &set_payload(1 << 9));
+        let a = answer(LINUX_KILL, &[0, 10, 0, 0, 0, 0],
+                       &fds(), &mut ledger(), &mut sig, &[]);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "blocked kill: {:?}", a);
+        assert_ne!(sig.pending & (1 << 9), 0);
+    }
+
+    #[test]
+    fn kill_and_tgkill_target_child_and_sibling_rows() {
+        let mut rows = [None; MAX_LINUX_TASKS];
+        rows[0] = Some((100, 100)); /* parent */
+        rows[1] = Some((101, 101)); /* child */
+        rows[2] = Some((102, 102)); /* sibling: another child of the parent */
+        assert_eq!(match_kill_target(&rows, 101), Some(1));
+        assert_eq!(match_kill_target(&rows, 102), Some(2));
+        assert_eq!(match_kill_target(&rows, 999), None);
+        assert_eq!(match_kill_target(&rows, 0), None);
+        assert_eq!(match_tgkill_target(&rows, 101, 101), Some(1));
+        assert_eq!(match_tgkill_target(&rows, 102, 102), Some(2));
+        assert_eq!(match_tgkill_target(&rows, 101, 102), None);
+        assert_eq!(match_tgkill_target(&rows, 102, 101), None);
+        assert_eq!(match_tgkill_target(&rows, 0, 101), None);
+        assert_eq!(match_tgkill_target(&rows, 101, 0), None);
+
+        /* target child row: handler frame vs default-terminate */
+        let mut child_sig = SigState { tid: 101, ..SigState::new() };
+        answer(13, &[10, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut child_sig, &act_payload(0x800abcd));
+        assert_eq!(sig_target_decide(&child_sig, 10), TargetDecision::Handler);
+        assert_eq!(sig_target_decide(&child_sig, 6), TargetDecision::Kill(6));
+
+        /* target sibling row: blocked signal pends only in the sibling */
+        let mut sibling_sig = SigState { tid: 102, ..SigState::new() };
+        answer(14, &[2, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
+               &mut sibling_sig, &set_payload(1 << 9));
+        assert_eq!(sig_target_decide(&sibling_sig, 10), TargetDecision::Pending);
+        assert_eq!(child_sig.pending, 0);
+        assert_eq!(child_sig.mask & (1 << 9), 0);
+        assert_eq!(sibling_sig.pending, 0);
+        assert_eq!(sig_target_decide(&sibling_sig, 0),
+                   TargetDecision::Reply(STATUS_OK));
+        assert_eq!(sig_target_decide(&sibling_sig, 65),
+                   TargetDecision::Reply(E_INVAL));
     }
 
     #[test]

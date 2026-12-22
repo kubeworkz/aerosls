@@ -36,6 +36,20 @@
 #   411   the restorer's rt_sigreturn was refused (no restore happened)
 #   412   a 15 with no handler entered was not -EINVAL
 #   413   rt_sigreturn did not restore fpstate (handler's xmm0 clobber survived)
+#   414   rt_sigaction refused the cross-task SIGUSR2 handler install
+#   415   fork refused in the cross-task flow
+#   416   wait4 for the tgkill target did not see normal exit 0
+#   417   wait4 for the kill target did not see signal-9 death (status 0x900)
+#   418   tgkill(child, child, SIGUSR2) answered nonzero
+#   419   kill(child, SIGKILL) answered nonzero
+#   420   the tgkill target returned from poll without receiving its signal
+#
+# Cross-task live evidence (E7 increment 39):
+#   XKILL-TG-OK          written by the TARGET child's SIGUSR2 handler
+#   XKILL-TG-WAIT-OK     parent wait4 reaped the target with exit status 0
+#   XKILL-KILL-WAIT-OK   parent wait4 reaped the kill target with status 0x900
+#   [E7] sig 12 ...      the kernel's own frame delivery line for the target
+#   XKILL-TG-POLL-RET    absent: the target stayed parked until the frame came
 #
 # What proves the handler ran, in order of strength:
 #   1. SIGHAND-OK appears — only .Lhandler writes those bytes;
@@ -79,6 +93,12 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
     || bad "the fixture lost its restorer, its rt_sigreturn or SIGRET-OK"
 
 grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
+
+if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"; then
+    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), waits for both, and carries the target handler marker"
+else
+    bad "the fixture lost the cross-task fork/tgkill/kill/wait flow or its target handler marker"
+fi
 
 # The refusal's own source shape, read from .Lsig_try up to the install's
 # failure arm so the restorer's 15 (below .Lhandler) is out of scope: a 15
@@ -157,6 +177,20 @@ for _ in $(seq 1 "${SIGRET_WAIT_S:-120}"); do
 done
 # Let the return's own teardown lines land behind the marker.
 sleep 1
+# Wait for the parent's cross-task flow after the self-signal return.
+for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
+    grep -aqF 'XKILL-KILL-WAIT-OK' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=414' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=415' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=416' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=417' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=418' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=419' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=420' "$LOG" 2>/dev/null && break
+    ! kill -0 "$QPID" 2>/dev/null && break
+    sleep 1
+done
+sleep 1
 
 if [ "$saw" -eq 1 ]; then
     ok "SIGHAND-OK reached the serial log — the bytes were written by the HANDLER"
@@ -206,6 +240,32 @@ if grep -aqF '|SIGRET-OK.|' "$LOG" 2>/dev/null; then
     ok "|SIGRET-OK.| reached the serial log — ring 3 resumed AFTER the handler, i.e. the handler RETURNED"
 else
     bad "no SIGRET-OK: the context was never resumed after the handler, so nothing returned (the whole point of this increment)"
+fi
+
+if grep -aqF 'XKILL-TG-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-TG-OK reached the serial log — the parent's tgkill target child entered its SIGUSR2 handler"
+else
+    bad "no XKILL-TG-OK: the tgkill target child never ran its handler"
+fi
+if grep -aqF '[E7] sig 12 (code 0) -> handler ' "$LOG" 2>/dev/null; then
+    ok "the kernel printed its own delivery line for signal 12 to the target task"
+else
+    bad "no [E7] sig 12 delivery line: the cross-task handler frame was not built and entered"
+fi
+if grep -aqF 'XKILL-TG-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-TG-WAIT-OK reached the serial log — parent wait4 reaped the tgkill target with exit status 0"
+else
+    bad "no XKILL-TG-WAIT-OK: the tgkill target did not exit normally after receiving its signal"
+fi
+if grep -aqF 'XKILL-KILL-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-KILL-WAIT-OK reached the serial log — parent wait4 reaped the kill target with signal-death status 0x900"
+else
+    bad "no XKILL-KILL-WAIT-OK: the kill target did not terminate with signal 9"
+fi
+if grep -aqF 'XKILL-TG-POLL-RET' "$LOG" 2>/dev/null; then
+    bad "XKILL-TG-POLL-RET appeared: the tgkill target returned from poll without receiving its signal"
+else
+    ok "XKILL-TG-POLL-RET absent, as success requires"
 fi
 
 # The refusal branch, live: a 15 with NO handler entered. The sidecar's 15
@@ -258,7 +318,7 @@ else
     bad "the probe did not reach its earlier markers, so this boot proves less than claimed"
 fi
 
-for marker in 409 410 411 412 413; do
+for marker in 409 410 411 412 413 414 415 416 417 418 419 420; do
     if grep -aqE "(^|[^0-9])$marker([^0-9]|$)" "$LOG" 2>/dev/null \
        && grep -aqF "num=$marker" "$LOG" 2>/dev/null; then
         case "$marker" in
@@ -267,6 +327,13 @@ for marker in 409 410 411 412 413; do
             411) why='the restorer was refused: no restore happened' ;;
             412) why='a 15 with no handler entered was not -EINVAL' ;;
             413) why='the handler clobbered xmm0 and rt_sigreturn did not restore fpstate' ;;
+            414) why='rt_sigaction refused the cross-task SIGUSR2 handler install' ;;
+            415) why='fork refused in the cross-task flow' ;;
+            416) why='wait4 for the tgkill target did not see normal exit 0' ;;
+            417) why='wait4 for the kill target did not see signal-9 death (status 0x900)' ;;
+            418) why='tgkill(child, child, SIGUSR2) answered nonzero' ;;
+            419) why='kill(child, SIGKILL) answered nonzero' ;;
+            420) why='the tgkill target returned from poll without receiving its signal' ;;
         esac
         bad "MARKER $marker appeared: $why"
     else

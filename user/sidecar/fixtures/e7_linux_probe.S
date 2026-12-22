@@ -589,7 +589,7 @@ _start:
     syscall
     cmp     $10, %rax
     jne     .Lsig_install_bad
-    jmp     .Lsoft_tail
+    jmp     .Lxkill_flow
 
 .Lsig_install_bad:
     mov     $410, %eax          /* MARKER: rt_sigaction refused       */
@@ -633,6 +633,151 @@ _start:
     /* The fd class's positive marker: printed on the console only if the
      * whole seam performed it (build_probe.sh keeps this in .text — one
      * section, _start at offset 0). */
+    /* 6d. CROSS-TASK DELIVERY (E7 increment 39's live half). The parent
+     *     forks two children. The first child parks in poll(NULL,0,-1); the
+     *     parent sends tgkill(child, child, SIGUSR2), and the child's
+     *     inherited handler writes XKILL-TG-OK and exits 0. The second child
+     *     parks in the same poll; the parent sends kill(child, SIGKILL), and
+     *     wait4 must reap the signal-death status 0x900. The parent's two
+     *     wait4 markers prove both targets changed state; the child handler's
+     *     marker proves the frame reached the target's ring 3. */
+.Lxkill_flow:
+    /* Install SIGUSR2 (12) -> .Lxkill_handler in the parent; fork copies the
+     * disposition and restorer into the children. */
+    lea     .Lxkill_handler(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $12, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lxkill_install_bad
+
+    /* First child: target receives SIGUSR2 through tgkill. */
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lxkill_fork_bad
+    jz      .Lxkill_child
+    mov     %rax, %r12                /* child pid = child tid for a fork */
+    mov     $234, %eax                /* tgkill(child, child, 12) */
+    mov     %r12, %rdi
+    mov     %r12, %rsi
+    mov     $12, %edx
+    syscall
+    test    %rax, %rax
+    jne     .Lxkill_tg_bad
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lxkill_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lxkill_wait_bad
+    lea     .Lxkill_tgwait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lxkill_tgwait_end-.Lxkill_tgwait_msg, %edx
+    mov     $1, %eax
+    syscall
+
+    /* Second child: target terminates on default SIGKILL through kill. */
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lxkill_fork_bad
+    jz      .Lxkill_child
+    mov     %rax, %r13                /* second child pid */
+    mov     $62, %eax                 /* kill(child, 9) */
+    mov     %r13, %rdi
+    mov     $9, %esi
+    syscall
+    test    %rax, %rax
+    jne     .Lxkill_kill_bad
+    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     %r13, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r13, %rax
+    jne     .Lxkill_killwait_bad
+    mov     (%rsp), %eax
+    cmp     $0x900, %eax              /* WIFSIGNALED: signal 9, no core */
+    jne     .Lxkill_killwait_bad
+    lea     .Lxkill_killwait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lxkill_killwait_end-.Lxkill_killwait_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lsoft_tail
+
+.Lxkill_child:
+    /* Park in the shared-fd wait path: the sidecar holds the poll pending
+     * until the parent's signal frame is ready. */
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $-1, %edx
+    mov     $7, %eax
+    syscall
+    /* Only reached if poll returned without the signal being delivered. */
+    lea     .Lxkill_pollret_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lxkill_pollret_end-.Lxkill_pollret_msg, %edx
+    mov     $1, %eax
+    syscall
+    mov     $420, %eax
+    syscall
+    mov     $3, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lxkill_handler:
+    /* The child's SIGUSR2 handler: the only writer of XKILL-TG-OK. */
+    lea     .Lxkill_tg_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lxkill_tg_end-.Lxkill_tg_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lxkill_install_bad:
+    mov     $414, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lxkill_fork_bad:
+    mov     $415, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lxkill_wait_bad:
+    mov     $416, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lxkill_killwait_bad:
+    mov     $417, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lxkill_tg_bad:
+    mov     $418, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lxkill_kill_bad:
+    mov     $419, %eax
+    syscall
+    jmp     .Lsoft_tail
+
 .Lmunmap_msg:
     .ascii  "E7MEM-MUNMAP-OK\n"
 
@@ -648,6 +793,22 @@ _start:
 .Lnohand_msg:
     .ascii  "SIGRET-NOHAND-OK\n"
 .Lnohand_end:
+
+.Lxkill_tg_msg:
+    .ascii  "XKILL-TG-OK\n"
+.Lxkill_tg_end:
+
+.Lxkill_tgwait_msg:
+    .ascii  "XKILL-TG-WAIT-OK\n"
+.Lxkill_tgwait_end:
+
+.Lxkill_killwait_msg:
+    .ascii  "XKILL-KILL-WAIT-OK\n"
+.Lxkill_killwait_end:
+
+.Lxkill_pollret_msg:
+    .ascii  "XKILL-TG-POLL-RET\n"
+.Lxkill_pollret_end:
 
 .Lmsg:
     .ascii  "E7FD-WRITE-OK\n"

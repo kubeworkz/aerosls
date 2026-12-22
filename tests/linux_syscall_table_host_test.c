@@ -148,6 +148,7 @@ int main(void)
         {  59, LSC_SPAWN, "execve" },
         {  60, LSC_TASK,  "exit" },
         {  61, LSC_TASK,  "wait4" },
+        {  62, LSC_SIG,   "kill" },
         {  72, LSC_FD,    "fcntl" },
         {  74, LSC_FD,    "fsync" },
         {  77, LSC_FD,    "ftruncate" },
@@ -174,6 +175,7 @@ int main(void)
         { 231, LSC_EXIT,  "exit_group" },
         /* The Go gate's netpoll startup rows (TG-0, tools/go_thread_gate_census.txt). */
         { 233, LSC_FD,    "epoll_ctl" },
+        { 234, LSC_SIG,   "tgkill" },
         { 247, LSC_TASK,  "waitid" },
         { 257, LSC_FD,    "openat" },
         { 262, LSC_FD,    "newfstatat" },
@@ -235,7 +237,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

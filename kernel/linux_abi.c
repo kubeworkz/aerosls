@@ -206,6 +206,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  59, LSC_SPAWN,  0 },   /* execve — the spawn path */
     {  60, LSC_TASK,   0 },   /* exit — thread-local teardown (TG-1 I2) */
     {  61, LSC_TASK,   0 },   /* wait4 — P1-E: child exit status + zombie */
+    {  62, LSC_SIG,    0 },   /* kill — self-target signal delivery (increment 38) */
     {  72, LSC_FD,     0 },   /* fcntl */
     {  74, LSC_FD,     0 },   /* fsync */
     {  77, LSC_FD,     0 },   /* ftruncate */
@@ -237,6 +238,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
      * with no event source behind them — epoll_pwait's zero-timeout probe
      * answers 0, a blocking wait is refused by name (linux.rs answer_event). */
     { 233, LSC_FD,     0 },   /* epoll_ctl */
+    { 234, LSC_SIG,    0 },   /* tgkill — self-target thread signal delivery (increment 38) */
     { 247, LSC_TASK,   0 },   /* waitid — P1-E: child exit status + siginfo */
     { 257, LSC_FD,     0 },   /* openat — the gate's measured path open (I4) */
     { 262, LSC_FD,     0 },   /* newfstatat — M2: ld.so object stat */
@@ -1326,14 +1328,16 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = LINUX_WAIT_SIGINFO_BYTES;
         p.aux  = LINUX_WAIT_SIGINFO_BYTES;
         p.kind = LINUX_STAGE_RAW;
-    } else if (num == LINUX_TKILL) {
-        /* E7 increment 28: tkill's answer can BE a delivery — the sidecar's
-         * 80-byte act request for a handler disposition. The plan stages a
-         * bound with NO user address (dst 0): the bytes are not owed to a
-         * pointer in the task, and the deliver's SIGFRAME arm must not copy
-         * them anywhere. len is the exact size, so the kernel's clamp and
-         * the sidecar's bound are the same number (the twin rule the other
-         * numbers already obey). */
+    } else if (num == LINUX_TKILL || num == LINUX_KILL ||
+               num == LINUX_TGKILL) {
+        /* E7 increments 28/38: tkill, kill and tgkill answers can BE a
+         * delivery — the sidecar's 80-byte act request for a handler
+         * disposition. The plan stages a bound with NO user address
+         * (dst 0): the bytes are not owed to a pointer in the task, and
+         * the deliver's SIGFRAME arm must not copy them anywhere. len is
+         * the exact size, so the kernel's clamp and the sidecar's bound
+         * are the same number (the twin rule the other numbers already
+         * obey). */
         p.dst  = 0;
         p.len  = LINUX_SIGDELIVER_BYTES;
         p.aux  = LINUX_SIGDELIVER_BYTES;
@@ -1618,7 +1622,8 @@ int linux_reply_zero_ok(uint64_t num)
      * that asked for none. A delivery answer that arrives WITHOUT its
      * frame is still refused: that reply is 80 bytes and shape 2, where
      * linux_reply_shape_ok holds n to the exact bound. */
-    if (num == LINUX_TKILL) return 1;
+    if (num == LINUX_TKILL || num == LINUX_KILL ||
+        num == LINUX_TGKILL) return 1;
     /* wait4 with a NULL status pointer and waitid's WNOHANG no-child case
      * are successes that owe no bytes at the staged span. */
     if (num == LINUX_WAIT4 || num == LINUX_WAITID) return 1;
@@ -1679,7 +1684,8 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
      * the delivery request. A shorter payload is a request with a word the
      * sidecar never sent; a longer one is a message from a different
      * conversation — both refused before anything is built. */
-    if (num == LINUX_TKILL)
+    if (num == LINUX_TKILL || num == LINUX_KILL ||
+        num == LINUX_TGKILL)
         return ret == 0 && n == LINUX_SIGDELIVER_BYTES;
     if (num == LINUX_WAIT4)
         return n == 0 || n == LINUX_WAIT_STATUS_BYTES;
