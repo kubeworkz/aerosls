@@ -63,6 +63,7 @@
  *   E7FX-REQUEUE-OK   CMP_REQUEUE mismatch EAGAIN, a parked waiter requeued and woken
  *   E7FX-WAKE-OP-OK   WAKE_OP woke a parked waiter and updated the second word
  *   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
+ *   E7FX-OWNER-DIED-OK  a dying PI owner handed the word to its waiter with OWNER_DIED
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -104,6 +105,10 @@
  *   0x8c u32 pi_ready    child: 1 before it calls LOCK_PI on pi_word
  *   0x90 u32 pi_done     child: 1 after lock+unlock succeed, 2 on a bad result
  *   0x94 u32 pi_word     the PI futex word: owner TID + WAITERS bit
+ *   0x98 u32 od_start    parent: 1 requests the child's owner-death phase
+ *   0x9c u32 od_ready    child: 1 after LOCK_PI, 2 on a bad result
+ *   0xa0 u32 od_gate     child's 100 ms wait word before its exit(60)
+ *   0xa4 u32 od_word     the PI word whose owner (the child) dies
  */
 
     .text
@@ -482,6 +487,64 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* ── Phase 7 (increment 58): PI owner-death handoff ──────────────── */
+    movl    $0, 0x9c(%r12)            /* od_ready = 0 */
+    movl    $0, 0xa0(%r12)            /* od_gate = 0 */
+    movl    $0, 0xa4(%r12)            /* od_word = 0 */
+    movl    $1, 0x98(%r12)            /* od_start = 1 */
+.Lod_ready_wait:
+    cmpl    $1, 0x9c(%r12)
+    je      .Lod_ready
+    cmpl    $2, 0x9c(%r12)
+    je      .Lfail
+    jmp     .Lod_ready_wait
+.Lod_ready:
+    /* The child owns od_word and is parked in a 100 ms wait on od_gate.
+     * LOCK_PI_PRIVATE parks here; the child's timeout fires, it exits(60),
+     * and the exit glue hands od_word to this waiter with OWNER_DIED set. */
+    lea     0xa4(%r12), %rdi
+    mov     $134, %esi                /* LOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    movl    0xa4(%r12), %eax
+    testl   $0x40000000, %eax         /* OWNER_DIED must be visible */
+    jz      .Lfail
+    andl    $0x3fffffff, %eax
+    jz      .Lfail                    /* with this waiter as the new owner */
+    lea     0xa4(%r12), %rdi
+    mov     $135, %esi                /* UNLOCK_PI_PRIVATE */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpl    $0, 0xa4(%r12)
+    jne     .Lfail
+    lea     .Lownerdied_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lownerdied_ok_end-.Lownerdied_ok, %edx
+    mov     $1, %eax
+    syscall
+    /* The child already exited: print the final marker and leave. */
+    lea     .Lok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lok_end-.Lok, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax                /* exit_group */
+    syscall
+    jmp     .Lhang
+
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
@@ -537,6 +600,8 @@ _start:
     je      .Lwo_loop
     cmpl    $1, 0x88(%r12)            /* PI phase requested? */
     je      .Lpi_loop
+    cmpl    $1, 0x98(%r12)            /* owner-death phase requested? */
+    je      .Lod_loop
 
     movl    $1, (%r12)                /* gate = 1 */
     mov     %r12, %rdi
@@ -680,6 +745,38 @@ _start:
     movl    $0, 0x90(%r12)
     jmp     .Lloop
 
+    /* ── PI owner-death phase (increment 58) ──────────────────────────── */
+.Lod_loop:
+    lea     0xa4(%r12), %rdi
+    mov     $134, %esi                /* LOCK_PI_PRIVATE: child owns od_word */
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lod_locked
+    movl    $2, 0x9c(%r12)
+    jmp     .Lod_hold
+.Lod_locked:
+    movl    $1, 0x9c(%r12)            /* od_ready = 1 */
+    movq    $0, 0x28(%r12)
+    movq    $100000000, 0x30(%r12)    /* 100 ms relative wait */
+    lea     0xa0(%r12), %rdi
+    mov     $128, %esi                /* WAIT_PRIVATE on od_gate */
+    xor     %edx, %edx
+    lea     0x28(%r12), %r10
+    mov     $202, %eax
+    syscall                           /* -ETIMEDOUT: gives the parent time to park */
+    xor     %edi, %edi
+    mov     $60, %eax                 /* exit(60): thread-local death */
+    syscall
+.Lod_hold:
+    cmpl    $1, 0x98(%r12)
+    je      .Lod_hold
+    jmp     .Lloop
+
 .Lchild_done:
     movl    $1, 0x0c(%r12)            /* seen = 1 */
     xor     %edi, %edi
@@ -720,6 +817,9 @@ _start:
 .Lpi_ok:
     .ascii  "E7FX-PI-OK\n"
 .Lpi_ok_end:
+.Lownerdied_ok:
+    .ascii  "E7FX-OWNER-DIED-OK\n"
+.Lownerdied_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

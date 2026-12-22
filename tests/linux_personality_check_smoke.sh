@@ -1595,6 +1595,12 @@ seed "$W/t183"
 sed -i '/case LINUX_FUTEX_OP_LOCK_PI | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t183/kernel/linux_futex.c"
 tooth futex-lock-pi-refused AR "the futex allowlist no longer serves LOCK_PI_PRIVATE" "$W/t183"
 
+# t184: the exit glue stops calling the PI owner-death handoff, so a dying
+# PI owner never passes its word to the parked waiter with OWNER_DIED.
+seed "$W/t184"
+sed -i '/^    linux_futex_pi_owner_died(pd);$/d' "$W/t184/kernel/process.c"
+tooth futex-pi-owner-death-unhandled AS "exit glue no longer calls linux_futex_pi_owner_died" "$W/t184"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -43,9 +43,12 @@
  * comparison, up to nr_wake2 waiters on uaddr2. Increment 57 adds FUTEX_LOCK_PI,
  * FUTEX_UNLOCK_PI and FUTEX_TRYLOCK_PI: the user word holds the owner TID, a
  * contended LOCK_PI parks in the table with the pi flag, and UNLOCK_PI hands
- * the word straight to the oldest PI waiter (or writes 0). Robust-list
- * ownership and process-shared futexes are refused ENOSYS by name rather
- * than silently treated as their nearest relative.
+ * the word straight to the oldest PI waiter (or writes 0). Increment 58 adds
+ * owner-death handoff: on thread exit a contended PI word is handed to the
+ * oldest PI waiter with OWNER_DIED set, and LOCK_PI recovers a word whose
+ * owner tid no longer names a live task. Robust-list ownership and
+ * process-shared futexes are refused ENOSYS by name rather than silently
+ * treated as their nearest relative.
  */
 
 #include <stdint.h>

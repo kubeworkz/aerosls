@@ -846,6 +846,7 @@ int  linux_futex_pi_lock(struct ProcessDescriptor* cur, uint32_t group_id,
                          uint64_t uaddr, uint64_t deadline, int try_only);
 int  linux_futex_pi_unlock(struct ProcessDescriptor* cur, uint32_t group_id,
                            uint64_t uaddr);
+void linux_futex_pi_owner_died(struct ProcessDescriptor* pd);
 void linux_futex_deadline_tick(void);
 
 /* E7 TG-1 I4 / P1-A: the group-wide forward lease, declared here, is retired.

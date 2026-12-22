@@ -1772,6 +1772,12 @@ void linux_thread_exit_glue(struct ProcessDescriptor* pd) {
      * funnels (its own exit and the group teardown that follows the last
      * one), and both run this. Taking them here is what makes the second call
      * a no-op instead of a second clear under a joiner. */
+    /* Increment 58: release every contended PI futex this thread owns
+     * (owner-death handoff with OWNER_DIED) whether or not it set clear-TID
+     * or robust-list words, before those words are cleared and walked. A
+     * second glue call for the same dead thread finds a word already handed
+     * on, so it is a no-op. */
+    linux_futex_pi_owner_died(pd);
     if (!linux_thread_take_exit_words(pd, &ctid, &head)) return;
 
     if (ctid != 0 && linux_ctid_ok(ctid)) {
@@ -3401,6 +3407,25 @@ int linux_futex_pi_lock(struct ProcessDescriptor* cur, uint32_t group_id,
             cur->tid, group_id, (unsigned long)uaddr);
         return 0;
     }
+    if (owner != 0) {
+        int live_owner = 0;
+        for (int i = 0; i < PROC_MAX; i++) {
+            if (proc_table[i].active && proc_table[i].tid == owner) {
+                live_owner = 1;
+                break;
+            }
+        }
+        if (!live_owner) {
+            rc = linux_futex_pi_write_word(
+                cur, uaddr, cur->tid | LINUX_FUTEX_OWNER_DIED_BIT);
+            if (rc != 0) return rc;
+            kernel_serial_printf(
+                "[E7] futex pi lock: TID %u group %u uaddr=0x%lx acquired "
+                "from dead owner=%u (OWNER_DIED)\n",
+                cur->tid, group_id, (unsigned long)uaddr, owner);
+            return 0;
+        }
+    }
     if (try_only) {
         kernel_serial_printf(
             "[E7] futex pi trylock: TID %u group %u uaddr=0x%lx refused: "
@@ -3482,6 +3507,50 @@ int linux_futex_pi_unlock(struct ProcessDescriptor* cur, uint32_t group_id,
         "[E7] futex pi unlock: group %u uaddr=0x%lx owner=%u handoff=0 next=0\n",
         group_id, (unsigned long)uaddr, owner);
     return 0;
+}
+
+void linux_futex_pi_owner_died(struct ProcessDescriptor* pd) {
+    struct LinuxThreadGroup* g;
+    uint32_t gid, tid;
+
+    if (!pd) return;
+    g = linux_group_of(pd);
+    if (!g || !pd->cr3) return;
+    gid = g->group_id;
+    tid = pd->tid;
+    if (tid == 0) return;
+
+    for (;;) {
+        uint64_t target = 0;
+        uint32_t next_tid = 0, word = 0;
+        int rc;
+
+        for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS; i++) {
+            if (!linux_futex_table[i].used) continue;
+            if (!linux_futex_table[i].pi) continue;
+            if (linux_futex_table[i].group_id != gid) continue;
+            if (linux_futex_pi_read_word(pd, linux_futex_table[i].uaddr,
+                                         &word) != 0)
+                continue;
+            if ((word & LINUX_FUTEX_TID_MASK) != tid) continue;
+            target = linux_futex_table[i].uaddr;
+            break;
+        }
+        if (target == 0) break;
+        if (linux_futex_pi_collect(gid, target, &next_tid) != 1) break;
+        rc = linux_futex_pi_write_word(
+            pd, target, next_tid | LINUX_FUTEX_OWNER_DIED_BIT);
+        if (rc != 0) break;
+        if (!linux_futex_resume_thread(next_tid, 0))
+            kernel_serial_printf(
+                "[E7] futex pi owner died: group %u uaddr=0x%lx waiter "
+                "TID %u has no parked descriptor\n",
+                gid, (unsigned long)target, next_tid);
+        kernel_serial_printf(
+            "[E7] futex pi owner died: group %u uaddr=0x%lx owner=%u "
+            "next=%u\n",
+            gid, (unsigned long)target, tid, next_tid);
+    }
 }
 
 int linux_futex_wake_op_threads(uint32_t group_id, uint64_t uaddr,

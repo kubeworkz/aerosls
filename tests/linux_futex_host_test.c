@@ -380,6 +380,10 @@ int main(void) {
         uint32_t requeued = 99, tid = 0;
         struct LinuxFutexWaitInfo info;
 
+        CHECK(LINUX_FUTEX_TID_MASK == 0x3FFFFFFFu &&
+              LINUX_FUTEX_WAITERS_BIT == 0x80000000u &&
+              LINUX_FUTEX_OWNER_DIED_BIT == 0x40000000u,
+              "PI word masks leave 30 owner bits and keep WAITERS and OWNER_DIED separate");
         linux_futex_init();
         CHECK(linux_futex_pi_enqueue(950, A, 951, 0) == 0 &&
               linux_futex_waiter_info(951, &info) && info.pi == 1 &&

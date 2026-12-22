@@ -2669,6 +2669,25 @@ else
     bad "AR. an increment-57 PI-futex pin is gone: a constant, allowlist arm, pi skip, enqueue/collect, dispatcher/process helper or log, host check, or live marker/line"
 fi
 
+# --- AS. E7 increment 58: PI owner-death handoff --------------------------
+if grep -qF 'void linux_futex_pi_owner_died(' "$PDC" &&\
+   grep -qF 'linux_futex_pi_owner_died(pd);' "$PDC" &&\
+   grep -qF 'int live_owner = 0;' "$PDC" &&\
+   grep -qF 'from dead owner=%u (OWNER_DIED)' "$PDC" &&\
+   grep -qF 'if ((word & LINUX_FUTEX_TID_MASK) != tid) continue;' "$PDC" &&\
+   grep -qF 'next_tid | LINUX_FUTEX_OWNER_DIED_BIT' "$PDC" &&\
+   grep -qF '[E7] futex pi owner died: group %u uaddr=0x%lx owner=%u ' "$PDC" &&\
+   grep -qF 'void linux_futex_pi_owner_died(struct ProcessDescriptor* pd);' kernel/process.h &&\
+   grep -qF 'PI word masks leave 30 owner bits' "$LFHUT" &&\
+   grep -qF 'E7FX-OWNER-DIED-OK' "$LFP" &&\
+   grep -qF 'testl   $0x40000000, %eax' "$LFP" &&\
+   grep -qF 'E7FX-OWNER-DIED-OK' "$LFCK" &&\
+   grep -qF '[E7] futex pi owner died: group $gid ' "$LFCK"; then
+    ok "AS. increment 58 pins PI owner-death handoff: exit-glue call, dead-owner LOCK_PI recovery with OWNER_DIED, exit scan handing the word to the oldest PI waiter (next_tid|OWNER_DIED) and log line, host bit-layout check, live E7FX-OWNER-DIED-OK marker and check"
+else
+    bad "AS. an increment-58 PI owner-death pin is gone: the exit-glue call, dead-owner recovery, scan/handoff line, process.h declaration, host check, or live marker/line"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"
