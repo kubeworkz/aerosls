@@ -35,9 +35,12 @@
  * FUTEX_WAIT/FUTEX_WAKE and FUTEX_WAIT_BITSET/FUTEX_WAKE_BITSET, with the
  * optional PRIVATE flag; WAIT_BITSET also accepts CLOCK_REALTIME. WAIT/WAKE
  * take a RELATIVE timeout; WAIT_BITSET takes an ABSOLUTE one. WAIT/WAKE are
- * bitset match-any (0xFFFFFFFF). PI futexes, requeue, robust-list ownership
- * and process-shared futexes are refused ENOSYS by name rather than silently
- * treated as their nearest relative.
+ * bitset match-any (0xFFFFFFFF). Increment 55 adds FUTEX_REQUEUE and
+ * FUTEX_CMP_REQUEUE (private keys only in effect): they wake up to nr_wake
+ * waiters and move up to nr_requeue remaining waiters from uaddr to uaddr2.
+ * PI futexes, WAKE_OP, robust-list ownership and process-shared futexes are
+ * refused ENOSYS by name rather than silently treated as their nearest
+ * relative.
  */
 
 #include <stdint.h>
@@ -48,6 +51,8 @@
 /* futex_op's command word and the served commands. */
 #define LINUX_FUTEX_OP_WAIT         0u
 #define LINUX_FUTEX_OP_WAKE         1u
+#define LINUX_FUTEX_OP_REQUEUE      3u
+#define LINUX_FUTEX_OP_CMP_REQUEUE  4u
 #define LINUX_FUTEX_OP_WAIT_BITSET  9u
 #define LINUX_FUTEX_OP_WAKE_BITSET  10u
 #define LINUX_FUTEX_OP_MASK         0x7Fu
@@ -142,6 +147,15 @@ int linux_futex_wait_cancel(uint32_t tid);
  * live descriptor. */
 int linux_futex_wake_collect(uint32_t group_id, uint64_t uaddr, uint32_t count,
                              uint32_t* out_tids, uint32_t max);
+
+/* REQUEUE/CMP_REQUEUE: take up to nr_wake waiters of (group_id, uaddr) into
+ * out_tids (removed, oldest slot first), then move up to nr_requeue remaining
+ * waiters of that key to uaddr2, keeping their tid, deadline and bitset.
+ * Writes the requeued count to *out_requeued and returns the woken count. */
+int linux_futex_requeue_collect(uint32_t group_id, uint64_t uaddr,
+                                uint64_t uaddr2, uint32_t nr_wake,
+                                uint32_t nr_requeue, uint32_t* out_tids,
+                                uint32_t max, uint32_t* out_requeued);
 
 /* The bitset form: take only waiters whose stored bitset intersects `bitset`
  * (a zero wake bitset matches nobody). */

@@ -75,10 +75,17 @@ int main(void) {
               linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_BITSET |
                                        LINUX_FUTEX_PRIVATE_FLAG) == 0,
               "WAKE_BITSET (10), with or without PRIVATE, is served");
+        CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_REQUEUE) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_REQUEUE |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_CMP_REQUEUE) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_CMP_REQUEUE |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0,
+              "REQUEUE (3) and CMP_REQUEUE (4), with or without PRIVATE, are served");
         CHECK(linux_futex_op_supported(2) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(3) == -LINUX_ENOSYS &&
+              linux_futex_op_supported(5) == -LINUX_ENOSYS &&
               linux_futex_op_supported(6) == -LINUX_ENOSYS,
-              "REQUEUE, CMP_REQUEUE and LOCK_PI are refused ENOSYS by name");
+              "WAKE_OP, LOCK_PI and TRYLOCK_PI are refused ENOSYS by name");
         CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAIT |
                                        LINUX_FUTEX_CLOCK_REALTIME) ==
               -LINUX_ENOSYS &&
@@ -241,6 +248,50 @@ int main(void) {
         CHECK(linux_futex_wake_collect_bitset(600, A, 1, 0x10, tids, 8) == 1 &&
               tids[0] == 622,
               "the stored bitset is the one the wake intersects");
+    }
+
+    /* ── 3c. REQUEUE/CMP_REQUEUE move waiters between two words ──────────── */
+    {
+        const uint64_t A = 0x0000700000002000ull;
+        const uint64_t B = 0x0000700000002100ull;
+        const uint64_t C = 0x0000700000002200ull;
+        uint32_t tids[4];
+        uint32_t requeued = 99;
+        int got;
+
+        linux_futex_init();
+        CHECK(linux_futex_wait_enqueue(700, A, 701, 0) == 0 &&
+              linux_futex_wait_enqueue(700, A, 702, 0) == 0 &&
+              linux_futex_wait_enqueue(700, A, 703, 0) == 0 &&
+              linux_futex_wait_enqueue(800, A, 801, 0) == 0,
+              "three waiters on A and another group's waiter on the same address");
+        got = linux_futex_requeue_collect(700, A, B, 1, 1, tids, 4, &requeued);
+        CHECK(got == 1 && tids[0] == 701 && requeued == 1 &&
+              linux_futex_pending(700, A) == 1 &&
+              linux_futex_pending(700, B) == 1 &&
+              linux_futex_pending(800, A) == 1,
+              "REQUEUE wakes the oldest waiter and moves one remaining waiter to B, leaving another group untouched");
+        got = linux_futex_requeue_collect(700, A, B, 0, 8, tids, 4, &requeued);
+        CHECK(got == 0 && requeued == 1 &&
+              linux_futex_pending(700, A) == 0 &&
+              linux_futex_pending(700, B) == 2,
+              "a second REQUEUE with nr_wake 0 moves the last source waiter");
+        got = linux_futex_requeue_collect(700, A, B, 0, 0, tids, 4, &requeued);
+        CHECK(got == 0 && requeued == 0 && linux_futex_pending(700, B) == 2,
+              "nr_requeue 0 moves nobody and an empty source answers 0");
+        CHECK(linux_futex_requeue_collect(700, B, C, 0, 1, tids, 4, NULL) ==
+              -LINUX_EINVAL,
+              "a NULL out_requeued is refused EINVAL");
+        linux_futex_init();
+        CHECK(linux_futex_wait_enqueue_bitset(900, A, 901, 0, 0x2) == 0 &&
+              linux_futex_requeue_collect(900, A, B, 0, 1, tids, 4,
+                                          &requeued) == 0 &&
+              requeued == 1 && linux_futex_pending(900, B) == 1,
+              "a bitset waiter moves to the new word");
+        CHECK(linux_futex_wake_collect_bitset(900, B, 8, 0x1, tids, 4) == 0 &&
+              linux_futex_wake_collect_bitset(900, B, 8, 0x2, tids, 4) == 1 &&
+              tids[0] == 901,
+              "the requeued waiter keeps its bitset: 0x1 does not wake it, 0x2 does");
     }
 
     /* ── 4. Duplicate tid replaces, full table refuses ───────────────────── */

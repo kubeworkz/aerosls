@@ -1577,6 +1577,12 @@ seed "$W/t180"
 sed -i '/old_sigmask = Some(sig.mask);/d' "$W/t180/user/sidecar/src/linux.rs"
 tooth epoll-sigmask-unrestored AO "epoll_pwait no longer remembers the pre-call mask to restore" "$W/t180"
 
+# t181: the futex allowlist stops serving REQUEUE_PRIVATE, so condvar-style
+# requeue is refused ENOSYS even though the table still has the move pass.
+seed "$W/t181"
+sed -i '/case LINUX_FUTEX_OP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:/d' "$W/t181/kernel/linux_futex.c"
+tooth futex-requeue-refused AP "the futex allowlist no longer serves REQUEUE_PRIVATE" "$W/t181"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

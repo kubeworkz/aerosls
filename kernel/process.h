@@ -835,6 +835,9 @@ int  linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                               uint32_t count);
 int  linux_futex_wake_threads_bitset(uint32_t group_id, uint64_t uaddr,
                                      uint32_t count, uint32_t bitset);
+int  linux_futex_requeue_threads(uint32_t group_id, uint64_t uaddr,
+                                 uint64_t uaddr2, uint32_t nr_wake,
+                                 uint32_t nr_requeue);
 void linux_futex_deadline_tick(void);
 
 /* E7 TG-1 I4 / P1-A: the group-wide forward lease, declared here, is retired.

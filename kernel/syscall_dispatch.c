@@ -904,6 +904,47 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             "group\n", cur->tid);
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
                     }
+                    if (fcmd == LINUX_FUTEX_OP_REQUEUE ||
+                        fcmd == LINUX_FUTEX_OP_CMP_REQUEUE) {
+                        uint32_t nr_wake, nr_requeue;
+                        uint64_t tgt = largs[4];
+                        int frc;
+                        if (tgt == 0 || !linux_fs_addr_is_user_canonical(tgt)) {
+                            kernel_serial_printf(
+                                "[E7] futex requeue uaddr2=0x%lx refused: bad "
+                                "user word (EFAULT)\n",
+                                (unsigned long)tgt);
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                        }
+                        if (fcmd == LINUX_FUTEX_OP_CMP_REQUEUE) {
+                            uint8_t wb[4];
+                            uint32_t word;
+                            if (!linux_fs_addr_is_user_canonical(largs[0]) ||
+                                linux_user_copy_out(wb, cur->cr3, largs[0],
+                                                    4) != 0) {
+                                kernel_serial_printf(
+                                    "[E7] futex cmp_requeue at 0x%lx refused: "
+                                    "bad user word (EFAULT)\n",
+                                    (unsigned long)largs[0]);
+                                return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                            }
+                            word = (uint32_t)wb[0] |
+                                   ((uint32_t)wb[1] << 8) |
+                                   ((uint32_t)wb[2] << 16) |
+                                   ((uint32_t)wb[3] << 24);
+                            if (word != (uint32_t)largs[2])
+                                return (uint64_t)(int64_t)(-LINUX_EAGAIN);
+                            nr_wake = (uint32_t)largs[3];
+                            nr_requeue = (uint32_t)largs[5];
+                        } else {
+                            nr_wake = (uint32_t)largs[2];
+                            nr_requeue = (uint32_t)largs[3];
+                        }
+                        frc = linux_futex_requeue_threads(fg->group_id,
+                                                          largs[0], tgt,
+                                                          nr_wake, nr_requeue);
+                        return (uint64_t)(int64_t)frc;
+                    }
                     if (fcmd == LINUX_FUTEX_OP_WAKE ||
                         fcmd == LINUX_FUTEX_OP_WAKE_BITSET) {
                         /* Linux does not dereference the word on a wake;

@@ -51,6 +51,10 @@ int linux_futex_op_supported(uint32_t op) {
          LINUX_FUTEX_CLOCK_REALTIME:
     case LINUX_FUTEX_OP_WAKE_BITSET:
     case LINUX_FUTEX_OP_WAKE_BITSET | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_REQUEUE:
+    case LINUX_FUTEX_OP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:
+    case LINUX_FUTEX_OP_CMP_REQUEUE:
+    case LINUX_FUTEX_OP_CMP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:
         return 0;
     default:
         /* Every other word: REQUEUE, CMP_REQUEUE, WAKE_OP, LOCK_PI/
@@ -191,6 +195,46 @@ int linux_futex_wake_collect(uint32_t group_id, uint64_t uaddr, uint32_t count,
     return linux_futex_wake_collect_bitset(group_id, uaddr, count,
                                            LINUX_FUTEX_BITSET_MATCH_ANY,
                                            out_tids, max);
+}
+
+int linux_futex_requeue_collect(uint32_t group_id, uint64_t uaddr,
+                                uint64_t uaddr2, uint32_t nr_wake,
+                                uint32_t nr_requeue, uint32_t* out_tids,
+                                uint32_t max, uint32_t* out_requeued) {
+    uint32_t woken = 0, requeued = 0;
+
+    if (!out_requeued) return -LINUX_EINVAL;
+    *out_requeued = 0;
+    if (group_id == 0) return 0;
+    if (!out_tids || max == 0) nr_wake = 0;
+
+    /* Pass 1: wake up to nr_wake waiters of the source key, oldest first,
+     * clearing their records exactly as linux_futex_wake_collect does. */
+    for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS && woken < nr_wake; i++) {
+        if (!linux_futex_table[i].used) continue;
+        if (linux_futex_table[i].group_id != group_id) continue;
+        if (linux_futex_table[i].uaddr != uaddr) continue;
+        if (woken < max) out_tids[woken] = linux_futex_table[i].tid;
+        woken++;
+        linux_futex_table[i].used = 0;
+        linux_futex_table[i].group_id = 0;
+        linux_futex_table[i].tid = 0;
+        linux_futex_table[i].uaddr = 0;
+        linux_futex_table[i].deadline = 0;
+        linux_futex_table[i].bitset = 0;
+    }
+
+    /* Pass 2: move up to nr_requeue remaining waiters of the source key to
+     * uaddr2; their tid, deadline and bitset travel unchanged. */
+    for (uint32_t i = 0; i < LINUX_FUTEX_WAITERS && requeued < nr_requeue; i++) {
+        if (!linux_futex_table[i].used) continue;
+        if (linux_futex_table[i].group_id != group_id) continue;
+        if (linux_futex_table[i].uaddr != uaddr) continue;
+        linux_futex_table[i].uaddr = uaddr2;
+        requeued++;
+    }
+    *out_requeued = requeued;
+    return (int)woken;
 }
 
 int linux_futex_expire(uint64_t now, uint32_t* out_tids, uint32_t max) {

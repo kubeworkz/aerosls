@@ -2578,6 +2578,33 @@ else
     bad "AO. an increment-54 epoll-sigmask pin is gone: a copy-in plan arm, sidecar mask install/restore, host check, or live SIGMASK marker/check"
 fi
 
+# --- AP. E7 increment 55: futex REQUEUE and CMP_REQUEUE -------------------
+if grep -qF '#define LINUX_FUTEX_OP_REQUEUE      3u' "$LFH" && \
+   grep -qF '#define LINUX_FUTEX_OP_CMP_REQUEUE  4u' "$LFH" && \
+   grep -qF 'int linux_futex_requeue_collect(' "$LFH" && \
+   grep -qF 'case LINUX_FUTEX_OP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" && \
+   grep -qF 'case LINUX_FUTEX_OP_CMP_REQUEUE | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" && \
+   grep -qF 'i < LINUX_FUTEX_WAITERS && requeued < nr_requeue;' "$LFC" && \
+   grep -qF 'linux_futex_table[i].uaddr = uaddr2;' "$LFC" && \
+   grep -qF 'if (!out_requeued) return -LINUX_EINVAL;' "$LFC" && \
+   grep -qF 'fcmd == LINUX_FUTEX_OP_CMP_REQUEUE' "$DISP" && \
+   grep -qF 'if (word != (uint32_t)largs[2])' "$DISP" && \
+   grep -qF 'nr_wake = (uint32_t)largs[3];' "$DISP" && \
+   grep -qF 'nr_requeue = (uint32_t)largs[5];' "$DISP" && \
+   grep -qF 'linux_futex_requeue_threads(' "$DISP" && \
+   grep -qF 'int linux_futex_requeue_threads(' "$PDC" && \
+   grep -qF '[E7] futex requeue: group %u uaddr=0x%lx to=0x%lx nr_wake=%u ' "$PDC" && \
+   grep -qF 'REQUEUE wakes the oldest waiter and moves one remaining waiter to B' "$LFHUT" && \
+   grep -qF 'a NULL out_requeued is refused EINVAL' "$LFHUT" && \
+   grep -qF 'E7FX-REQUEUE-OK' "$LFP" && \
+   grep -qF 'mov     $132, %esi' "$LFP" && \
+   grep -qF 'mov     $131, %esi' "$LFP" && \
+   grep -qF 'E7FX-REQUEUE-OK' "$LFCK" && \
+   grep -qF 'nr_wake=0 nr_requeue=1 woken=0 requeued=1' "$LFCK"; then
+    ok "AP. increment 55 pins futex REQUEUE(3)/CMP_REQUEUE(4): kernel allowlist, requeue_collect wake-then-move with bitset preservation and EINVAL on NULL count, dispatcher CMP_REQUEUE word compare EAGAIN and arg split, process requeue_threads log line, host tests, and live E7FX-REQUEUE-OK marker with requeued=1 line"
+else
+    bad "AP. an increment-55 futex-requeue pin is gone: an allowlist arm, requeue_collect pass, dispatcher compare/arg, process helper, host check, or live requeue marker/check"
+fi
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

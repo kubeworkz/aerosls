@@ -3318,6 +3318,35 @@ int linux_futex_wake_threads_bitset(uint32_t group_id, uint64_t uaddr,
     return woken;
 }
 
+int linux_futex_requeue_threads(uint32_t group_id, uint64_t uaddr,
+                                uint64_t uaddr2, uint32_t nr_wake,
+                                uint32_t nr_requeue) {
+    uint32_t tids[LINUX_FUTEX_WAITERS];
+    uint32_t requeued = 0;
+    int found, woken = 0;
+
+    if (nr_wake > LINUX_FUTEX_WAITERS) nr_wake = LINUX_FUTEX_WAITERS;
+    found = linux_futex_requeue_collect(group_id, uaddr, uaddr2, nr_wake,
+                                        nr_requeue, tids,
+                                        LINUX_FUTEX_WAITERS, &requeued);
+    if (found < 0) return found;
+    for (int i = 0; i < found; i++) {
+        if (linux_futex_resume_thread(tids[i], 0))
+            woken++;
+        else
+            kernel_serial_printf(
+                "[E7] futex requeue: group %u uaddr=0x%lx waiter TID %u has "
+                "no parked descriptor\n",
+                group_id, (unsigned long)uaddr, tids[i]);
+    }
+    kernel_serial_printf(
+        "[E7] futex requeue: group %u uaddr=0x%lx to=0x%lx nr_wake=%u "
+        "nr_requeue=%u woken=%d requeued=%u\n",
+        group_id, (unsigned long)uaddr, (unsigned long)uaddr2, nr_wake,
+        nr_requeue, woken, requeued);
+    return woken + (int)requeued;
+}
+
 int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                             uint32_t count) {
     return linux_futex_wake_threads_bitset(group_id, uaddr, count,

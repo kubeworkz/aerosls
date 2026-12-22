@@ -60,6 +60,7 @@
  *   E7FX-TIMEOUT-OK   the parent's relative timeout returned ETIMEDOUT
  *   E7FX-BITSET-TIMEOUT-OK  WAIT_BITSET's EINVAL and past-absolute checks passed
  *   E7FX-BITSET-OK    WAIT_BITSET parked, mismatch wake returned 0, matching woke it
+ *   E7FX-REQUEUE-OK   CMP_REQUEUE mismatch EAGAIN, a parked waiter requeued and woken
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -273,6 +274,65 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* ── Phase 4 (increment 55): REQUEUE/CMP_REQUEUE ─────────────────── */
+    movl    $1, 0x68(%r12)            /* rq_start = 1 */
+    /* CMP_REQUEUE_PRIVATE(0x6c -> 0x70) with expected word 1 on a word that
+     * is 0 must answer -EAGAIN before waking or moving anyone. */
+    lea     0x6c(%r12), %rdi
+    mov     $132, %esi                /* CMP_REQUEUE_PRIVATE */
+    mov     $1, %edx                  /* expected value 1 (word is 0) */
+    xor     %r10d, %r10d              /* nr_wake 0 */
+    lea     0x70(%r12), %r8           /* uaddr2 */
+    mov     $1, %r9d                  /* nr_requeue 1 */
+    mov     $202, %eax
+    syscall
+    cmp     $-11, %rax                /* -EAGAIN */
+    jne     .Lfail
+.Lrq_retry:
+    /* CMP_REQUEUE_PRIVATE(expected 0, nr_wake 0, nr_requeue 1): returns 1
+     * once the child is parked on 0x6c and has been moved to 0x70. */
+    lea     0x6c(%r12), %rdi
+    mov     $132, %esi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    lea     0x70(%r12), %r8
+    mov     $1, %r9d
+    mov     $202, %eax
+    syscall
+    cmp     $1, %rax
+    je      .Lrq_requeued
+    test    %rax, %rax
+    jz      .Lrq_retry
+    jmp     .Lfail
+.Lrq_requeued:
+    /* Wake the requeued waiter on the DESTINATION word: it must return 1. */
+    lea     0x70(%r12), %rdi
+    mov     $129, %esi                /* WAKE_PRIVATE */
+    mov     $1, %edx
+    mov     $202, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+.Lrq_done_wait:
+    cmpl    $1, 0x74(%r12)            /* rq_done? */
+    jne     .Lrq_done_wait
+    /* FUTEX_REQUEUE_PRIVATE (3) on an empty word with 0/0 returns 0. */
+    lea     0x70(%r12), %rdi
+    mov     $131, %esi                /* REQUEUE_PRIVATE */
+    xor     %edx, %edx                /* nr_wake 0 */
+    xor     %r10d, %r10d              /* nr_requeue 0 */
+    lea     0x6c(%r12), %r8
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    movl    $0, 0x68(%r12)            /* release the child */
+    lea     .Lrequeue_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrequeue_ok_end-.Lrequeue_ok, %edx
+    mov     $1, %eax
+    syscall
+
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
@@ -322,6 +382,8 @@ _start:
     je      .Lchild_done
     cmpl    $1, 0x40(%r12)            /* bitset phase requested? */
     je      .Lbs_loop
+    cmpl    $1, 0x68(%r12)            /* requeue phase requested? */
+    je      .Lrq_loop
 
     movl    $1, (%r12)                /* gate = 1 */
     mov     %r12, %rdi
@@ -392,6 +454,25 @@ _start:
     jb      .Lbs_delay_loop
     jmp     .Lloop
 
+    /* ── requeue phase (increment 55) ───────────────────────────────────
+     * Park on rq_src (0x6c); the parent requeues this waiter to rq_dst
+     * (0x70) and wakes it there, so the wait returns 0. */
+.Lrq_loop:
+    lea     0x6c(%r12), %rdi
+    mov     $128, %esi                /* WAIT_PRIVATE */
+    xor     %edx, %edx                /* expected 0 */
+    xor     %r10d, %r10d              /* no timeout */
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lloop                    /* EAGAIN: retry from the loop */
+    movl    $1, 0x74(%r12)            /* rq_done = 1 */
+.Lrq_hold:
+    cmpl    $1, 0x68(%r12)
+    je      .Lrq_hold
+    movl    $0, 0x74(%r12)
+    jmp     .Lloop
+
 .Lchild_done:
     movl    $1, 0x0c(%r12)            /* seen = 1 */
     xor     %edi, %edi
@@ -423,6 +504,9 @@ _start:
 .Lbitset_ok:
     .ascii  "E7FX-BITSET-OK\n"
 .Lbitset_ok_end:
+.Lrequeue_ok:
+    .ascii  "E7FX-REQUEUE-OK\n"
+.Lrequeue_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:
