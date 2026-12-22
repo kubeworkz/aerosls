@@ -777,6 +777,97 @@ _start:
     mov     $.Lsib_wait_end-.Lsib_wait_msg, %edx
     mov     $1, %eax
     syscall
+
+    /* Process-group kill: parent installs SIGALRM -> .Lgrp_handler, forks
+     * two children that park in poll, then resets its OWN disposition to
+     * SIG_IGN and sends kill(-pgid, SIGALRM). Both children's handlers must
+     * write XGRP-TG-OK (two occurrences) and exit 0; the parent survives
+     * because it ignores the signal and reaps both (XGRP-WAIT-OK). The
+     * flow preserves r12-r14 because the soft-page tail after it relies on
+     * r13 still holding that page's address. */
+    push    %r12
+    push    %r13
+    push    %r14
+    mov     $39, %eax                 /* getpid: parent's pgid */
+    syscall
+    mov     %rax, %r14
+    lea     .Lgrp_handler(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $14, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lgrp_install_bad
+
+    mov     $57, %eax                 /* first group child */
+    syscall
+    test    %rax, %rax
+    js      .Lgrp_fork_bad
+    jz      .Lgrp_child
+    mov     %rax, %r12
+    mov     $57, %eax                 /* second group child */
+    syscall
+    test    %rax, %rax
+    js      .Lgrp_fork_bad
+    jz      .Lgrp_child
+    mov     %rax, %r13
+
+    movq    $1, 0(%rsp)               /* SIG_IGN for the parent only */
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    movq    $0, 24(%rsp)
+    mov     $14, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lgrp_ignore_bad
+
+    mov     %r14, %rdi
+    neg     %rdi                      /* kill(-pgid, SIGALRM) */
+    mov     $14, %esi
+    mov     $62, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lgrp_kill_bad
+
+    mov     $61, %eax                 /* wait4(child1, rsp, 0, 0) */
+    mov     %r12, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lgrp_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lgrp_wait_bad
+    mov     $61, %eax                 /* wait4(child2, rsp, 0, 0) */
+    mov     %r13, %rdi
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r13, %rax
+    jne     .Lgrp_wait_bad
+    cmpl    $0, (%rsp)
+    jne     .Lgrp_wait_bad
+    lea     .Lgrp_wait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lgrp_wait_end-.Lgrp_wait_msg, %edx
+    mov     $1, %eax
+    syscall
+    pop     %r14
+    pop     %r13
+    pop     %r12
     jmp     .Lsoft_tail
 
 .Lxkill_child:
@@ -922,6 +1013,57 @@ _start:
     syscall
     jmp     .Lsoft_tail
 
+
+.Lgrp_child:
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $-1, %edx
+    mov     $7, %eax
+    syscall
+    lea     .Lgrp_pollret_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lgrp_pollret_end-.Lgrp_pollret_msg, %edx
+    mov     $1, %eax
+    syscall
+    mov     $432, %eax
+    syscall
+    mov     $3, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lgrp_handler:
+    lea     .Lgrp_tg_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lgrp_tg_end-.Lgrp_tg_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lgrp_install_bad:
+    mov     $427, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lgrp_ignore_bad:
+    mov     $428, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lgrp_fork_bad:
+    mov     $429, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lgrp_kill_bad:
+    mov     $430, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lgrp_wait_bad:
+    mov     $431, %eax
+    syscall
+    jmp     .Lsoft_tail
+
 .Lnohand_msg:
     .ascii  "SIGRET-NOHAND-OK\n"
 .Lnohand_end:
@@ -957,6 +1099,18 @@ _start:
 .Lsib_pollret_msg:
     .ascii  "XSIB-POLL-RET\n"
 .Lsib_pollret_end:
+
+.Lgrp_tg_msg:
+    .ascii  "XGRP-TG-OK\n"
+.Lgrp_tg_end:
+
+.Lgrp_wait_msg:
+    .ascii  "XGRP-WAIT-OK\n"
+.Lgrp_wait_end:
+
+.Lgrp_pollret_msg:
+    .ascii  "XGRP-POLL-RET\n"
+.Lgrp_pollret_end:
 
 .Lmsg:
     .ascii  "E7FD-WRITE-OK\n"

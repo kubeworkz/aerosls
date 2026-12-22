@@ -1015,14 +1015,14 @@ fn sig_target_decide(sig: &SigState, no: u64) -> TargetDecision {
 /// Resolve `kill(pid)` against the sidecar table's (pid, tid) identities.
 /// `None` slots are unused rows or rows without a resolved pid.
 fn match_kill_target(
-    rows: &[Option<(u32, u32)>; MAX_LINUX_TASKS],
+    rows: &[Option<(u32, u32, u32)>; MAX_LINUX_TASKS],
     pid: u32,
 ) -> Option<usize> {
     if pid == 0 {
         return None;
     }
     for j in 0..MAX_LINUX_TASKS {
-        if let Some((p, _)) = rows[j] {
+        if let Some((p, _, _)) = rows[j] {
             if p == pid {
                 return Some(j);
             }
@@ -1034,7 +1034,7 @@ fn match_kill_target(
 /// Resolve `tgkill(tgid, tid)` against the same table. A row matches when
 /// both the process id and its recorded tid agree.
 fn match_tgkill_target(
-    rows: &[Option<(u32, u32)>; MAX_LINUX_TASKS],
+    rows: &[Option<(u32, u32, u32)>; MAX_LINUX_TASKS],
     tgid: u32,
     tid: u32,
 ) -> Option<usize> {
@@ -1042,13 +1042,35 @@ fn match_tgkill_target(
         return None;
     }
     for j in 0..MAX_LINUX_TASKS {
-        if let Some((p, t)) = rows[j] {
+        if let Some((p, t, _)) = rows[j] {
             if p == tgid && t == tid {
                 return Some(j);
             }
         }
     }
     None
+}
+
+/// Resolve every row in process group `pgid`. Forked children inherit their
+/// parent's pgid, so a group can hold a parent and its children/siblings.
+fn match_pgid_targets(
+    rows: &[Option<(u32, u32, u32)>; MAX_LINUX_TASKS],
+    pgid: u32,
+    out: &mut [usize; MAX_LINUX_TASKS],
+) -> usize {
+    if pgid == 0 {
+        return 0;
+    }
+    let mut n = 0;
+    for j in 0..MAX_LINUX_TASKS {
+        if let Some((_, _, g)) = rows[j] {
+            if g == pgid && n < out.len() {
+                out[n] = j;
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 fn answer(
@@ -3589,6 +3611,7 @@ struct LinuxTask {
      * kernel's LINUX_THREAD_PAIR_TAG message when a clone mints a pair. */
     fwd: [Forward; MAX_LINUX_FORWARDS],
     pid: u32,
+    pgid: u32,        /* process group id: 0 until resolved; fork inherits it */
     parent_idx: i8,   /* index of the forked child's parent task, -1 = root */
     children: [ChildState; CHILD_MAX],
 }
@@ -3650,6 +3673,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         sig: SigState::new(),
         gate: false,
         pid: 0,
+        pgid: 0,
         parent_idx: -1,
         children: [ChildState::EMPTY; CHILD_MAX],
     }; MAX_LINUX_TASKS];
@@ -3712,6 +3736,7 @@ pub fn track(
          * to refuse (proc_clear_resume_state's discipline, sidecar side). */
         t.sig = SigState::new();
         t.pid = 0;
+        t.pgid = 0;
         t.parent_idx = -1;
         t.children = [ChildState::EMPTY; CHILD_MAX];
         /* A reused slot must not inherit a parked exchange either: the
@@ -4225,7 +4250,7 @@ fn task_identity_rows<K: Kernel>(
     k: &K,
     caller: usize,
     caller_sig: &SigState,
-) -> [Option<(u32, u32)>; MAX_LINUX_TASKS] {
+) -> [Option<(u32, u32, u32)>; MAX_LINUX_TASKS] {
     let mut rows = [None; MAX_LINUX_TASKS];
     for j in 0..MAX_LINUX_TASKS {
         if !tasks()[j].used {
@@ -4235,7 +4260,15 @@ fn task_identity_rows<K: Kernel>(
         if pid == 0 && j == caller && caller_sig.tid != 0 {
             pid = caller_sig.tid as u32;
         }
-        rows[j] = Some((pid, tasks()[j].sig.tid as u32));
+        let tid = tasks()[j].sig.tid as u32;
+        let pgid = if tasks()[j].pgid != 0 {
+            tasks()[j].pgid
+        } else if pid != 0 {
+            pid
+        } else {
+            tid
+        };
+        rows[j] = Some((pid, tid, pgid));
     }
     rows
 }
@@ -4330,6 +4363,80 @@ fn kill_target_row<K: Kernel, A: BufferAlloc>(
     tasks()[target].used = false;
 }
 
+/// Apply a validated signal to one non-caller target row and report its
+/// syscall status to the sender.
+fn apply_cross_signal<K: Kernel, A: BufferAlloc>(
+    k: &K,
+    vfs: &mut Vfs<K, A>,
+    target: usize,
+    signo: u64,
+) -> i32 {
+    match sig_target_decide(&tasks()[target].sig, signo) {
+        TargetDecision::Reply(st) => st,
+        TargetDecision::Pending => {
+            tasks()[target].sig.pending |= 1u64 << (signo - 1);
+            STATUS_OK
+        }
+        TargetDecision::Handler => match deliver_target_handler(k, target, signo) {
+            Answer::Reply(_, st) => st,
+            _ => STATUS_OK,
+        },
+        TargetDecision::Kill(s) => {
+            kill_target_row(k, vfs, target, s);
+            STATUS_OK
+        }
+    }
+}
+
+/// Apply kill to every task row in process group `pgid`. The signal is
+/// validated before any target mutates; the caller keeps sig_self_deliver so
+/// a self handler frame or self-kill keeps its Answer.
+fn kill_group_answer<K: Kernel, A: BufferAlloc>(
+    k: &K,
+    vfs: &mut Vfs<K, A>,
+    caller: usize,
+    rows: &[Option<(u32, u32, u32)>; MAX_LINUX_TASKS],
+    pgid: u32,
+    signo: u64,
+    caller_sig: &mut SigState,
+) -> Answer {
+    let mut targets = [0usize; MAX_LINUX_TASKS];
+    let n = match_pgid_targets(rows, pgid, &mut targets);
+    if n == 0 {
+        return Answer::Reply(0, E_TARGET);
+    }
+    if signo > SIG_MAX as u64 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    if signo == 0 {
+        return Answer::Reply(0, STATUS_OK);
+    }
+    let mut status = STATUS_OK;
+    let mut caller_in_group = false;
+    for idx in 0..n {
+        let target = targets[idx];
+        if target == caller {
+            caller_in_group = true;
+            continue;
+        }
+        let st = apply_cross_signal(k, vfs, target, signo);
+        if st != STATUS_OK && status == STATUS_OK {
+            status = st;
+        }
+    }
+    if caller_in_group {
+        match sig_self_deliver(caller_sig, signo) {
+            Answer::Reply(_, st) => {
+                if st != STATUS_OK && status == STATUS_OK {
+                    status = st;
+                }
+            }
+            other => return other,
+        }
+    }
+    Answer::Reply(0, status)
+}
+
 fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
     k: &K,
     vfs: &mut Vfs<K, A>,
@@ -4339,59 +4446,59 @@ fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
     caller_sig: &mut SigState,
 ) -> Answer {
     let rows = task_identity_rows(k, caller, caller_sig);
-    let (target_opt, signo) = if num == LINUX_KILL {
+    if num == LINUX_KILL {
         let pid_i = args[0] as u32 as i32;
         let signo = args[1];
         if pid_i < 0 {
-            return Answer::Reply(0, E_NOSYS); /* process groups not modeled */
+            let pgid = (pid_i as i64).unsigned_abs() as u32;
+            return kill_group_answer(k, vfs, caller, &rows, pgid, signo,
+                                     caller_sig);
         }
         if pid_i == 0 {
-            (Some(caller), signo)
-        } else {
-            let mut t = match_kill_target(&rows, pid_i as u32);
-            if t.is_none() && caller_sig.tid != 0
-                && args[0] as u32 == caller_sig.tid as u32
-            {
-                t = Some(caller);
-            }
-            (t, signo)
+            let pgid = match rows[caller] {
+                Some((_, _, g)) => g,
+                None => 0,
+            };
+            return kill_group_answer(k, vfs, caller, &rows, pgid, signo,
+                                     caller_sig);
         }
+        let mut t = match_kill_target(&rows, pid_i as u32);
+        if t.is_none() && caller_sig.tid != 0
+            && args[0] as u32 == caller_sig.tid as u32
+        {
+            t = Some(caller);
+        }
+        let target = match t {
+            Some(t) => t,
+            None => return Answer::Reply(0, E_TARGET),
+        };
+        if target == caller {
+            return sig_self_deliver(caller_sig, signo);
+        }
+        return Answer::Reply(0, apply_cross_signal(k, vfs, target, signo));
+    }
+    let tgid_i = args[0] as u32 as i32;
+    let tid_i = args[1] as u32 as i32;
+    let signo = args[2];
+    let mut t = if tgid_i <= 0 || tid_i <= 0 {
+        None
     } else {
-        let tgid_i = args[0] as u32 as i32;
-        let tid_i = args[1] as u32 as i32;
-        let signo = args[2];
-        if tgid_i <= 0 || tid_i <= 0 {
-            (None, signo)
-        } else {
-            let mut t = match_tgkill_target(&rows, tgid_i as u32, tid_i as u32);
-            if t.is_none() && caller_sig.tid != 0
-                && args[0] as u32 == caller_sig.tid as u32
-                && args[1] as u32 == caller_sig.tid as u32
-            {
-                t = Some(caller);
-            }
-            (t, signo)
-        }
+        match_tgkill_target(&rows, tgid_i as u32, tid_i as u32)
     };
-    let target = match target_opt {
+    if t.is_none() && caller_sig.tid != 0
+        && args[0] as u32 == caller_sig.tid as u32
+        && args[1] as u32 == caller_sig.tid as u32
+    {
+        t = Some(caller);
+    }
+    let target = match t {
         Some(t) => t,
         None => return Answer::Reply(0, E_TARGET),
     };
     if target == caller {
         return sig_self_deliver(caller_sig, signo);
     }
-    match sig_target_decide(&tasks()[target].sig, signo) {
-        TargetDecision::Reply(st) => Answer::Reply(0, st),
-        TargetDecision::Pending => {
-            tasks()[target].sig.pending |= 1u64 << (signo - 1);
-            Answer::Reply(0, STATUS_OK)
-        }
-        TargetDecision::Handler => deliver_target_handler(k, target, signo),
-        TargetDecision::Kill(s) => {
-            kill_target_row(k, vfs, target, s);
-            Answer::Reply(0, STATUS_OK)
-        }
-    }
+    Answer::Reply(0, apply_cross_signal(k, vfs, target, signo))
 }
 
 pub fn service<K: Kernel, A: BufferAlloc>(
@@ -4697,6 +4804,11 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     if let Ok(vt) = vfs.add_task() {
                         nt.used = true;
                         nt.pid = child_pid;
+                        nt.pgid = if tasks()[i].pgid != 0 {
+                            tasks()[i].pgid
+                        } else {
+                            task_effective_pid(k, i)
+                        };
                         nt.parent_idx = i as i8;
                         nt.vfs_task = vt;
                         nt.name = [0u8; 48];
@@ -6024,9 +6136,10 @@ mod tests {
     #[test]
     fn kill_and_tgkill_target_child_and_sibling_rows() {
         let mut rows = [None; MAX_LINUX_TASKS];
-        rows[0] = Some((100, 100)); /* parent */
-        rows[1] = Some((101, 101)); /* child */
-        rows[2] = Some((102, 102)); /* sibling: another child of the parent */
+        rows[0] = Some((100, 100, 100)); /* parent */
+        rows[1] = Some((101, 101, 100)); /* child */
+        rows[2] = Some((102, 102, 100)); /* sibling: another child of the parent */
+        rows[3] = Some((103, 103, 103)); /* outside the parent's group */
         assert_eq!(match_kill_target(&rows, 101), Some(1));
         assert_eq!(match_kill_target(&rows, 102), Some(2));
         assert_eq!(match_kill_target(&rows, 999), None);
@@ -6037,6 +6150,15 @@ mod tests {
         assert_eq!(match_tgkill_target(&rows, 102, 101), None);
         assert_eq!(match_tgkill_target(&rows, 0, 101), None);
         assert_eq!(match_tgkill_target(&rows, 101, 0), None);
+        let mut group = [0usize; MAX_LINUX_TASKS];
+        assert_eq!(match_pgid_targets(&rows, 100, &mut group), 3);
+        assert_eq!(&group[..3], &[0, 1, 2],
+                   "parent, child and sibling share the inherited pgid");
+        assert_eq!(match_pgid_targets(&rows, 103, &mut group), 1);
+        assert_eq!(group[0], 3);
+        assert_eq!(match_pgid_targets(&rows, 999, &mut group), 0);
+        assert_eq!(match_pgid_targets(&rows, 0, &mut group), 0);
+
 
         /* target child row: handler frame vs default-terminate */
         let mut child_sig = SigState { tid: 101, ..SigState::new() };
@@ -7598,6 +7720,7 @@ mod tests {
         let t = &mut tasks()[0];
         t.used = false;
         t.pid = 0;
+        t.pgid = 0;
         t.parent_idx = -1;
         t.children = [ChildState::EMPTY; CHILD_MAX];
     }
