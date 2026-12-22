@@ -85,6 +85,7 @@ int32_t linux_errno_from_cap(int32_t cap_code)
     case CAP_ENETUNREACH:            return -LINUX_ENETUNREACH;
     case CAP_EHOSTUNREACH:           return -LINUX_EHOSTUNREACH;
     case CAP_EAFNOSUPPORT:           return -LINUX_EAFNOSUPPORT;
+    case CAP_ENOTSOCK:               return -LINUX_ENOTSOCK;
     /* E7 increment 27: the park's wake. Its own code rather than a reuse of
      * EAGAIN, because a caller retries an EINTR and must not retry a
      * would-block: the two are different answers to different questions. */
@@ -143,6 +144,7 @@ int32_t cap_code_from_linux_errno(int32_t linux_errno)
     case -LINUX_ENETUNREACH:   return CAP_ENETUNREACH;
     case -LINUX_EHOSTUNREACH:  return CAP_EHOSTUNREACH;
     case -LINUX_EAFNOSUPPORT:  return CAP_EAFNOSUPPORT;
+    case -LINUX_ENOTSOCK:      return CAP_ENOTSOCK;
     default:               return 0;   /* no unique preimage (or not an error) */
     }
 }
@@ -192,6 +194,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  22, LSC_FD,     0 },   /* pipe — increment 45 fd-table gap */
     {  32, LSC_FD,     0 },   /* dup — increment 45 fd-table gap */
     {  33, LSC_FD,     0 },   /* dup2 — increment 45 fd-table gap */
+    {  35, LSC_LOCAL,  0 },   /* nanosleep — increment 46 timing gap */
     {  39, LSC_TASK,   0 },   /* getpid — the group's leader pid (TG-1 I2) */
     /* M1 — the network bridge's eight numbers. Their semantics are the
      * sidecar's SocketOps, exactly as the fd class's are the VFS's. */
@@ -200,10 +203,15 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  43, LSC_NET,    0 },   /* accept */
     {  44, LSC_NET,    0 },   /* sendto */
     {  45, LSC_NET,    0 },   /* recvfrom */
+    {  46, LSC_NET,    0 },   /* sendmsg — increment 46 one-iovec shape */
+    {  47, LSC_NET,    0 },   /* recvmsg — increment 46 one-iovec shape */
     {  48, LSC_NET,    0 },   /* shutdown */
     {  49, LSC_NET,    0 },   /* bind */
     {  50, LSC_NET,    0 },   /* listen */
+    {  51, LSC_NET,    0 },   /* getsockname — increment 46 socket gap */
     {  53, LSC_FD,     0 },   /* socketpair — AF_UNIX stream pair over VFS */
+    {  54, LSC_NET,    0 },   /* setsockopt — increment 46 socket gap */
+    {  55, LSC_NET,    0 },   /* getsockopt — increment 46 socket gap */
     {  56, LSC_THREAD, 0 },   /* clone — the Go thread shape, kernel-local (I2) */
     {  57, LSC_SPAWN,  0 },   /* fork — P1-E eager page-table copy, kernel-local */
     {  58, LSC_SPAWN,  0 },   /* vfork — P1-E: shares parent's cr3; parent parks until exec/exit */
@@ -240,6 +248,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * echo; the KERNEL captures the word at the
                                * first trap and clears it at exit (I5) */
     { 228, LSC_LOCAL,  0 },   /* clock_gettime — vDSO-backstopped (§5.5): a real trap here */
+    { 230, LSC_LOCAL,  0 },   /* clock_nanosleep — increment 46 timing gap */
     { 231, LSC_EXIT,   0 },   /* exit_group — the sidecar reaps, frames return */
     /* The Go gate's netpoll startup (TG-0): all four are required-by-runtime
      * rows, and the sidecar records the descriptors and epoll membership
@@ -415,6 +424,52 @@ struct LinuxFdWritePlan linux_fd_write_plan(uint64_t num,
             (span_end - 1) > LINUX_USER_ADDR_MAX) {
             p.refuse = -LINUX_EFAULT;
         }
+        return p;
+    }
+
+    /* Increment 46: nanosleep/clock_nanosleep copy one 16-byte timespec
+     * in; clock_nanosleep's flags allow only TIMER_ABSTIME. */
+    if (num == LINUX_NANOSLEEP) {
+        if (args[0] == 0) { p.refuse = -LINUX_EFAULT; return p; }
+        p.src = args[0];
+        p.len = LINUX_TIMESPEC_BYTES;
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX)
+            p.refuse = -LINUX_EFAULT;
+        return p;
+    }
+    if (num == LINUX_CLOCK_NANOSLEEP) {
+        if (args[1] & ~(uint64_t)LINUX_TIMER_ABSTIME) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[2] == 0) { p.refuse = -LINUX_EFAULT; return p; }
+        p.src = args[2];
+        p.len = LINUX_TIMESPEC_BYTES;
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX)
+            p.refuse = -LINUX_EFAULT;
+        return p;
+    }
+
+    /* Increment 46: setsockopt copies the option value in, capped at 16
+     * bytes; a larger optlen is EINVAL before the post. A zero optlen is a
+     * legal no-op that touches no user span. */
+    if (num == LINUX_SETSOCKOPT) {
+        if (args[4] > LINUX_SOCKOPT_MAX) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[4] == 0) return p;
+        if (args[3] == 0) { p.refuse = -LINUX_EFAULT; return p; }
+        p.src = args[3];
+        p.len = (uint32_t)args[4];
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX)
+            p.refuse = -LINUX_EFAULT;
         return p;
     }
 
@@ -1489,6 +1544,89 @@ struct LinuxFdReplyPlan linux_readv_reply_plan(const uint8_t iov[16])
     return p;
 }
 
+/* Decode one Linux x86-64 msghdr (56 bytes) and its single iovec. The
+ * message may carry neither a destination name nor ancillary data; iovlen
+ * must be 1, matching readv's named v1 gather shape. sendmsg's plan reads
+ * the iovec data IN; recvmsg's plan stages the data OUT and zeroes
+ * msg_flags at msg+48. Both are first-trap pure over the copied bytes. */
+static uint64_t lab_rd64(const uint8_t *b)
+{
+    uint64_t v = 0;
+    int i;
+    for (i = 0; i < 8; i++) v |= (uint64_t)b[i] << (8 * i);
+    return v;
+}
+static uint32_t lab_rd32(const uint8_t *b)
+{
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
+           ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+static int lab_msghdr_shape_ok(const uint8_t mh[56])
+{
+    if (!mh) return 0;
+    if (lab_rd64(mh + 0) != 0) return 0;              /* msg_name */
+    if (lab_rd32(mh + 8) != 0) return 0;              /* msg_namelen */
+    if (lab_rd64(mh + 24) != 1) return 0;             /* msg_iovlen */
+    if (lab_rd64(mh + 32) != 0) return 0;             /* msg_control */
+    if (lab_rd64(mh + 40) != 0) return 0;             /* msg_controllen */
+    return 1;
+}
+
+struct LinuxFdWritePlan linux_sendmsg_write_plan(const uint8_t mh[56],
+                                                 const uint8_t iov[16])
+{
+    struct LinuxFdWritePlan p;
+    uint64_t base, len, span_end;
+    p.src = 0; p.len = 0; p.refuse = 0;
+    if (!lab_msghdr_shape_ok(mh) || !iov) {
+        p.refuse = -(int32_t)LINUX_ENOSYS; /* named v1 shape: one iovec, no name/control */
+        return p;
+    }
+    base = lab_rd64(iov);
+    len = lab_rd64(iov + 8);
+    if (len == 0) return p;
+    p.len = len < (uint64_t)LINUX_FD_WRITE_CHUNK
+                ? (uint32_t)len : LINUX_FD_WRITE_CHUNK;
+    p.src = base;
+    span_end = base + (uint64_t)p.len;
+    if (base == 0 || !linux_fs_addr_is_user_canonical(base) ||
+        span_end < base || (span_end - 1u) > LINUX_USER_ADDR_MAX)
+        p.refuse = -LINUX_EFAULT;
+    return p;
+}
+
+struct LinuxFdReplyPlan linux_recvmsg_reply_plan(const uint8_t mh[56],
+                                                 const uint8_t iov[16],
+                                                 uint64_t mh_va)
+{
+    struct LinuxFdReplyPlan p;
+    uint64_t base, len;
+    p.dst = 0; p.len = 0; p.aux = 0;
+    p.dst2 = 0; p.len2 = 0; p.dst3 = 0;
+    p.kind = LINUX_STAGE_NONE; p.refuse = 0;
+    if (!lab_msghdr_shape_ok(mh) || !iov) {
+        p.refuse = -(int32_t)LINUX_ENOSYS;
+        return p;
+    }
+    base = lab_rd64(iov);
+    len = lab_rd64(iov + 8);
+    p.dst = base;
+    p.len = len < (uint64_t)LINUX_FD_WRITE_CHUNK
+                ? (uint32_t)len : LINUX_FD_WRITE_CHUNK;
+    p.aux = p.len;
+    p.dst2 = mh_va + LINUX_MSGHDR_OFF_FLAGS;
+    p.len2 = 4;
+    p.kind = LINUX_STAGE_RECVMSG;
+    if (p.len && (base == 0 || !linux_fs_addr_is_user_canonical(base) ||
+                  base + p.len < base ||
+                  (base + p.len - 1u) > LINUX_USER_ADDR_MAX))
+        p.refuse = -LINUX_EFAULT;
+    if (!linux_fs_addr_is_user_canonical(p.dst2) ||
+        p.dst2 + 4 < p.dst2 || (p.dst2 + 3) > LINUX_USER_ADDR_MAX)
+        p.refuse = -LINUX_EFAULT;
+    return p;
+}
+
 /* The path plan (step 4): open/stat/lstat/unlink/mkdir carry ONE
  * pathname out of the child, rename TWO. The plan stays a pure
  * CLASSIFIER over (num, args) — which register names a path, how many
@@ -1664,7 +1802,7 @@ int linux_dirent_pack(const uint8_t *src, uint32_t n, uint32_t count_cap,
 int linux_reply_zero_ok(uint64_t num)
 {
     if (num == LINUX_READ || num == LINUX_GETDENTS64 ||
-        num == LINUX_RECVFROM) return 1;
+        num == LINUX_RECVFROM || num == LINUX_RECVMSG) return 1;
     /* readv over a zero-length iovec is read(…, 0): a success that owes no
      * bytes, and the probe's own measured shape. */
     if (num == LINUX_READV) return 1;
@@ -1707,6 +1845,12 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     if (num == LINUX_RECVFROM)
         return n >= LINUX_NET_ADDR_BYTES &&
                ret == (uint64_t)(n - LINUX_NET_ADDR_BYTES);
+    if (num == LINUX_RECVMSG)
+        return ret == (uint64_t)n && n <= LINUX_FD_WRITE_CHUNK;
+    if (num == LINUX_SENDMSG)
+        return n == 0 && ret <= LINUX_FD_WRITE_CHUNK;
+    if (num == LINUX_GETSOCKNAME || num == LINUX_GETSOCKOPT)
+        return ret == 0 && n >= 4;
     /* poll: n is the full pollfd array, ret is the ready count. */
     if (num == LINUX_POLL)
         return n % LINUX_POLLFD_BYTES == 0 && ret <= (uint64_t)(n / LINUX_POLLFD_BYTES);

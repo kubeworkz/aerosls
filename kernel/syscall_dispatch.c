@@ -1286,6 +1286,108 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                      * derive the clamp from one word. */
                     largs[3] = rplan.len;
                 }
+
+                /* Increment 46: sendmsg/recvmsg read the user msghdr and
+                 * its one iovec at the first trap. The message shape has no
+                 * name or control data; iovcnt != 1 is the same named v1
+                 * limit readv carries. sendmsg stages its iovec bytes IN
+                 * and stamps args[1] with the attached count; recvmsg stages
+                 * the iovec data OUT and zeroes msg_flags through dst2. */
+                if (num == LINUX_SENDMSG || num == LINUX_RECVMSG) {
+                    uint8_t mh[LINUX_MSGHDR_BYTES];
+                    uint8_t iov[LINUX_IOVEC_BYTES];
+                    uint64_t iov_va;
+                    if (largs[1] == 0 ||
+                        linux_user_copy_out(mh, cur->cr3, largs[1],
+                                            sizeof mh) != 0) {
+                        kernel_serial_printf(
+                            "[E7] linux msghdr 0x%lx refused before post: "
+                            "unmapped or non-user span\n",
+                            (unsigned long)largs[1]);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    if (largs[1] == 0) return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    iov_va = 0;
+                    {
+                        int k;
+                        for (k = 0; k < 8; k++)
+                            iov_va |= (uint64_t)mh[LINUX_MSGHDR_OFF_IOV + k]
+                                      << (8 * k);
+                    }
+                    if (iov_va == 0 ||
+                        linux_user_copy_out(iov, cur->cr3, iov_va,
+                                            sizeof iov) != 0) {
+                        kernel_serial_printf(
+                            "[E7] linux msghdr iovec 0x%lx refused before post: "
+                            "unmapped or non-user span\n",
+                            (unsigned long)iov_va);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    if (num == LINUX_SENDMSG) {
+                        struct LinuxFdWritePlan smp =
+                            linux_sendmsg_write_plan(mh, iov);
+                        if (smp.refuse) {
+                            kernel_serial_printf(
+                                "[E7] linux sendmsg refused before post: %d\n",
+                                (int)smp.refuse);
+                            return (uint64_t)(int64_t)smp.refuse;
+                        }
+                        plan.src = smp.src;
+                        plan.len = smp.len;
+                        largs[1] = smp.len;
+                    } else {
+                        struct LinuxFdReplyPlan rmp =
+                            linux_recvmsg_reply_plan(mh, iov, largs[1]);
+                        if (rmp.refuse) {
+                            kernel_serial_printf(
+                                "[E7] linux recvmsg refused before post: %d\n",
+                                (int)rmp.refuse);
+                            return (uint64_t)(int64_t)rmp.refuse;
+                        }
+                        rplan = rmp;
+                        largs[1] = rmp.aux;
+                    }
+                }
+
+                /* Increment 46: getsockopt/getsockname read the caller's
+                 * in/out length word first; the clamped cap rides args[5]
+                 * to the sidecar. The reply is data bytes plus a 4-byte
+                 * actual-length trailer, copied to dst/dst2 by the new
+                 * stage kinds. */
+                if (num == LINUX_GETSOCKOPT || num == LINUX_GETSOCKNAME) {
+                    uint64_t lenva = (num == LINUX_GETSOCKOPT) ? largs[4]
+                                                              : largs[2];
+                    uint64_t datava = (num == LINUX_GETSOCKOPT) ? largs[3]
+                                                               : largs[1];
+                    uint32_t ulen = 0;
+                    uint32_t cap = (num == LINUX_GETSOCKOPT)
+                                       ? LINUX_SOCKOPT_MAX
+                                       : LINUX_SOCKADDR_MAX;
+                    if (lenva == 0 ||
+                        linux_user_copy_out((uint8_t *)&ulen, cur->cr3,
+                                            lenva, 4) != 0) {
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    if (ulen > cap) ulen = cap;
+                    if (datava == 0 && ulen != 0)
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    largs[5] = ulen;
+                    rplan.dst = datava;
+                    rplan.len = ulen + 4;
+                    rplan.aux = ulen;
+                    rplan.dst2 = lenva;
+                    rplan.len2 = 4;
+                    rplan.dst3 = 0;
+                    rplan.kind = (num == LINUX_GETSOCKOPT)
+                                     ? LINUX_STAGE_SOCKOPT
+                                     : LINUX_STAGE_SOCKNAME;
+                    rplan.refuse = 0;
+                    if (ulen && (datava == 0 ||
+                        !linux_fs_addr_is_user_canonical(datava) ||
+                        datava + ulen < datava ||
+                        (datava + ulen - 1u) > LINUX_USER_ADDR_MAX))
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                }
                 /* E7 increment 33: rt_sigprocmask INSIDE a trap-delivered
                  * handler. The #PF delivery moved this kernel's mask to the
                  * handler's set, but the sidecar entered nothing and was

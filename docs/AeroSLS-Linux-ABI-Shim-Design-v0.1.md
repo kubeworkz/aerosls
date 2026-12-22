@@ -775,7 +775,7 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 155 clause ids today, no `GUARD-KIND` — source-only, so it
+landed, 159 clause ids today, no `GUARD-KIND` — source-only, so it
 runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
@@ -1017,7 +1017,7 @@ lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
 29/29 and its smoke 18/18 unchanged in that run — a boot adds an
-observation, not a new clause (155 clause ids and 164 smoke teeth today).
+observation, not a new clause (159 clause ids and 164 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
@@ -5890,6 +5890,55 @@ plans, collision guard and live coverage.
 (51/55/54), epoll's event source and blocking wait, futex beyond private
 WAIT/WAKE, and mprotect W+X remain open; see Appendix B.
 
+### 10.41 E7 increment 46 — syscall-gap batch: nanosleep/clock_nanosleep, sendmsg/recvmsg, getsockname/getsockopt/setsockopt
+
+**What landed.** The remaining timing and socket-call gaps of item #4 landed
+on both sides of the seam. `nanosleep` (35) and `clock_nanosleep` (230) are
+`LSC_LOCAL` rows with a 16-byte timespec copy-in plan; the sidecar validates
+the timespec (`nsec < 1e9`, nonnegative seconds), accepts CLOCK_REALTIME and
+CLOCK_MONOTONIC with only `TIMER_ABSTIME`, and parks the forward in a new
+`PENDING_SLEEP` state whose deadline participates in `next_wait_ns`. A zero
+duration or an absolute deadline already passed is an immediate success; a
+signal that reaches the parked wait answers `EINTR` (the `rem` pointer is not
+written). `sendmsg`/`recvmsg` (46/47) and `getsockname`/`setsockopt`/
+`getsockopt` (51/54/55) are `LSC_NET` rows. The kernel copies the user
+`msghdr`/iovec at the first trap: the named v1 shape accepts one iovec, no
+destination name and no ancillary data (`ENOSYS` otherwise), stages sendmsg's
+bytes in and recvmsg's iovec out, and zeroes `msg_flags` through a new
+`LINUX_STAGE_RECVMSG`. getsockname/getsockopt read the caller's in/out length
+word at the first trap, clamp it to 128/16 bytes, and stage data plus a
+4-byte actual-length trailer through `LINUX_STAGE_SOCKNAME`/
+`LINUX_STAGE_SOCKOPT`. On the sidecar, the message arms work over both a VFS
+Unix socketpair (`FD_KIND_FILE`) and a `SocketOps` TCP socket
+(`FD_KIND_SOCKET`); the option arms use the VFS's new SOL_SOCKET defaults
+(SO_TYPE, SO_DOMAIN, SO_PROTOCOL, SO_ERROR, buffer sizes) or the network
+trait's `setsockopt`/`getsockopt`, and getsockname reports AF_UNIX (unnamed
+socketpair family only, or a bound path) or AF_INET from a new
+`SocketOps::local_addr` hook. Non-socket descriptors answer `ENOTSOCK`:
+`CAP_ENOTSOCK` (-37), `Errno::ENotsock` (88) and the kernel/Linux errno map
+were added as one chain. No `mprotect` W|X change: the pinned refusal stands.
+
+**Named limits.** Message I/O is one iovec with no name or control data and
+does not park on an empty socket (nonblocking `EAGAIN`); absolute
+`clock_nanosleep` on CLOCK_REALTIME compares against the pinned gate epoch
+plus the kernel monotonic base, while CLOCK_MONOTONIC uses that base (the
+reported clock_gettime monotonic value remains pinned); a parked sleep
+interrupted by a signal returns `EINTR` without a remaining-time write;
+getsockopt outside SOL_SOCKET's named options keeps the v1 zero fill;
+setsockopt on a Unix socket is accepted as a no-op; `getsockname` for an
+AF_INET socket reports the local address SocketOps knows, zero if unbound.
+
+**Tests.** The syscall table host test adds the seven rows; the network
+bridge host test drives the new write/reply plans, the ENOSYS message-shape
+refusals and the new shape rules; VFS tests pin SOL_SOCKET defaults and the
+unnamed socketpair getsockname; sidecar tests pin sleep deadlines, EINVAL
+shapes and the request/payload bounds. The live `e7_abi_rows_probe.S` calls
+all seven (10 ms relative sleeps, getsockname family/length, SO_REUSEADDR
+setsockopt, SO_TYPE getsockopt, a one-iovec "MSG1" sendmsg/recvmsg round trip
+with zeroed msg_flags); `tests/linux_abi_rows_probe_check.sh` asserts their
+sidecar forwards and answers, and guard clause AG pins both sides and the
+live coverage.
+
 ## Appendix A — Evidence index
 
 Everything this document asserts about the tree, with its source:
@@ -5981,7 +6030,7 @@ Everything this document asserts about the tree, with its source:
 | No reply payload: `read` and the file class never cross back (§10.10's named gap) | the first user cannot open, read, stat, list, rename or prune — its file work never leaves the sidecar (§5.6) | **LANDED** — increments 17–18 (§10.13's step 4): the thirteen census numbers cross through the VFS, the measured flag contract, path/stat/dirent reply plans and the sidecar fd table. The guest workload run is §10.14 increment 19 |
 | No time source across the sidecar's ABI | `clock_gettime` (228) refuses; the no-vDSO proof (§5.5) shows the first user makes this call | **LANDED** — increment 19 (§10.14): REALTIME/MONOTONIC answered by the sidecar through the 16-byte copy-out with the 2026-01-07 epoch pinned, so the gate's filename is the seam's value and not the host's; `tests/linux_personality_host_test.c` pins the reply shape and that a zero count there is not "success with no payload" (unlike `read`) |
 | No console-input state, so a WAITING `poll` cannot answer | a timed `poll` (census ×1) and a read on an empty buffer would either refuse by name or spin the caller's own loop | **LANDED** — increments 23–24: buffered reads plus the pending `Answer::ReadWait`; poll's array IN/OUT plans, `poll_scan`, `Answer::PollWait` with a real deadline (`SYS_SLS_NOW_NS` 329, `next_wait_ns`), and revents rewritten on every reply; guard clause S (§10.13's poll coda) |
-| Syscall gaps real runtimes call: increment 45 closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96, `getppid` 110 and `fcntl` F_DUPFD/F_DUPFD_CLOEXEC; still missing `nanosleep`/`clock_nanosleep` 35/230, `sendmsg`/`recvmsg` 46/47, `getsockname`/`getsockopt`/`setsockopt` 51/55/54, and the narrowed epoll/futex/mprotect shapes below | a runtime that calls past the census's 26 numbers (nearly all of libc's better half: `pipe`, `gettimeofday`, `uname`) stops at the first such call rather than running | **OPEN, partly closed**: the Python candidate's census (`tools/linux_python_candidate_syscall_census.txt`) closed ten numbers this row used to list — `fstat` 5, `ioctl` 16, `readv` 19, `getcwd` 79, `readlink` 89 and `getuid`/`getgid`/`geteuid`/`getegid`/`getrandom` 102/104/107/108/318 — and their **arms and reply plans landed**: each is a row in `kernel/linux_abi.c` (`LSC_FD` for the file class and path calls, `LSC_LOCAL` for credentials and entropy, which the sidecar owns), with its reply plan there and its routing and answer in `user/sidecar/src/linux.rs`; each is checked in `tests/linux_syscall_table_host_test.c`'s `want[]` and length clause, and the plans and arms are pinned by `tests/linux_personality_host_test.c` (the termios bytes, the `fstat` mode, the count-truth shape rules, the `readv` iovec staging, the `getrandom` flags and zero-length path) and by the sidecar's unit tests. A boot probe (`user/sidecar/fixtures/e7_abi_rows_probe.S`, `tests/linux_abi_rows_probe_check.sh`) measured them live in one committed serial (`evidence/linux_abi_rows_probe_boot.log`). **Named limits:** `ioctl` serves only `TCGETS` on the console; `readv` stages one iovec; `readlink` cannot return a target (the VFS has no symlinks, so it answers `ENOENT`/`EINVAL`); `getrandom` fills from a seeded PRNG, not an entropy source. Increment 45 (§10.40) closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96 and `getppid` 110, widened `fcntl` with `F_DUPFD`/`F_DUPFD_CLOEXEC`, and proved them in the live ABI-rows probe plus guard clause AF. The remaining numbers and narrowed shapes stay OPEN: `nanosleep`/`clock_nanosleep` 35/230, `sendmsg`/`recvmsg` 46/47, `getsockname`/`getsockopt`/`setsockopt` 51/55/54, epoll has no event source or blocking wait, futex only private WAIT/WAKE, and mprotect still refuses W+X. The table is the census's, not a wish list, so closing a number starts with a `strace` run over a binary that makes it, then a row plus the length clause, then a boot fixture under `user/sidecar/fixtures/` that calls it and a committed serial showing the answer |
+| Syscall gaps real runtimes call: increment 45 closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96, `getppid` 110 and `fcntl` F_DUPFD/F_DUPFD_CLOEXEC; increment 46 (§10.41) closed `nanosleep`/`clock_nanosleep` 35/230, `sendmsg`/`recvmsg` 46/47 and `getsockname`/`getsockopt`/`setsockopt` 51/55/54 (one-iovec message shape; named limits), leaving the narrowed epoll/futex/mprotect shapes below | a runtime that calls past the census's 26 numbers (nearly all of libc's better half: `pipe`, `gettimeofday`, `uname`) stops at the first such call rather than running | **OPEN, partly closed**: the Python candidate's census (`tools/linux_python_candidate_syscall_census.txt`) closed ten numbers this row used to list — `fstat` 5, `ioctl` 16, `readv` 19, `getcwd` 79, `readlink` 89 and `getuid`/`getgid`/`geteuid`/`getegid`/`getrandom` 102/104/107/108/318 — and their **arms and reply plans landed**: each is a row in `kernel/linux_abi.c` (`LSC_FD` for the file class and path calls, `LSC_LOCAL` for credentials and entropy, which the sidecar owns), with its reply plan there and its routing and answer in `user/sidecar/src/linux.rs`; each is checked in `tests/linux_syscall_table_host_test.c`'s `want[]` and length clause, and the plans and arms are pinned by `tests/linux_personality_host_test.c` (the termios bytes, the `fstat` mode, the count-truth shape rules, the `readv` iovec staging, the `getrandom` flags and zero-length path) and by the sidecar's unit tests. A boot probe (`user/sidecar/fixtures/e7_abi_rows_probe.S`, `tests/linux_abi_rows_probe_check.sh`) measured them live in one committed serial (`evidence/linux_abi_rows_probe_boot.log`). **Named limits:** `ioctl` serves only `TCGETS` on the console; `readv` stages one iovec; `readlink` cannot return a target (the VFS has no symlinks, so it answers `ENOENT`/`EINVAL`); `getrandom` fills from a seeded PRNG, not an entropy source. Increment 45 (§10.40) closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96 and `getppid` 110, widened `fcntl` with `F_DUPFD`/`F_DUPFD_CLOEXEC`, and proved them in the live ABI-rows probe plus guard clause AF. The remaining numbers and narrowed shapes stay OPEN: `nanosleep`/`clock_nanosleep` 35/230, `sendmsg`/`recvmsg` 46/47, `getsockname`/`getsockopt`/`setsockopt` 51/55/54, epoll has no event source or blocking wait, futex only private WAIT/WAKE, and mprotect still refuses W+X. The table is the census's, not a wish list, so closing a number starts with a `strace` run over a binary that makes it, then a row plus the length clause, then a boot fixture under `user/sidecar/fixtures/` that calls it and a committed serial showing the answer |
 | Rows present but narrowed: `epoll_pwait` has no event source behind it (the zero-timeout probe answers 0, a blocking wait is refused), `fcntl` answers four commands, `futex` only `WAIT`/`WAKE` with the private flag and a relative timeout, `mprotect` refuses W\|X, `open` refuses unknown flags and kinds, `arch_prctl` refuses any command but `SET_FS` | a program that assumes `epoll` wakes it, uses `F_DUPFD`, or needs PI/requeue futexes is answered by name instead of working | **OPEN** — each shape is its own increment with its own tooth: `tests/linux_futex_host_test.c` for the futex shapes, `tests/linux_personality_host_test.c` and `tests/linux_syscall_table_host_test.c` for the memory and table refusals, `user/sidecar/src/linux.rs`'s `answer_event` tests for epoll's replies, and a boot arm in `tests/e7_gate_check.sh` or a sidecar fixture showing the new shape answered; the refused shapes' serial lines are already pinned and must keep reddening where they still apply |
 | Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), standard signals retain one pending payload in `SigState.std_payload` while collapsing to one pending bit; increment 43 adds that retention and increment 44 lets `rt_sigprocmask` unblock deliver a pending handler directly (oldset staged and written, live `XSTDQ-*` markers); increment 38 added `kill`/`tgkill` rows, increment 39 resolves another task row (child/sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` (negative pid and pid 0) through inherited pgids, increment 41 adds bounded real-time queueing (16 instances per signal 32..=64), and increment 42 adds `rt_sigqueueinfo`/`rt_tgsigqueueinfo` with per-instance si_code/sender-pid/si_value payloads, sender root si_uid and live FIFO proof for three queued SIGRT 32 instances), the legacy FXSAVE `fpstate` is present and restored (increment 37; AVX/xsave and per-task XMM switching are still open), no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path still never runs (no async preemption); another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; increment 37 added a live XMM-clobber restore check (marker 413) and host FXSAVE round-trip tests in `tests/linux_sigframe_host_test.c`, increment 38 added `kill`/`tgkill` rows, increment 39 added cross-task child/sibling targeting, increment 40 added process-group `kill`, increment 41 added bounded real-time queueing, increment 42 added per-instance siginfo payload queueing with host/unit tests and a live FIFO boot probe check, and increment 43 added retained standard-signal payloads with a live blocked-poll probe, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
 | No vDSO, by decision (§5.5): the auxv carries no `AT_SYSINFO_EHDR` and no vDSO image is mapped, so `clock_gettime` (228) is a real trap | every clock read pays a trap and a sidecar round trip; a libc that assumes the vDSO page must fall back (musl does, so this is a cost, not a wall) | **ACCEPTED, named rather than tracked as a defect** — the proof is `tools/linux_syscall_census_novdso.txt` compared row for row by `tests/linux_abi_census_check.sh`; reopening it means mapping a vDSO image and supplying `AT_SYSINFO_EHDR`, and the closer is a census of the same binary in which 228 no longer appears because `clock_gettime` resolved in the page |

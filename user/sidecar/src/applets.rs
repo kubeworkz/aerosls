@@ -3987,6 +3987,7 @@ fn report_err<K: Kernel, A: BufferAlloc>(
         Errno::EAddrInuse => "Address already in use",
         Errno::EXDev => "Invalid cross-device link",
         Errno::EAfNoSupport => "Address family not supported",
+        Errno::ENotsock => "Socket operation on non-socket",
     };
     let msg = alloc::format!("{}: {}: {}\n", name, arg, reason);
     report_line(ctx, &msg);

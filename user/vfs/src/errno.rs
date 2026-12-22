@@ -69,6 +69,8 @@ pub enum Errno {
     EXDev,
     /// Address family not supported.
     EAfNoSupport,
+    /// Socket operation on a non-socket descriptor.
+    ENotsock,
 }
 
 impl Errno {
@@ -101,6 +103,7 @@ impl Errno {
             Errno::EAddrInuse => 98,
             Errno::EXDev => 18,
             Errno::EAfNoSupport => 97,
+            Errno::ENotsock => 88,
         }
     }
 }

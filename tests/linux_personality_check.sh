@@ -2288,6 +2288,67 @@ else
     bad "AF3. the increment-45 live probe or its check lost a clause — a batch syscall could stop working while the boot still read green"
 fi
 
+# ─── AG. E7 increment 46: nanosleep, sendmsg/recvmsg and socket options ──
+if grep -qF '{  35, LSC_LOCAL' "$LABC" && grep -qF '{  46, LSC_NET' "$LABC" && \
+   grep -qF '{  47, LSC_NET' "$LABC" && grep -qF '{  51, LSC_NET' "$LABC" && \
+   grep -qF '{  54, LSC_NET' "$LABC" && grep -qF '{  55, LSC_NET' "$LABC" && \
+   grep -qF '{ 230, LSC_LOCAL' "$LABC" && \
+   grep -qF 'if (num == LINUX_NANOSLEEP)' "$LABC" && \
+   grep -qF 'if (num == LINUX_CLOCK_NANOSLEEP)' "$LABC" && \
+   grep -qF 'if (num == LINUX_SETSOCKOPT)' "$LABC" && \
+   grep -qF 'linux_sendmsg_write_plan' "$LABH" && \
+   grep -qF 'linux_recvmsg_reply_plan' "$LABH" && \
+   grep -qF 'LINUX_STAGE_RECVMSG' "$LABH" && \
+   grep -qF 'LINUX_STAGE_SOCKOPT' "$LABH" && \
+   grep -qF 'LINUX_STAGE_SOCKNAME' "$LABH" && \
+   grep -qF 'CAP_ENOTSOCK' kernel/cap.h && \
+   grep -qF 'case CAP_ENOTSOCK:' "$LABC"; then
+    ok "AG. increment 46 has its seven rows, timing/socket copy plans, new reply stages and ENOTSOCK mapping"
+else
+    bad "AG. an increment-46 row, plan, stage or errno mapping is gone from the kernel"
+fi
+if grep -qF 'const LINUX_NANOSLEEP: u64 = 35;' "$LRS" && \
+   grep -qF 'const LINUX_CLOCK_NANOSLEEP: u64 = 230;' "$LRS" && \
+   grep -qF 'const LINUX_SENDMSG: u64 = 46;' "$LRS" && \
+   grep -qF 'const LINUX_RECVMSG: u64 = 47;' "$LRS" && \
+   grep -qF 'const LINUX_GETSOCKNAME: u64 = 51;' "$LRS" && \
+   grep -qF 'const LINUX_SETSOCKOPT: u64 = 54;' "$LRS" && \
+   grep -qF 'const LINUX_GETSOCKOPT: u64 = 55;' "$LRS" && \
+   grep -qF 'fn sleep_answer' "$LRS" && \
+   grep -qF 'Answer::SleepWait' "$LRS" && \
+   grep -qF 'PENDING_SLEEP' "$LRS" && \
+   grep -qF 'LINUX_SENDMSG =>' "$LRS" && \
+   grep -qF 'LINUX_RECVMSG =>' "$LRS" && \
+   grep -qF 'LINUX_GETSOCKNAME =>' "$LRS" && \
+   grep -qF 'LINUX_SETSOCKOPT =>' "$LRS" && \
+   grep -qF 'LINUX_GETSOCKOPT =>' "$LRS"; then
+    ok "AG1. the sidecar answers nanosleep/clock_nanosleep, sendmsg/recvmsg and getsockname/getsockopt/setsockopt with named constants and a pending sleep state"
+else
+    bad "AG1. an increment-46 sidecar arm, pending sleep state or constant is gone"
+fi
+if grep -qF 'pub fn getsockname' user/vfs/src/vfs.rs && \
+   grep -qF 'Errno::ENotsock' user/vfs/src/vfs.rs && \
+   grep -qF 'ENotsock,' user/vfs/src/errno.rs && \
+   grep -qF 'fn local_addr' user/proto/src/sockops.rs; then
+    ok "AG2. the VFS provides getsockname/ENOTSOCK and SocketOps exposes local_addr"
+else
+    bad "AG2. the VFS getsockname/ENOTSOCK or SocketOps local_addr arm is missing"
+fi
+if grep -qF '.Lsleep:' user/sidecar/fixtures/e7_abi_rows_probe.S && \
+   grep -qF '.Lrecvmsg_c:' user/sidecar/fixtures/e7_abi_rows_probe.S && \
+   grep -qF 'num  35  00000023 nanosleep' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  230 000000E6 clock_nanosleep' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  51  00000033 getsockname' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  54  00000036 setsockopt' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  55  00000037 getsockopt' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  46  0000002E sendmsg' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'num  47  0000002F recvmsg' tests/linux_abi_rows_probe_check.sh && \
+   grep -qF 'wrote 47c' tests/linux_abi_rows_probe_check.sh; then
+    ok "AG3. the live ABI-rows probe and its check cover all seven increment-46 numbers including recvmsg content/flags"
+else
+    bad "AG3. the increment-46 live probe or its check lost a clause"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

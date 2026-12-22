@@ -136,16 +136,22 @@ int main(void)
         {  22, LSC_FD,    "pipe" },
         {  32, LSC_FD,    "dup" },
         {  33, LSC_FD,    "dup2" },
+        {  35, LSC_LOCAL, "nanosleep" },
         {  39, LSC_TASK,  "getpid" },
         {  41, LSC_NET,   "socket" },
         {  42, LSC_NET,   "connect" },
         {  43, LSC_NET,   "accept" },
         {  44, LSC_NET,   "sendto" },
         {  45, LSC_NET,   "recvfrom" },
+        {  46, LSC_NET,   "sendmsg" },
+        {  47, LSC_NET,   "recvmsg" },
         {  48, LSC_NET,   "shutdown" },
         {  49, LSC_NET,   "bind" },
         {  50, LSC_NET,   "listen" },
+        {  51, LSC_NET,   "getsockname" },
         {  53, LSC_FD,    "socketpair" },
+        {  54, LSC_NET,   "setsockopt" },
+        {  55, LSC_NET,   "getsockopt" },
         {  56, LSC_THREAD,"clone" },
         {  57, LSC_SPAWN, "fork" },
         {  58, LSC_SPAWN, "vfork" },
@@ -180,6 +186,7 @@ int main(void)
         { 217, LSC_FD,    "getdents64" },
         { 218, LSC_LOCAL, "set_tid_address" },
         { 228, LSC_LOCAL, "clock_gettime" },
+        { 230, LSC_LOCAL, "clock_nanosleep" },
         { 231, LSC_EXIT,  "exit_group" },
         /* The Go gate's netpoll startup rows (TG-0, tools/go_thread_gate_census.txt). */
         { 233, LSC_FD,    "epoll_ctl" },
@@ -248,7 +255,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows + increment 46's seven timing/socket rows");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

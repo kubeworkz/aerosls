@@ -2889,30 +2889,81 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
         self.unix_sockets.remove(path);
     }
 
-    /// VFS-level setsockopt stub. For TCP sockets this is a no-op at
-    /// the VFS layer — the actual option is forwarded to the network
-    /// driver via `Ctx::setsockopt()`. For non-socket fds, returns
-    /// `ENOTTY`.
+    /// VFS-level setsockopt. TCP sockets are forwarded to NetClient by the
+    /// sidecar; a Unix socket accepts the option as a no-op. Non-socket fds
+    /// answer ENOTSOCK (Linux's own error for a socket call on a pipe/file).
     pub fn setsockopt(&self, task: u32, fd: u32, _level: u32, _optname: u32, _optval: &[u8]) -> Result<(), Errno> {
         let idx = self.tasks.get(task as usize).ok_or(Errno::EInval)?.fds;
         let e = self.table_pool.get(idx).ok_or(Errno::EInval)?.get(fd).ok_or(Errno::EBadf)?;
         match &*e.node {
             FileObj::Socket(_) => Ok(()), // TCP: handled by NetClient
             FileObj::UnixSocket(_) => Ok(()), // v1: accepted, no-op
-            _ => Err(Errno::ENotty),
+            _ => Err(Errno::ENotsock),
         }
     }
 
-    /// VFS-level getsockopt stub.
-    pub fn getsockopt(&self, task: u32, fd: u32, _level: u32, _optname: u32, optval: &mut [u8]) -> Result<usize, Errno> {
+    /// VFS-level getsockopt. SOL_SOCKET's common read-only options return
+    /// their Linux defaults (SO_TYPE, SO_DOMAIN, SO_PROTOCOL, SO_ERROR and
+    /// the buffer sizes); every other option keeps the v1 zero-fill shape.
+    /// The return is the option's actual length, while at most optval.len()
+    /// bytes are written.
+    pub fn getsockopt(&self, task: u32, fd: u32, level: u32, optname: u32, optval: &mut [u8]) -> Result<usize, Errno> {
         let idx = self.tasks.get(task as usize).ok_or(Errno::EInval)?.fds;
         let e = self.table_pool.get(idx).ok_or(Errno::EInval)?.get(fd).ok_or(Errno::EBadf)?;
-        match &*e.node {
-            FileObj::Socket(_) | FileObj::UnixSocket(_) => {
-                for b in optval.iter_mut() { *b = 0; }
-                Ok(optval.len())
+        let domain: u32 = match &*e.node {
+            FileObj::Socket(_) => 2,      // AF_INET
+            FileObj::UnixSocket(_) => 1,  // AF_UNIX
+            _ => return Err(Errno::ENotsock),
+        };
+        for b in optval.iter_mut() { *b = 0; }
+        let mut actual = optval.len();
+        if level == 1 { /* SOL_SOCKET */
+            let val: u32 = match optname {
+                3 => 1,          /* SO_TYPE: SOCK_STREAM */
+                4 => 0,          /* SO_ERROR */
+                7 | 8 => 65536,  /* SO_SNDBUF / SO_RCVBUF */
+                38 => if domain == 2 { 6 } else { 0 }, /* SO_PROTOCOL */
+                39 => domain,    /* SO_DOMAIN */
+                _ => { actual = optval.len(); 0xffff_ffff }
+            };
+            if val != 0xffff_ffff {
+                let bytes = val.to_le_bytes();
+                let n = optval.len().min(4);
+                optval[..n].copy_from_slice(&bytes[..n]);
+                actual = 4;
             }
-            _ => Err(Errno::ENotty),
+        }
+        Ok(actual)
+    }
+
+    /// getsockname for a VFS-backed socket: AF_UNIX (family + optional bound
+    /// path, NUL-terminated) or AF_INET (family + zero address). Other
+    /// descriptors answer ENOTSOCK.
+    pub fn getsockname(&self, task: u32, fd: u32) -> Result<alloc::vec::Vec<u8>, Errno> {
+        let idx = self.tasks.get(task as usize).ok_or(Errno::EInval)?.fds;
+        let e = self.table_pool.get(idx).ok_or(Errno::EInval)?.get(fd).ok_or(Errno::EBadf)?;
+        let mut out = alloc::vec::Vec::new();
+        match &*e.node {
+            FileObj::UnixSocket(s) => {
+                out.extend_from_slice(&1u16.to_le_bytes()); /* AF_UNIX */
+                match &**s {
+                    crate::fileobj::UnixSocketState::Bound { path }
+                    | crate::fileobj::UnixSocketState::Listening { path, .. } => {
+                        let bytes = path.as_bytes();
+                        let n = bytes.len().min(107);
+                        out.extend_from_slice(&bytes[..n]);
+                        out.push(0);
+                    }
+                    _ => {}
+                }
+                Ok(out)
+            }
+            FileObj::Socket(_) => {
+                out.extend_from_slice(&2u16.to_le_bytes()); /* AF_INET */
+                out.resize(16, 0);
+                Ok(out)
+            }
+            _ => Err(Errno::ENotsock),
         }
     }
 
@@ -4878,11 +4929,31 @@ mod tests {
     }
 
     #[test]
-    fn setsockopt_on_pipe_fails_enotty() {
+    fn setsockopt_on_pipe_fails_enotsock() {
         let mut v = Vfs::<dummy::NoKernel, dummy::NoAlloc>::new();
         let (r, _w) = v.pipe(0).unwrap();
         let optval = 1u32.to_le_bytes();
-        assert_eq!(v.setsockopt(0, r, 1, 2, &optval), Err(Errno::ENotty));
+        assert_eq!(v.setsockopt(0, r, 1, 2, &optval), Err(Errno::ENotsock));
+    }
+
+    #[test]
+    fn getsockopt_reports_type_and_domain_for_socketpair() {
+        let mut v = Vfs::<dummy::NoKernel, dummy::NoAlloc>::new();
+        let (a, _b) = v.unix_socket_pair(0).unwrap();
+        let mut buf = [0xFFu8; 4];
+        assert_eq!(v.getsockopt(0, a, 1, 3, &mut buf), Ok(4)); /* SO_TYPE */
+        assert_eq!(u32::from_le_bytes(buf), 1);              /* SOCK_STREAM */
+        assert_eq!(v.getsockopt(0, a, 1, 39, &mut buf), Ok(4)); /* SO_DOMAIN */
+        assert_eq!(u32::from_le_bytes(buf), 1);              /* AF_UNIX */
+    }
+
+    #[test]
+    fn getsockname_on_unnamed_socketpair_is_family_only() {
+        let mut v = Vfs::<dummy::NoKernel, dummy::NoAlloc>::new();
+        let (a, _b) = v.unix_socket_pair(0).unwrap();
+        let name = v.getsockname(0, a).unwrap();
+        assert_eq!(name.len(), 2);
+        assert_eq!(&name[..2], &1u16.to_le_bytes());
     }
 
 

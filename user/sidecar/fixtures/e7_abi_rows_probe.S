@@ -328,6 +328,8 @@ _start:
     call    .Lreport
     mov     0x100(%rbx), %r12d
     mov     0x104(%rbx), %r13d
+    mov     %r12d, 0x3f0(%rbx)
+    mov     %r13d, 0x3f4(%rbx)
     lea     .Lsockw(%rip), %r14
     mov     $.Lsockw_end-.Lsockw, %r15
     mov     %r12d, %edi
@@ -381,6 +383,140 @@ _start:
     mov     $.Lpipe2c_end-.Lpipe2c, %r15
     cmpl    $0x4b4f3250, 0x120(%rbx)
     sete    %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    /* Increment 46: nanosleep/clock_nanosleep. */
+    lea     .Lsleep(%rip), %r14
+    mov     $.Lsleep_end-.Lsleep, %r15
+    movq    $0, 0x200(%rbx)
+    movq    $10000000, 0x208(%rbx)
+    lea     0x200(%rbx), %rdi
+    xor     %esi, %esi
+    mov     $35, %eax
+    syscall
+    call    .Lreport
+    lea     .Lcnsleep(%rip), %r14
+    mov     $.Lcnsleep_end-.Lcnsleep, %r15
+    mov     $1, %edi
+    xor     %esi, %esi
+    lea     0x200(%rbx), %rdx
+    xor     %r10d, %r10d
+    mov     $230, %eax
+    syscall
+    call    .Lreport
+
+    /* getsockname(51) on the socketpair: unnamed AF_UNIX => family + len 2. */
+    mov     0x3f0(%rbx), %r12d
+    mov     0x3f4(%rbx), %r13d
+    movq    $0, 0x220(%rbx)
+    movq    $0, 0x228(%rbx)
+    movl    $128, 0x2a0(%rbx)
+    lea     .Lgetsockname(%rip), %r14
+    mov     $.Lgetsockname_end-.Lgetsockname, %r15
+    mov     %r13d, %edi
+    lea     0x220(%rbx), %rsi
+    lea     0x2a0(%rbx), %rdx
+    mov     $51, %eax
+    syscall
+    call    .Lreport
+    lea     .Lgetsockname_c(%rip), %r14
+    mov     $.Lgetsockname_c_end-.Lgetsockname_c, %r15
+    xor     %eax, %eax
+    cmpl    $1, 0x220(%rbx)
+    sete    %al
+    cmpl    $2, 0x2a0(%rbx)
+    sete    %cl
+    andb    %cl, %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    /* setsockopt(54): SOL_SOCKET SO_REUSEADDR=1 on the socketpair. */
+    movl    $1, 0x2b0(%rbx)
+    lea     .Lsetsockopt(%rip), %r14
+    mov     $.Lsetsockopt_end-.Lsetsockopt, %r15
+    mov     %r12d, %edi
+    mov     $1, %esi
+    mov     $2, %edx
+    lea     0x2b0(%rbx), %r10
+    mov     $4, %r8d
+    mov     $54, %eax
+    syscall
+    call    .Lreport
+
+    /* getsockopt(55): SOL_SOCKET SO_TYPE => SOCK_STREAM=1, len=4. */
+    movl    $16, 0x2b4(%rbx)
+    movl    $0xffffffff, 0x2c0(%rbx)
+    lea     .Lgetsockopt(%rip), %r14
+    mov     $.Lgetsockopt_end-.Lgetsockopt, %r15
+    mov     %r13d, %edi
+    mov     $1, %esi
+    mov     $3, %edx
+    lea     0x2c0(%rbx), %r10
+    lea     0x2b4(%rbx), %r8
+    mov     $55, %eax
+    syscall
+    call    .Lreport
+    lea     .Lgetsockopt_c(%rip), %r14
+    mov     $.Lgetsockopt_c_end-.Lgetsockopt_c, %r15
+    xor     %eax, %eax
+    cmpl    $1, 0x2c0(%rbx)
+    sete    %al
+    cmpl    $4, 0x2b4(%rbx)
+    sete    %cl
+    andb    %cl, %al
+    movzbl  %al, %eax
+    call    .Lreport
+
+    /* sendmsg(46) with one iovec ("MSG1") on fd r12. */
+    movq    $0, 0x300(%rbx)
+    movl    $0, 0x308(%rbx)
+    lea     0x380(%rbx), %rax
+    movq    %rax, 0x310(%rbx)
+    movq    $1, 0x318(%rbx)
+    movq    $0, 0x320(%rbx)
+    movq    $0, 0x328(%rbx)
+    movq    $0, 0x330(%rbx)
+    lea     .Ldata_msg(%rip), %rax
+    movq    %rax, 0x380(%rbx)
+    movq    $4, 0x388(%rbx)
+    lea     .Lsendmsg(%rip), %r14
+    mov     $.Lsendmsg_end-.Lsendmsg, %r15
+    mov     %r12d, %edi
+    lea     0x300(%rbx), %rsi
+    xor     %edx, %edx
+    mov     $46, %eax
+    syscall
+    call    .Lreport
+
+    /* recvmsg(47) into one iovec at 0x3a0 on fd r13. */
+    movq    $0, 0x340(%rbx)
+    movq    $0, 0x348(%rbx)
+    lea     0x390(%rbx), %rax
+    movq    %rax, 0x350(%rbx)
+    movq    $1, 0x358(%rbx)
+    movq    $0, 0x360(%rbx)
+    movq    $0, 0x368(%rbx)
+    movq    $0, 0x370(%rbx)
+    lea     0x3a0(%rbx), %rax
+    movq    %rax, 0x390(%rbx)
+    movq    $8, 0x398(%rbx)
+    lea     .Lrecvmsg(%rip), %r14
+    mov     $.Lrecvmsg_end-.Lrecvmsg, %r15
+    mov     %r13d, %edi
+    lea     0x340(%rbx), %rsi
+    xor     %edx, %edx
+    mov     $47, %eax
+    syscall
+    call    .Lreport
+    lea     .Lrecvmsg_c(%rip), %r14
+    mov     $.Lrecvmsg_c_end-.Lrecvmsg_c, %r15
+    xor     %eax, %eax
+    cmpl    $0x3147534d, 0x3a0(%rbx)
+    sete    %al
+    cmpl    $0, 0x370(%rbx)
+    sete    %cl
+    andb    %cl, %al
     movzbl  %al, %eax
     call    .Lreport
 
@@ -488,6 +624,27 @@ _start:
 .Ldata_dup:  .ascii "DUPX"
 .Ldata_sock: .ascii "SOCK"
 .Ldata_pipe2: .ascii "P2OK"
+.Ldata_msg:  .ascii "MSG1"
+.Lsleep:      .ascii "35 "
+.Lsleep_end:
+.Lcnsleep:    .ascii "230 "
+.Lcnsleep_end:
+.Lgetsockname: .ascii "51 "
+.Lgetsockname_end:
+.Lgetsockname_c: .ascii "51c "
+.Lgetsockname_c_end:
+.Lsetsockopt: .ascii "54 "
+.Lsetsockopt_end:
+.Lgetsockopt: .ascii "55 "
+.Lgetsockopt_end:
+.Lgetsockopt_c: .ascii "55c "
+.Lgetsockopt_c_end:
+.Lsendmsg:    .ascii "46 "
+.Lsendmsg_end:
+.Lrecvmsg:    .ascii "47 "
+.Lrecvmsg_end:
+.Lrecvmsg_c:  .ascii "47c "
+.Lrecvmsg_c_end:
 .Lpipe2:   .ascii "293 "
 .Lpipe2_end:
 .Lpipe2w:  .ascii "293w "

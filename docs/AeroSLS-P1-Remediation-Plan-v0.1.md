@@ -358,9 +358,11 @@ concentrated in *syscalls*, not in the loader:
    `socketpair`, `uname`, `gettimeofday`, kernel-local `getppid`, and
    `fcntl` `F_DUPFD`/`F_DUPFD_CLOEXEC` — with rows, reply plans, sidecar/VFS
    arms, live ABI-rows probe coverage and guard clause AF; the 110
-   pre-personality asm collision with `SYS_SLS_VALLOC` was removed. Named
-   remainders are `nanosleep`/`clock_nanosleep`, `sendmsg`/`recvmsg`,
-   `getsockname`/`getsockopt`/`setsockopt`, epoll's event source and blocking
+   pre-personality asm collision with `SYS_SLS_VALLOC` was removed. Increment
+   46 (design §10.41) closed `nanosleep`/`clock_nanosleep`, `sendmsg`/`recvmsg`
+   and `getsockname`/`getsockopt`/`setsockopt` with rows, plans, sidecar/VFS
+   arms, live ABI-rows probe coverage and guard clause AG (one-iovec message
+   shape; named limits). Named remainders are epoll's event source and blocking
    wait, broader futex, and mprotect W+X (still refused). The remaining new syscalls
    (`clone3` 435, `wait4` 61, `fork` 57, `vfork` 58) need a kernel-table row,
    the sidecar's documented refusal list, and a trace of their own. That is how

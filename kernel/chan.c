@@ -1410,6 +1410,31 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
                     linux_group_add_dir_pos(pd, fitted);
                     return (uint64_t)(uint32_t)packed;
                 }
+                if (skind == LINUX_STAGE_RECVMSG) {
+                    if (n > saux || (sva2 && slen2 != 4))
+                        return (uint64_t)(int64_t)(-LINUX_EPROTO);
+                    if (n != 0 && linux_user_copy_in(pay, pd->cr3, sva, n) != 0)
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    if (sva2) {
+                        uint8_t z[4] = {0, 0, 0, 0};
+                        if (linux_user_copy_in(z, pd->cr3, sva2, 4) != 0)
+                            return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    return rax;
+                }
+                if (skind == LINUX_STAGE_SOCKOPT || skind == LINUX_STAGE_SOCKNAME) {
+                    if (n < 4 || (sva2 && slen2 != 4))
+                        return (uint64_t)(int64_t)(-LINUX_EPROTO);
+                    dlen = n - 4;
+                    if (dlen > saux || (sva == 0 && dlen != 0))
+                        return (uint64_t)(int64_t)(-LINUX_EPROTO);
+                    if (dlen != 0 &&
+                        linux_user_copy_in(pay, pd->cr3, sva, dlen) != 0)
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    if (sva2 && linux_user_copy_in(pay + dlen, pd->cr3, sva2, 4) != 0)
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    return rax;
+                }
                 if (linux_user_copy_in(pay, pd->cr3, sva, n) != 0) {
                     /* The destination the child could not write (or an
                      * unmapped span): -EFAULT into rax, apply's value

@@ -337,6 +337,9 @@ const LINUX_DUP2: u64 = 33;
 const LINUX_SOCKETPAIR: u64 = 53;
 const LINUX_UNAME: u64 = 63;
 const LINUX_GETTIMEOFDAY: u64 = 96;
+const LINUX_NANOSLEEP: u64 = 35;
+const LINUX_CLOCK_NANOSLEEP: u64 = 230;
+const LINUX_TIMER_ABSTIME: u64 = 1;
 const LINUX_DUP3: u64 = 292;
 const LINUX_PIPE2: u64 = 293;
 const LINUX_UTSNAME_BYTES: usize = 390;
@@ -386,6 +389,11 @@ const LINUX_SOCKET: u64 = 41;
 const LINUX_CONNECT: u64 = 42;
 const LINUX_ACCEPT: u64 = 43;
 const LINUX_SENDTO: u64 = 44;
+const LINUX_SENDMSG: u64 = 46;
+const LINUX_RECVMSG: u64 = 47;
+const LINUX_GETSOCKNAME: u64 = 51;
+const LINUX_SETSOCKOPT: u64 = 54;
+const LINUX_GETSOCKOPT: u64 = 55;
 const LINUX_RECVFROM: u64 = 45;
 const LINUX_SHUTDOWN: u64 = 48;
 const LINUX_SENDTO_DEST_MARKER: u64 = 1;
@@ -400,6 +408,10 @@ const LINUX_LISTEN: u64 = 50;
 /// kernel can write all of the caller's destinations from one payload.
 const LINUX_SOCKADDR_IN_BYTES: usize = 16;
 const LINUX_NET_ADDR_BYTES: usize = 20;
+const SOCKOPT_MAX: usize = 16;
+const SOCKADDR_MAX: usize = 128;
+const MSGHDR_BYTES: usize = 56;
+const IOVEC_BYTES: usize = 16;
 const NET_RECV_MAX: usize = FD_PAYLOAD_CAP - LINUX_NET_ADDR_BYTES;
 const AF_INET: u16 = 2;
 const SOCK_STREAM: u16 = 1;
@@ -488,6 +500,7 @@ const PENDING_NONE: u8 = 0;
 const PENDING_READ: u8 = 1;
 const PENDING_POLL: u8 = 2;
 const PENDING_WAIT: u8 = 3;
+const PENDING_SLEEP: u8 = 4;
 
 /// The path cap — the twin of kernel/linux_abi.h's LINUX_PATH_CAP and
 /// the shim's NAMED divergence from PATH_MAX 4096 (the kernel refuses a
@@ -553,6 +566,7 @@ fn cap_of(e: Errno) -> i32 {
         Errno::EAddrInuse => E_INVAL,      /* named divergence        */
         Errno::EXDev => E_INVAL,           /* named divergence        */
         Errno::EAfNoSupport => E_NOSYS,    /* named divergence        */
+        Errno::ENotsock => E_NOTSOCK,
         Errno::ENosys => E_NOSYS,
     }
 }
@@ -584,6 +598,7 @@ const E_CONNREFUSED: i32 = -29;
 const E_NETUNREACH: i32 = -30;
 const E_HOSTUNREACH: i32 = -31;
 const E_AFNOSUPPORT: i32 = -32;
+const E_NOTSOCK: i32 = -37;   /* CAP_ENOTSOCK -> -ENOTSOCK */
 const E_AGAIN: i32 = -3;      /* CAP_EAGAIN  -> -EAGAIN (a read with
                                * nothing buffered; console reads park
                                * since increment 24)                   */
@@ -650,6 +665,8 @@ enum Answer {
     /// nanoseconds (0 = POSIX's -1, wait forever). `service` re-scans the
     /// array on every pass; readiness or the deadline answers it.
     PollWait([u8; LINUX_POLL_PAYLOAD_BYTES], usize, u64),
+    /// nanosleep/clock_nanosleep with a future absolute deadline in ns.
+    SleepWait(u64),
     /// exit_group: reap the task, reply nothing.
     Exit,
     /// P1-E wait4/waitid: no matching zombie yet and not WNOHANG. `service`
@@ -2147,6 +2164,11 @@ fn expected_req_len(num: u64, args: &[u64; 6]) -> usize {
         /* M1: connect/bind's one attached shape is the 16-byte sockaddr. */
         LINUX_CONNECT | LINUX_BIND =>
             LINUX_SYSCALL_REQ_BYTES + LINUX_SOCKADDR_IN_BYTES,
+        LINUX_NANOSLEEP | LINUX_CLOCK_NANOSLEEP =>
+            LINUX_SYSCALL_REQ_BYTES + TIMESPEC_BYTES,
+        LINUX_SENDMSG => LINUX_SYSCALL_REQ_BYTES + args[1] as usize,
+        LINUX_SETSOCKOPT if args[4] <= SOCKOPT_MAX as u64 =>
+            LINUX_SYSCALL_REQ_BYTES + args[4] as usize,
         /* poll: the caller's whole array rides behind the header. An nfds
          * above the cap is the kernel's first-trap EINVAL; this side keeps
          * the arithmetic total by expecting the plain header for it (the
@@ -2251,6 +2273,14 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * carrying pre-call garbage. */
         LINUX_POLL => args[1] != 0 && args[1] <= LINUX_POLL_MAX_FDS as u64
             && len == args[1] as usize * LINUX_POLLFD_BYTES,
+        LINUX_NANOSLEEP | LINUX_CLOCK_NANOSLEEP => len == 0,
+        LINUX_SETSOCKOPT => len == 0,
+        LINUX_SENDMSG => len == 0,
+        LINUX_RECVMSG => len <= args[1] as usize && len <= FD_PAYLOAD_CAP,
+        LINUX_GETSOCKNAME => if args[1] == 0 { len == 4 }
+            else { len >= 4 && len - 4 <= args[5] as usize },
+        LINUX_GETSOCKOPT => if args[3] == 0 { len == 4 }
+            else { len >= 4 && len - 4 <= args[5] as usize },
         _ => false,
     }
 }
@@ -2386,6 +2416,60 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
 /// input is still the named input-class remainder (§10.13): this arm
 /// never fabricates readiness or holds the sidecar's single service
 /// thread on a future byte.
+/// nanosleep/clock_nanosleep: parse the kernel-attached timespec and turn
+/// it into an immediate success or an absolute deadline in the kernel's
+/// monotonic now_ns base. Relative sleeps always park; absolute sleeps
+/// compare against the same base (CLOCK_REALTIME adds the pinned epoch).
+/// Unknown clock ids, unknown flags, negative seconds or nsec >= 1e9 are
+/// EINVAL. A signal interrupt returns EINTR without filling `rem`.
+fn sleep_answer(num: u64, args: &[u64; 6], payload: &[u8],
+                now_ns: u64) -> Answer {
+    if payload.len() < TIMESPEC_BYTES {
+        return Answer::Reply(0, E_INVAL);
+    }
+    let sec = read_u64(payload, 0);
+    let nsec = read_u64(payload, 8);
+    if sec > i64::MAX as u64 || nsec >= 1_000_000_000 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    let dur = match sec.checked_mul(1_000_000_000)
+                  .and_then(|v| v.checked_add(nsec)) {
+        Some(v) => v,
+        None => return Answer::Reply(0, E_INVAL),
+    };
+    let mut deadline: Option<u64> = None;
+    if num == LINUX_CLOCK_NANOSLEEP {
+        let clk = args[0];
+        let flags = args[1];
+        if clk != 0 && clk != 1 {
+            return Answer::Reply(0, E_INVAL);
+        }
+        if flags & !LINUX_TIMER_ABSTIME != 0 {
+            return Answer::Reply(0, E_INVAL);
+        }
+        if flags & LINUX_TIMER_ABSTIME != 0 {
+            let now_clk = if clk == 0 {
+                GATE_EPOCH_SECS.saturating_mul(1_000_000_000)
+                    .saturating_add(now_ns)
+            } else {
+                now_ns
+            };
+            if dur <= now_clk {
+                return Answer::Reply(0, STATUS_OK);
+            }
+            deadline = Some(now_ns.saturating_add(dur - now_clk));
+        } else if dur != 0 {
+            deadline = Some(now_ns.saturating_add(dur));
+        }
+    } else if dur != 0 {
+        deadline = Some(now_ns.saturating_add(dur));
+    }
+    match deadline {
+        Some(d) => Answer::SleepWait(d),
+        None => Answer::Reply(0, STATUS_OK),
+    }
+}
+
 fn answer_file<K: Kernel, A: BufferAlloc>(
     num: u64,
     args: &[u64; 6],
@@ -2420,6 +2504,146 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * sees readiness or the deadline passes. Only revents is written —
          * the caller's events mask is never changed, and a negative fd is
          * ignored with revents 0 (POSIX's own rule). */
+        /* Increment 46: sendmsg/recvmsg's one-iovec shape over either a
+         * VFS Unix socketpair (FD_KIND_FILE) or a SocketOps TCP socket. */
+        LINUX_SENDMSG => match slot_of(fds, args[0]) {
+            Ok(s) => {
+                let len = args[1] as usize;
+                if len != payload.len() {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                if len == 0 {
+                    return Answer::Reply(0, STATUS_OK);
+                }
+                match s.kind {
+                    FD_KIND_SOCKET => match net.as_deref_mut() {
+                        Some(net) => match net.send(s.vfs_fd, payload) {
+                            Ok(n) => Answer::Reply(n as u64, STATUS_OK),
+                            Err(e) => Answer::Reply(0, net_status(e)),
+                        },
+                        None => Answer::Reply(0, E_NOSYS),
+                    },
+                    FD_KIND_FILE => match vfs.write(vt, s.vfs_fd, payload) {
+                        Ok(n) => Answer::Reply(n as u64, STATUS_OK),
+                        Err(e) => Answer::Reply(0, cap_of(e)),
+                    },
+                    _ => Answer::Reply(0, E_NOTSOCK),
+                }
+            }
+            Err(x) => Answer::Reply(0, x),
+        },
+        LINUX_RECVMSG => match slot_of(fds, args[0]) {
+            Ok(s) => {
+                let cap = (args[1] as usize).min(FD_PAYLOAD_CAP);
+                if cap == 0 {
+                    return Answer::Reply(0, STATUS_OK);
+                }
+                let mut b = [0u8; FD_PAYLOAD_CAP];
+                match s.kind {
+                    FD_KIND_SOCKET => match net.as_deref_mut() {
+                        Some(net) => match net.recv(s.vfs_fd, &mut b[..cap]) {
+                            Ok(n) => Answer::ReplyBytes(n as u64, n, b),
+                            Err(e) => Answer::Reply(0, net_status(e)),
+                        },
+                        None => Answer::Reply(0, E_NOSYS),
+                    },
+                    FD_KIND_FILE => match vfs.read(vt, s.vfs_fd, &mut b[..cap]) {
+                        Ok(n) => Answer::ReplyBytes(n as u64, n, b),
+                        Err(e) => Answer::Reply(0, cap_of(e)),
+                    },
+                    _ => Answer::Reply(0, E_NOTSOCK),
+                }
+            }
+            Err(x) => Answer::Reply(0, x),
+        },
+        LINUX_SETSOCKOPT => match slot_of(fds, args[0]) {
+            Ok(s) => {
+                if payload.len() != args[4] as usize {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                let level = args[1] as u32;
+                let optname = args[2] as u32;
+                match s.kind {
+                    FD_KIND_SOCKET => match net.as_deref_mut() {
+                        Some(net) => match net.setsockopt(s.vfs_fd, level,
+                                                         optname, payload) {
+                            Ok(()) => Answer::Reply(0, STATUS_OK),
+                            Err(e) => Answer::Reply(0, net_status(e)),
+                        },
+                        None => Answer::Reply(0, E_NOSYS),
+                    },
+                    FD_KIND_FILE => match vfs.setsockopt(vt, s.vfs_fd, level,
+                                                         optname, payload) {
+                        Ok(()) => Answer::Reply(0, STATUS_OK),
+                        Err(e) => Answer::Reply(0, cap_of(e)),
+                    },
+                    _ => Answer::Reply(0, E_NOTSOCK),
+                }
+            }
+            Err(x) => Answer::Reply(0, x),
+        },
+        LINUX_GETSOCKOPT => match slot_of(fds, args[0]) {
+            Ok(s) => {
+                let cap = (args[5] as usize).min(SOCKOPT_MAX);
+                let mut b = [0u8; FD_PAYLOAD_CAP];
+                let level = args[1] as u32;
+                let optname = args[2] as u32;
+                let actual = match s.kind {
+                    FD_KIND_SOCKET => match net.as_deref_mut() {
+                        Some(net) => match net.getsockopt(s.vfs_fd, level,
+                                                          optname, &mut b[..cap]) {
+                            Ok(n) => n,
+                            Err(e) => return Answer::Reply(0, net_status(e)),
+                        },
+                        None => return Answer::Reply(0, E_NOSYS),
+                    },
+                    FD_KIND_FILE => match vfs.getsockopt(vt, s.vfs_fd, level,
+                                                         optname, &mut b[..cap]) {
+                        Ok(n) => n,
+                        Err(e) => return Answer::Reply(0, cap_of(e)),
+                    },
+                    _ => return Answer::Reply(0, E_NOTSOCK),
+                };
+                let dlen = if args[3] == 0 { 0 } else { actual.min(cap) };
+                b[dlen..dlen + 4].copy_from_slice(&(actual as u32).to_le_bytes());
+                Answer::ReplyBytes(0, dlen + 4, b)
+            }
+            Err(x) => Answer::Reply(0, x),
+        },
+        LINUX_GETSOCKNAME => match slot_of(fds, args[0]) {
+            Ok(s) => {
+                let cap = (args[5] as usize).min(SOCKADDR_MAX);
+                let mut raw = [0u8; SOCKADDR_MAX];
+                let actual: usize;
+                match s.kind {
+                    FD_KIND_SOCKET => match net.as_deref_mut() {
+                        Some(net) => {
+                            let (ip, port) = net.local_addr(s.vfs_fd)
+                                .unwrap_or((0, 0));
+                            raw[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+                            raw[2..4].copy_from_slice(&port.to_be_bytes());
+                            raw[4..8].copy_from_slice(&ip.to_be_bytes());
+                            actual = LINUX_SOCKADDR_IN_BYTES;
+                        }
+                        None => return Answer::Reply(0, E_NOSYS),
+                    },
+                    FD_KIND_FILE => match vfs.getsockname(vt, s.vfs_fd) {
+                        Ok(v) => {
+                            actual = v.len().min(SOCKADDR_MAX);
+                            raw[..actual].copy_from_slice(&v[..actual]);
+                        }
+                        Err(e) => return Answer::Reply(0, cap_of(e)),
+                    },
+                    _ => return Answer::Reply(0, E_NOTSOCK),
+                }
+                let dlen = if args[1] == 0 { 0 } else { actual.min(cap) };
+                let mut b = [0u8; FD_PAYLOAD_CAP];
+                b[..dlen].copy_from_slice(&raw[..dlen]);
+                b[dlen..dlen + 4].copy_from_slice(&(actual as u32).to_le_bytes());
+                Answer::ReplyBytes(0, dlen + 4, b)
+            }
+            Err(x) => Answer::Reply(0, x),
+        },
         LINUX_POLL => poll_answer(fds, net, console, payload, args, now_ns,
             |vfs_fd, events| {
                 let mut pf = [PollFd { fd: vfs_fd, events, revents: 0 }];
@@ -4318,7 +4542,8 @@ pub fn next_wait_ns<K: Kernel>(k: &K) -> u64 {
             continue;
         }
         for f in t.fwd.iter() {
-            if f.used && f.pending == PENDING_POLL && f.pending_deadline != 0 {
+            if f.used && (f.pending == PENDING_POLL && f.pending_deadline != 0
+                          || f.pending == PENDING_SLEEP && f.pending_deadline != 0) {
                 let rem = f.pending_deadline.saturating_sub(now);
                 if rem < best {
                     best = rem;
@@ -5062,10 +5287,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             }
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
                 let tag = tasks()[i].fwd[f].pending_tag;
-                let num = if tasks()[i].fwd[f].pending == PENDING_READ {
-                    LINUX_READ
-                } else {
-                    LINUX_POLL
+                let num = match tasks()[i].fwd[f].pending {
+                    PENDING_READ => LINUX_READ,
+                    PENDING_POLL => LINUX_POLL,
+                    _ => tasks()[i].fwd[f].pending_arg,
                 };
                 sig_consume_pending(&mut tasks()[i].sig, no);
                 tasks()[i].fwd[f].pending = PENDING_NONE;
@@ -5102,6 +5327,18 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 }
                 if tasks()[i].fwd[f].pending != PENDING_NONE {
                     reap_pending_if_closed(k, i, f, vfs);
+                }
+                continue;
+            }
+            PENDING_SLEEP => {
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let num = tasks()[i].fwd[f].pending_arg;
+                let deadline = tasks()[i].fwd[f].pending_deadline;
+                if now_ns >= deadline {
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
+                    enosys_log(num as u32, &name_buf[..nlen],
+                               b" sleep wake\n");
+                    reply(k, ch_w, tag, num, 0, STATUS_OK);
                 }
                 continue;
             }
@@ -5463,6 +5700,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
         let mut ans = if num == LINUX_KILL || num == LINUX_TGKILL
             || num == LINUX_RT_SIGQUEUEINFO || num == LINUX_RT_TGSIGQUEUEINFO {
             kill_tgkill_answer(k, vfs, i, num, &args, payload, &mut sigstate)
+        } else if num == LINUX_NANOSLEEP || num == LINUX_CLOCK_NANOSLEEP {
+            sleep_answer(num, &args, payload, now_ns)
         } else {
           match num {
             /* M1: the network class's eight numbers route to their own
@@ -5488,7 +5727,9 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
             | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1
             | LINUX_PIPE | LINUX_PIPE2 | LINUX_DUP | LINUX_DUP2
-            | LINUX_DUP3 | LINUX_SOCKETPAIR =>
+            | LINUX_DUP3 | LINUX_SOCKETPAIR
+            | LINUX_SENDMSG | LINUX_RECVMSG | LINUX_GETSOCKNAME
+            | LINUX_SETSOCKOPT | LINUX_GETSOCKOPT =>
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
                             &mut net, payload, console, now_ns, tasks()[i].gate),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
@@ -5789,6 +6030,13 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 tasks()[i].fwd[f].pending_deadline = deadline;
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (poll)\n");
+            }
+            Answer::SleepWait(deadline) => {
+                tasks()[i].fwd[f].pending = PENDING_SLEEP;
+                tasks()[i].fwd[f].pending_tag = rr.tag;
+                tasks()[i].fwd[f].pending_arg = num;
+                tasks()[i].fwd[f].pending_deadline = deadline;
+                enosys_log(num as u32, &name_buf[..nlen], b" wait (sleep)\n");
             }
             Answer::Exit => {
                 /* Visible like every other answer: exit_group is the one
@@ -6406,6 +6654,77 @@ mod tests {
                                  &mut brk, &mut sig, &[]),
                          Answer::Reply(0, E_NOSYS)),
                 "a non-NULL timezone is refused by name");
+    }
+
+    #[test]
+    fn nanosleep_clock_nanosleep_and_socket_gaps_have_bounds() {
+        /* nanosleep: a positive duration parks on now + duration; zero is
+         * an immediate success; a bad nsec is EINVAL. */
+        let mut ts = [0u8; TIMESPEC_BYTES];
+        ts[8..16].copy_from_slice(&10_000_000u64.to_le_bytes());
+        match sleep_answer(LINUX_NANOSLEEP, &[0; 6], &ts, 500) {
+            Answer::SleepWait(d) => assert_eq!(d, 500 + 10_000_000),
+            a => panic!("nanosleep relative: {:?}", a),
+        }
+        let zero = [0u8; TIMESPEC_BYTES];
+        assert!(matches!(sleep_answer(LINUX_NANOSLEEP, &[0; 6], &zero, 500),
+                         Answer::Reply(0, STATUS_OK)),
+                "a zero nanosleep is an immediate success");
+        let mut bad = zero;
+        bad[8..16].copy_from_slice(&1_000_000_000u64.to_le_bytes());
+        assert!(matches!(sleep_answer(LINUX_NANOSLEEP, &[0; 6], &bad, 500),
+                         Answer::Reply(0, E_INVAL)),
+                "nsec >= 1e9 is EINVAL");
+        /* clock_nanosleep: unknown clock/flags EINVAL; absolute past is
+         * immediate, absolute future parks at now + remaining. */
+        let mut abs = [0u8; TIMESPEC_BYTES];
+        abs[8..16].copy_from_slice(&100u64.to_le_bytes());
+        assert!(matches!(sleep_answer(LINUX_CLOCK_NANOSLEEP,
+                                       &[1, 1, 0, 0, 0, 0], &abs, 50),
+                         Answer::SleepWait(100)),
+                "absolute monotonic future is now + (target - now)");
+        assert!(matches!(sleep_answer(LINUX_CLOCK_NANOSLEEP,
+                                       &[1, 1, 0, 0, 0, 0], &abs, 200),
+                         Answer::Reply(0, STATUS_OK)),
+                "absolute monotonic past is immediate");
+        assert!(matches!(sleep_answer(LINUX_CLOCK_NANOSLEEP,
+                                       &[7, 0, 0, 0, 0, 0], &zero, 50),
+                         Answer::Reply(0, E_INVAL)),
+                "unknown clock id is EINVAL");
+        assert!(matches!(sleep_answer(LINUX_CLOCK_NANOSLEEP,
+                                       &[1, 2, 0, 0, 0, 0], &zero, 50),
+                         Answer::Reply(0, E_INVAL)),
+                "unknown clock_nanosleep flags are EINVAL");
+
+        /* Request-length bounds: twin of the kernel's attach/sidecar wire. */
+        let mut a = [0u64; 6];
+        assert_eq!(expected_req_len(LINUX_NANOSLEEP, &a), 72 + TIMESPEC_BYTES);
+        assert_eq!(expected_req_len(LINUX_CLOCK_NANOSLEEP, &a),
+                   72 + TIMESPEC_BYTES);
+        a[1] = 4;
+        assert_eq!(expected_req_len(LINUX_SENDMSG, &a), 72 + 4);
+        a = [0; 6];
+        a[4] = 4;
+        assert_eq!(expected_req_len(LINUX_SETSOCKOPT, &a), 72 + 4);
+        a[4] = (SOCKOPT_MAX + 1) as u64;
+        assert_eq!(expected_req_len(LINUX_SETSOCKOPT, &a), 72);
+        assert_eq!(expected_req_len(LINUX_RECVMSG, &a), 72);
+        assert_eq!(expected_req_len(LINUX_GETSOCKNAME, &a), 72);
+        assert_eq!(expected_req_len(LINUX_GETSOCKOPT, &a), 72);
+
+        /* Reply-payload bounds. */
+        assert!(payload_bound(LINUX_NANOSLEEP, &a, 0));
+        assert!(!payload_bound(LINUX_NANOSLEEP, &a, 1));
+        assert!(payload_bound(LINUX_RECVMSG, &[0, 8, 0, 0, 0, 0], 8));
+        assert!(!payload_bound(LINUX_RECVMSG, &[0, 8, 0, 0, 0, 0], 9));
+        assert!(payload_bound(LINUX_GETSOCKOPT,
+                              &[0, 1, 3, 0x1000, 0x2000, 4], 8));
+        assert!(!payload_bound(LINUX_GETSOCKOPT,
+                               &[0, 1, 3, 0x1000, 0x2000, 4], 9));
+        assert!(payload_bound(LINUX_GETSOCKNAME,
+                              &[0, 0x1000, 0x2000, 0, 0, 16], 6));
+        assert!(payload_bound(LINUX_GETSOCKNAME,
+                              &[0, 0, 0x2000, 0, 0, 16], 4));
     }
 
     #[test]
@@ -7791,6 +8110,7 @@ mod tests {
         assert_eq!(cap_of(Errno::EFbig), -8);      /* named divergence  */
         assert_eq!(cap_of(Errno::ESRCH), 7);       /* CAP_ERR_TARGET    */
         assert_eq!(cap_of(Errno::ENoexec), E_NOEXEC); /* P1-E execve */
+        assert_eq!(cap_of(Errno::ENotsock), E_NOTSOCK);
     }
 
     #[test]

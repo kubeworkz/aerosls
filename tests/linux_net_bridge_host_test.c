@@ -212,6 +212,87 @@ int main(void)
     CHECK(linux_reply_zero_ok(LINUX_RECVFROM),
           "a zero-byte recvfrom is a legal count-truth success");
 
+    /* ─── Increment 46: timing and message/option plans ─────────────────── */
+    {
+        static const uint64_t net46[] = { 46, 47, 51, 54, 55 };
+        size_t i;
+        int all = 1;
+        for (i = 0; i < sizeof(net46) / sizeof(net46[0]); i++)
+            if (linux_syscall_class(net46[i]) != LSC_NET) all = 0;
+        CHECK(all, "sendmsg/recvmsg/getsockname/setsockopt/getsockopt classify LSC_NET");
+        CHECK(linux_syscall_class(35) == LSC_LOCAL &&
+              linux_syscall_class(230) == LSC_LOCAL,
+              "nanosleep and clock_nanosleep classify LSC_LOCAL");
+    }
+    memset(args, 0, sizeof(args));
+    args[0] = 0x400000;
+    wp = linux_fd_write_plan(LINUX_NANOSLEEP, args);
+    CHECK(wp.refuse == 0 && wp.src == 0x400000 && wp.len == LINUX_TIMESPEC_BYTES,
+          "nanosleep plans one 16-byte timespec");
+    args[0] = 0;
+    wp = linux_fd_write_plan(LINUX_NANOSLEEP, args);
+    CHECK(wp.refuse == -LINUX_EFAULT,
+          "nanosleep with a NULL timespec is EFAULT before post");
+    memset(args, 0, sizeof(args));
+    args[0] = 1; args[1] = LINUX_TIMER_ABSTIME; args[2] = 0x400000;
+    wp = linux_fd_write_plan(LINUX_CLOCK_NANOSLEEP, args);
+    CHECK(wp.refuse == 0 && wp.src == 0x400000 && wp.len == LINUX_TIMESPEC_BYTES,
+          "clock_nanosleep plans the timespec at args[2]");
+    args[1] = 2;
+    wp = linux_fd_write_plan(LINUX_CLOCK_NANOSLEEP, args);
+    CHECK(wp.refuse == -LINUX_EINVAL,
+          "clock_nanosleep refuses unknown flag bits EINVAL");
+    memset(args, 0, sizeof(args));
+    args[3] = 0x500000; args[4] = 4;
+    wp = linux_fd_write_plan(LINUX_SETSOCKOPT, args);
+    CHECK(wp.refuse == 0 && wp.src == 0x500000 && wp.len == 4,
+          "setsockopt attaches the 4-byte option value");
+    args[4] = LINUX_SOCKOPT_MAX + 1;
+    wp = linux_fd_write_plan(LINUX_SETSOCKOPT, args);
+    CHECK(wp.refuse == -LINUX_EINVAL,
+          "setsockopt over the 16-byte option cap is EINVAL before post");
+
+    {
+        uint8_t mh[LINUX_MSGHDR_BYTES], iov[LINUX_IOVEC_BYTES];
+        int k;
+        memset(mh, 0, sizeof(mh));
+        for (k = 0; k < 8; k++) mh[LINUX_MSGHDR_OFF_IOVLEN + k] = (k == 0) ? 1 : 0;
+        for (k = 0; k < 8; k++) iov[k] = 0; /* base = 0 initially */
+        for (k = 0; k < 8; k++) iov[8 + k] = (k == 0) ? 4 : 0;
+        iov[0] = 0; iov[1] = 0; iov[2] = 0x40; /* 0x400000 */
+        wp = linux_sendmsg_write_plan(mh, iov);
+        CHECK(wp.refuse == 0 && wp.src == 0x400000 && wp.len == 4,
+              "sendmsg stages its single iovec's 4 bytes IN");
+        rp = linux_recvmsg_reply_plan(mh, iov, 0x600000);
+        CHECK(rp.refuse == 0 && rp.dst == 0x400000 && rp.len == 4 &&
+              rp.aux == 4 && rp.dst2 == 0x600000 + LINUX_MSGHDR_OFF_FLAGS &&
+              rp.len2 == 4 && rp.kind == LINUX_STAGE_RECVMSG,
+              "recvmsg stages data OUT and msg_flags zeroing at mh+48");
+        mh[LINUX_MSGHDR_OFF_IOVLEN] = 2;
+        wp = linux_sendmsg_write_plan(mh, iov);
+        CHECK(wp.refuse == -LINUX_ENOSYS,
+              "sendmsg with two iovecs is refused ENOSYS by name");
+        mh[LINUX_MSGHDR_OFF_IOVLEN] = 1;
+        mh[LINUX_MSGHDR_OFF_CONTROL] = 1;
+        rp = linux_recvmsg_reply_plan(mh, iov, 0x600000);
+        CHECK(rp.refuse == -LINUX_ENOSYS,
+              "recvmsg with ancillary data is refused ENOSYS by name");
+    }
+    CHECK(linux_reply_shape_ok(LINUX_RECVMSG, 7, 7) &&
+          !linux_reply_shape_ok(LINUX_RECVMSG, 6, 7),
+          "recvmsg ret IS its received byte count");
+    CHECK(linux_reply_zero_ok(LINUX_RECVMSG),
+          "a zero-byte recvmsg is a legal count-truth success");
+    CHECK(linux_reply_shape_ok(LINUX_SENDMSG, 4, 0) &&
+          !linux_reply_shape_ok(LINUX_SENDMSG, 4, 4),
+          "sendmsg success carries its count and no reply payload");
+    CHECK(linux_reply_shape_ok(LINUX_GETSOCKNAME, 0, 6) &&
+          !linux_reply_shape_ok(LINUX_GETSOCKNAME, 0, 3),
+          "getsockname success carries at least its 4-byte length trailer");
+    CHECK(linux_reply_shape_ok(LINUX_GETSOCKOPT, 0, 8) &&
+          !linux_reply_shape_ok(LINUX_GETSOCKOPT, 1, 8),
+          "getsockopt success returns 0 with data + length trailer");
+
     printf("linux_net_bridge_host_test: %d passed, %d failed\n",
            checks_passed, checks_failed);
     return checks_failed == 0 ? 0 : 1;

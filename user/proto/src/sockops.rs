@@ -64,6 +64,13 @@ pub trait SocketOps {
         None
     }
 
+    /// The local address a socket is bound to, if the client knows it.
+    /// getsockname uses this to fill sockaddr_in instead of zeroes.
+    fn local_addr(&self, id: u32) -> Option<(u32, u16)> {
+        let _ = id;
+        None
+    }
+
     /// Close a socket on the driver side.
     fn close_socket(&mut self, id: u32) -> Result<(), u16>;
 

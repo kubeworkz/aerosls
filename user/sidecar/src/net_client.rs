@@ -657,6 +657,10 @@ impl<K: Kernel, A: BufferAlloc> aerosls_proto::sockops::SocketOps for NetClient<
         self.get_socket(id).map(|s| (s.remote_ip, s.remote_port))
     }
 
+    fn local_addr(&self, id: u32) -> Option<(u32, u16)> {
+        self.get_socket(id).map(|s| (s.local_ip, s.local_port))
+    }
+
     fn close_socket(&mut self, id: u32) -> Result<(), u16> {
         NetClient::close_socket(self, id).map_err(|e| match e {
             NetError::Status(s) => s,

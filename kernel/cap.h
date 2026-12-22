@@ -212,6 +212,8 @@
                                  * linux_errno_from_cap maps it to LINUX_ECHILD. */
 #define CAP_ENOEXEC     (-35)   /* P1-E execve: the path is not a runnable
                                  * ELF64 image (maps to LINUX_ENOEXEC). */
+#define CAP_ENOTSOCK    (-37)   /* getsockopt/setsockopt/getsockname on a
+                                 * descriptor that is not a socket      */
 #define CAP_E2BIG       (-36)   /* P1-E execve: argv/envp or the initial
                                  * stack image is too large (LINUX_E2BIG). */
 #define CAP_EPERM       (-12)   /* caller lacks authority for the operation

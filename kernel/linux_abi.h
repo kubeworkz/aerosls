@@ -72,6 +72,7 @@
 #define LINUX_EPIPE       32
 #define LINUX_EDESTADDRREQ 89
 #define LINUX_EMSGSIZE     90
+#define LINUX_ENOTSOCK      88
 #define LINUX_EAFNOSUPPORT 97
 #define LINUX_EADDRINUSE   98
 #define LINUX_EADDRNOTAVAIL 99
@@ -231,6 +232,24 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
 #define LINUX_UTSNAME_BYTES   390u
 #define LINUX_TIMEVAL_BYTES   16u
 #define LINUX_PIPE_FD_BYTES   8u
+/* Increment 46: timing, message-oriented socket I/O and socket options. */
+#define LINUX_NANOSLEEP       35u
+#define LINUX_CLOCK_NANOSLEEP 230u
+#define LINUX_TIMER_ABSTIME   1u
+#define LINUX_SENDMSG         46u
+#define LINUX_RECVMSG         47u
+#define LINUX_GETSOCKNAME     51u
+#define LINUX_SETSOCKOPT      54u
+#define LINUX_GETSOCKOPT      55u
+#define LINUX_MSGHDR_BYTES    56u
+#define LINUX_IOVEC_BYTES     16u
+#define LINUX_MSGHDR_OFF_IOV  16u
+#define LINUX_MSGHDR_OFF_IOVLEN 24u
+#define LINUX_MSGHDR_OFF_CONTROL 32u
+#define LINUX_MSGHDR_OFF_CONTROLLEN 40u
+#define LINUX_MSGHDR_OFF_FLAGS 48u
+#define LINUX_SOCKOPT_MAX     16u
+#define LINUX_SOCKADDR_MAX   128u
 
 /* ─── The Python census's ten rows (boot probe: e7_abi_rows_probe.S) ──────
  * Each number below has a sidecar arm (user/sidecar/src/linux.rs) and, where
@@ -814,6 +833,11 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 /* File-backed mmap: the 16-byte reply payload is a stage descriptor naming
  * bytes the sidecar placed in its identity-mapped stage arena. */
 #define LINUX_STAGE_MMAP     8u
+/* Increment 46: recvmsg data + msg_flags zeroing, getsockopt/setsockname
+ * data + 4-byte length trailer. */
+#define LINUX_STAGE_RECVMSG  9u
+#define LINUX_STAGE_SOCKOPT 10u
+#define LINUX_STAGE_SOCKNAME 11u
 /* P1-E execve: compact image staged in the sidecar arena and mapped by
  * physical pointer; the reply carries a 16-byte stage descriptor. 1 MiB
  * covers a measured musl 1.2.5 ld.so (649,832-byte file, 644,716-byte
@@ -929,6 +953,15 @@ int linux_stage_desc_decode(const uint8_t *pay, uint32_t n,
  * and returns 0, so the buffer is never touched). Pure over the 16 bytes:
  * the host test pins the decode, the clamp and the refusal. */
 struct LinuxFdReplyPlan linux_readv_reply_plan(const uint8_t iov[16]);
+
+/* Increment 46: msghdr/iovec decoders. sendmsg accepts one iovec, no
+ * destination name and no ancillary data; recvmsg accepts the same shape
+ * and stages the data at iov_base plus zeroed msg_flags at mh_va+48. */
+struct LinuxFdWritePlan linux_sendmsg_write_plan(const uint8_t mh[56],
+                                                 const uint8_t iov[16]);
+struct LinuxFdReplyPlan linux_recvmsg_reply_plan(const uint8_t mh[56],
+                                                 const uint8_t iov[16],
+                                                 uint64_t mh_va);
 
 /* Copy n bytes into a task's user VA from src, walking root's page
  * tables. Two phases: EVERY page of the span is first validated (present,

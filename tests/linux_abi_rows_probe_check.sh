@@ -247,6 +247,13 @@ num  53  00000035 socketpair 0000000000000000
 num  63  0000003F uname      0000000000000000
 num  96  00000060 gettimeofday 0000000000000000
 num  293 00000125 pipe2      0000000000000000
+num  35  00000023 nanosleep  0000000000000000
+num  230 000000E6 clock_nanosleep 0000000000000000
+num  51  00000033 getsockname 0000000000000000
+num  54  00000036 setsockopt 0000000000000000
+num  55  00000037 getsockopt 0000000000000000
+num  46  0000002E sendmsg    0000000000000004
+num  47  0000002F recvmsg    0000000000000004
 
 # The write/read/content round trips in the same probe prove the descriptors
 # share real backing, and the field checks prove the payloads' first bytes.
@@ -272,6 +279,9 @@ wrote 53c  0000000000000001 "socketpair bytes"
 wrote 293w 0000000000000004 "pipe2 write"
 wrote 293r 0000000000000004 "pipe2 read"
 wrote 293c 0000000000000001 "pipe2 bytes"
+wrote 51c  0000000000000001 "getsockname family and length"
+wrote 55c  0000000000000001 "getsockopt SO_TYPE and length"
+wrote 47c  0000000000000001 "recvmsg bytes and zeroed msg_flags"
 
 if grep -aqF "num=0000006E child=e7.abi.probe.0" "$LOG"; then
     bad "getppid: reached the sidecar, expected the kernel-local parent pid"
