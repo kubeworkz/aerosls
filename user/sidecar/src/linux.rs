@@ -715,9 +715,12 @@ struct SigState {
     /// deliveries instead of collapsing.
     rt_count: [u8; SIG_MAX + 1],
     /// FIFO payload per queued RT instance. Index 0 is the next instance
-    /// to deliver; rt_count says how many entries are live. A standard
-    /// signal uses only its pending bit and keeps no per-instance payload.
+    /// to deliver; rt_count says how many entries are live. Standard
+    /// signals 1..=31 keep one payload in `std_payload`; a second send while
+    /// the bit is already pending is discarded (Linux collapses standard
+    /// signals to one instance and keeps the first payload).
     rt_payload: [[SigPayload; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT],
+    std_payload: [SigPayload; SIG_RT_MIN as usize],
     /// The RECORDED kernel-ABI `struct sigaction` per signal number —
     /// sa_handler, sa_flags, sa_mask, sa_restorer (four u64 words: the
     /// 32 bytes rt_sigaction installs and oldact returns). Record-only:
@@ -738,6 +741,7 @@ impl SigState {
             pending: 0,
             rt_count: [0; SIG_MAX + 1],
             rt_payload: [[SigPayload::NONE; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT],
+            std_payload: [SigPayload::NONE; SIG_RT_MIN as usize],
             act: [[0u64; SIGACT_WORDS]; SIG_MAX + 1],
         }
     }
@@ -757,7 +761,8 @@ fn dispo(sig: &SigState, no: u64) -> u8 {
 
 /// Queue one pending instance. Returns false when an RT signal's bounded
 /// queue is full; the caller reports EAGAIN and changes nothing. Standard
-/// signals collapse to their single pending bit.
+/// signals collapse to their single pending bit; the first pending payload
+/// is retained and later sends are discarded.
 fn sig_rt_index(no: u64) -> usize {
     (no - SIG_RT_MIN) as usize
 }
@@ -780,15 +785,27 @@ fn sig_add_pending_with_payload(sig: &mut SigState, no: u64,
         let idx = sig_rt_index(no);
         sig.rt_payload[idx][c as usize] = payload;
         sig.rt_count[no as usize] = c + 1;
+    } else if sig.pending & bit == 0 {
+        sig.std_payload[no as usize] = payload;
     }
     sig.pending |= bit;
     true
 }
 
 /// The payload of the oldest queued instance for `no` (the one the next
-/// delivery consumes). Standard signals carry no per-instance payload.
+/// delivery consumes). Standard signals return their single retained
+/// payload while their pending bit is set.
 fn sig_front_payload(sig: &SigState, no: u64) -> SigPayload {
-    if !sig_is_rt(no) || sig.rt_count[no as usize] == 0 {
+    if no == 0 || no > SIG_MAX as u64 {
+        return SigPayload::NONE;
+    }
+    if !sig_is_rt(no) {
+        if sig.pending & (1u64 << (no - 1)) == 0 {
+            return SigPayload::NONE;
+        }
+        return sig.std_payload[no as usize];
+    }
+    if sig.rt_count[no as usize] == 0 {
         return SigPayload::NONE;
     }
     sig.rt_payload[sig_rt_index(no)][0]
@@ -816,6 +833,8 @@ fn sig_consume_pending(sig: &mut SigState, no: u64) {
         }
         sig.rt_payload[idx][0] = SigPayload::NONE;
         sig.rt_count[no as usize] = 0;
+    } else {
+        sig.std_payload[no as usize] = SigPayload::NONE;
     }
     sig.pending &= !bit;
 }
@@ -825,10 +844,14 @@ fn sig_consume_pending(sig: &mut SigState, no: u64) {
 fn sig_keep_pending_mask(sig: &mut SigState, keep: u64) {
     let dropped = sig.pending & !keep;
     sig.pending &= keep;
-    for no in (SIG_RT_MIN as usize)..=SIG_MAX {
+    for no in 1..=SIG_MAX {
         if dropped & (1u64 << (no - 1)) != 0 {
-            sig.rt_count[no] = 0;
-            sig.rt_payload[sig_rt_index(no as u64)][0] = SigPayload::NONE;
+            if no >= SIG_RT_MIN as usize {
+                sig.rt_count[no] = 0;
+                sig.rt_payload[sig_rt_index(no as u64)][0] = SigPayload::NONE;
+            } else {
+                sig.std_payload[no] = SigPayload::NONE;
+            }
         }
     }
 }
@@ -838,6 +861,7 @@ fn sig_clear_pending(sig: &mut SigState) {
     sig.rt_count = [0; SIG_MAX + 1];
     sig.rt_payload =
         [[SigPayload::NONE; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT];
+    sig.std_payload = [SigPayload::NONE; SIG_RT_MIN as usize];
 }
 
 /// E7 increment 34: the REVEAL ladder, one decision in one place. What does
@@ -6537,6 +6561,64 @@ mod tests {
         info[8..12].copy_from_slice(&(-6i32).to_le_bytes());
         assert_eq!(sigqueue_payload(&info), Err(E_PERM));
         assert_eq!(sigqueue_payload(&info[..SIGINFO_BYTES - 1]), Err(E_INVAL));
+    }
+
+    #[test]
+    fn standard_signal_retains_one_payload_while_pending() {
+        const STD: u64 = 10;
+        let std_bit = 1u64 << (STD - 1);
+        let mut sig = fresh();
+        sig.act[STD as usize] =
+            [0x401000, SIG_SA_SIGINFO | SIG_SA_NODEFER, 0, 0x402000];
+        sig.mask = std_bit;
+        let first = SigPayload { code: -1, pid: 55, value: 0x1111_2222_3333_4444 };
+        let second = SigPayload { code: -1, pid: 55, value: 0x5555_6666_7777_8888 };
+        assert!(sig_add_pending_with_payload(&mut sig, STD, first));
+        assert!(sig_add_pending_with_payload(&mut sig, STD, second));
+        assert_eq!(sig.rt_count[STD as usize], 0,
+                   "standard signals store no RT queue depth");
+        assert_eq!(sig.pending & std_bit, std_bit,
+                   "standard signals collapse to one pending bit");
+        assert_eq!(sig.std_payload[STD as usize], first,
+                   "the first pending payload survives the duplicate send");
+        assert_eq!(sig_front_payload(&sig, STD), first);
+        sig.mask = 0;
+        let frame = pending_handler_frame(&mut sig, STD)
+            .expect("retained standard payload must build a frame");
+        assert_eq!(read_u64(&frame, 0) & 0xffff_ffff, STD);
+        assert_eq!(read_u64(&frame, 4) as u32 as i32, -1,
+                   "si_code reaches the standard handler frame");
+        assert_eq!(read_u64(&frame, 80) as u32, 55,
+                   "si_pid reaches the standard handler frame");
+        assert_eq!(read_u64(&frame, 84) as u32, 0);
+        assert_eq!(read_u64(&frame, 88), first.value,
+                   "si_value reaches the standard handler frame");
+        assert_eq!(sig.pending & std_bit, 0);
+        assert_eq!(sig.std_payload[STD as usize], SigPayload::NONE);
+        assert_eq!(sig_front_payload(&sig, STD), SigPayload::NONE);
+        assert!(pending_handler_frame(&mut sig, STD).is_none());
+
+        /* A plain blocked send stores no payload and clearing a dropped
+         * pending bit drops the retained one too. */
+        let mut plain = fresh();
+        plain.mask = std_bit;
+        assert!(sig_add_pending(&mut plain, STD));
+        assert_eq!(plain.std_payload[STD as usize], SigPayload::NONE);
+        sig_clear_pending(&mut plain);
+        plain.mask = 0;
+        assert!(sig_add_pending_with_payload(&mut plain, STD, first));
+        plain.pending |= std_bit;
+        assert_eq!(plain.std_payload[STD as usize], first);
+        sig_keep_pending_mask(&mut plain, 0);
+        assert_eq!(plain.pending & std_bit, 0);
+        assert_eq!(plain.std_payload[STD as usize], SigPayload::NONE);
+
+        /* Emptying the pending mask clears retained standard payloads. */
+        let mut cleared = fresh();
+        assert!(sig_add_pending_with_payload(&mut cleared, STD, first));
+        assert_eq!(cleared.std_payload[STD as usize], first);
+        sig_clear_pending(&mut cleared);
+        assert_eq!(cleared.std_payload[STD as usize], SigPayload::NONE);
     }
 
     #[test]

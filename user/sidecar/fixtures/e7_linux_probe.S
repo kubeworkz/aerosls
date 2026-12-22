@@ -964,6 +964,34 @@ _start:
     mov     $.Lrtq_wait_end-.Lrtq_wait_msg, %edx
     mov     $1, %eax
     syscall
+
+    /* Blocked standard signal payload: fork a child that blocks SIGUSR1
+     * inside a SIGUSR2 handler, queues two rt_sigqueueinfo payloads to
+     * itself while blocked, then returns through rt_sigreturn (restoring
+     * mask 0). The poll parks and the sidecar wakes it with the pending
+     * standard signal frame carrying the FIRST payload; the second send
+     * collapsed and is discarded. */
+    mov     $57, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lstdq_fork_bad
+    jz      .Lstdq_child
+    mov     %rax, %r12
+    mov     $61, %eax                 /* wait4(child, 32(%rsp), 0, 0) */
+    mov     %r12, %rdi
+    lea     32(%rsp), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    syscall
+    cmp     %r12, %rax
+    jne     .Lstdq_wait_bad
+    cmpl    $0, 32(%rsp)
+    jne     .Lstdq_wait_bad
+    lea     .Lstdq_wait_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_wait_end-.Lstdq_wait_msg, %edx
+    mov     $1, %eax
+    syscall
     add     $160, %rsp
     pop     %r14
     pop     %r13
@@ -1265,6 +1293,181 @@ _start:
     syscall
     jmp     .Lsoft_tail
 
+/* Blocked standard signal flow: child installs SIGUSR1 (SA_SIGINFO) and
+ * SIGUSR2, tkill's itself with SIGUSR2 to enter the outer handler, which
+ * blocks SIGUSR1 and queues two standard payloads to itself. On return
+ * through the restorer the mask is 0 and SIGUSR1 is pending with the first
+ * payload; a parked poll receives that handler frame. */
+.Lstdq_child:
+    lea     .Lstdq_inner(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $4, 8(%rsp)               /* SA_SIGINFO */
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $10, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_install_bad
+
+    lea     .Lstdq_outer(%rip), %rax
+    mov     %rax, 0(%rsp)
+    movq    $0, 8(%rsp)
+    movq    $0, 16(%rsp)
+    lea     .Lrestorer(%rip), %rax
+    mov     %rax, 24(%rsp)
+    mov     $12, %edi
+    lea     (%rsp), %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $13, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_install_bad
+
+    mov     $39, %eax                 /* getpid -> own pid/tid */
+    syscall
+    mov     %rax, %r12
+    mov     $200, %eax                /* tkill(pid, SIGUSR2) */
+    mov     %r12, %rdi
+    mov     $12, %esi
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_send_bad
+    lea     .Lstdq_outer_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_outer_end-.Lstdq_outer_msg, %edx
+    mov     $1, %eax
+    syscall
+
+    mov     $7, %eax                  /* parked poll wakes into SIGUSR1 */
+    xor     %edi, %edi
+    xor     %esi, %esi
+    mov     $200, %edx
+    syscall
+    lea     .Lstdq_done_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_done_end-.Lstdq_done_msg, %edx
+    mov     $1, %eax
+    syscall
+    xor     %edi, %edi
+    mov     $231, %eax
+    syscall
+    jmp     .Lhang
+
+.Lstdq_outer:
+    sub     $160, %rsp
+    movq    $0x200, 0(%rsp)           /* SIGUSR1 bit */
+    xor     %edi, %edi                /* SIG_BLOCK */
+    mov     %rsp, %rsi
+    xor     %edx, %edx
+    mov     $8, %r10d
+    mov     $14, %eax
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_handler_bad
+
+    xor     %eax, %eax
+    mov     %rax, 32(%rsp)
+    mov     %rax, 40(%rsp)
+    mov     %rax, 48(%rsp)
+    mov     %rax, 56(%rsp)
+    mov     %rax, 64(%rsp)
+    mov     %rax, 72(%rsp)
+    mov     %rax, 80(%rsp)
+    mov     %rax, 88(%rsp)
+    mov     %rax, 96(%rsp)
+    mov     %rax, 104(%rsp)
+    mov     %rax, 112(%rsp)
+    mov     %rax, 120(%rsp)
+    mov     %rax, 128(%rsp)
+    mov     %rax, 136(%rsp)
+    mov     %rax, 144(%rsp)
+    mov     %rax, 152(%rsp)
+    movl    $10, 32(%rsp)
+    movl    $-1, 40(%rsp)
+
+    movabs  $0x7777777788888888, %rax
+    mov     %rax, 56(%rsp)
+    mov     $39, %eax
+    syscall
+    mov     %rax, %r12
+    mov     $129, %eax                /* rt_sigqueueinfo(pid, 10, info) */
+    mov     %r12, %rdi
+    mov     $10, %esi
+    lea     32(%rsp), %rdx
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_handler_bad
+    movabs  $0x99999999aaaaaaaa, %rax
+    mov     %rax, 56(%rsp)
+    mov     $129, %eax
+    mov     %r12, %rdi
+    mov     $10, %esi
+    lea     32(%rsp), %rdx
+    syscall
+    test    %rax, %rax
+    jne     .Lstdq_handler_bad
+    add     $160, %rsp
+    jmp     .Lrestorer
+.Lstdq_handler_bad:
+    lea     .Lstdq_bad_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_bad_end-.Lstdq_bad_msg, %edx
+    mov     $1, %eax
+    syscall
+    add     $160, %rsp
+    jmp     .Lrestorer
+
+.Lstdq_inner:
+    cmpl    $10, 0(%rsi)
+    jne     .Lstdq_bad
+    cmpl    $-1, 8(%rsi)
+    jne     .Lstdq_bad
+    mov     24(%rsi), %rcx
+    movabs  $0x7777777788888888, %rax
+    cmp     %rax, %rcx
+    jne     .Lstdq_bad
+    lea     .Lstdq_p1_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_p1_end-.Lstdq_p1_msg, %edx
+    mov     $1, %eax
+    syscall
+    lea     .Lstdq_hand_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_hand_end-.Lstdq_hand_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrestorer
+.Lstdq_bad:
+    lea     .Lstdq_bad_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lstdq_bad_end-.Lstdq_bad_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrestorer
+
+.Lstdq_install_bad:
+    mov     $437, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lstdq_fork_bad:
+    mov     $438, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lstdq_send_bad:
+    mov     $439, %eax
+    syscall
+    jmp     .Lsoft_tail
+.Lstdq_wait_bad:
+    mov     $440, %eax
+    syscall
+    jmp     .Lsoft_tail
+
 .Lnohand_msg:
     .ascii  "SIGRET-NOHAND-OK\n"
 .Lnohand_end:
@@ -1340,6 +1543,30 @@ _start:
 .Lrtq_wait_msg:
     .ascii  "XRTQ-WAIT-OK\n"
 .Lrtq_wait_end:
+
+.Lstdq_hand_msg:
+    .ascii  "XSTDQ-HAND-OK\n"
+.Lstdq_hand_end:
+
+.Lstdq_p1_msg:
+    .ascii  "XSTDQ-P1-OK\n"
+.Lstdq_p1_end:
+
+.Lstdq_outer_msg:
+    .ascii  "XSTDQ-OUTER-OK\n"
+.Lstdq_outer_end:
+
+.Lstdq_bad_msg:
+    .ascii  "XSTDQ-PAYLOAD-BAD\n"
+.Lstdq_bad_end:
+
+.Lstdq_done_msg:
+    .ascii  "XSTDQ-DONE-OK\n"
+.Lstdq_done_end:
+
+.Lstdq_wait_msg:
+    .ascii  "XSTDQ-WAIT-OK\n"
+.Lstdq_wait_end:
 
 .Lmsg:
     .ascii  "E7FD-WRITE-OK\n"
