@@ -196,6 +196,14 @@ const LINUX_TKILL: u64 = 200;
 /// in v1; the kernel stages the same 80-byte delivery reply as tkill.
 const LINUX_KILL: u64 = 62;
 const LINUX_TGKILL: u64 = 234;
+/// E7 increment 42: the two siginfo-carrying signal producers. The kernel
+/// copies the caller's 128-byte siginfo_t behind the header (args[2] for
+/// rt_sigqueueinfo, args[3] for rt_tgsigqueueinfo); the payload is queued
+/// per real-time instance.
+const LINUX_RT_SIGQUEUEINFO: u64 = 129;
+const LINUX_RT_TGSIGQUEUEINFO: u64 = 297;
+const SIGINFO_BYTES: usize = 128;
+const SI_TKILL_CODE: i32 = -6;
 /// mmap(9) — armed since E7 increment 16 (§5.4's anonymous-map half):
 /// the 9 arm below answers the measured allocator's shapes from the
 /// ledger, and every refusal's LOG line carries the request's own
@@ -239,6 +247,20 @@ const SIG_MAX: usize = 64;
 /// pending bit; real-time signals queue multiple instances up to this bound.
 const SIG_RT_MIN: u64 = 32;
 const RT_QUEUE_MAX: u8 = 16;
+const RT_SIGNAL_COUNT: usize = SIG_MAX - SIG_RT_MIN as usize + 1;
+
+/// The per-instance part of a queued real-time signal's siginfo: si_code,
+/// sender pid and si_value. si_uid is 0 in this shim (all identities are
+/// root), so it need not be stored per entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct SigPayload {
+    code: i32,
+    pid: u32,
+    value: u64,
+}
+impl SigPayload {
+    const NONE: SigPayload = SigPayload { code: 0, pid: 0, value: 0 };
+}
 
 fn sig_is_rt(no: u64) -> bool {
     no >= SIG_RT_MIN && no <= SIG_MAX as u64
@@ -692,6 +714,10 @@ struct SigState {
     /// `rt_count[no]` is nonzero, so repeated sends survive to later
     /// deliveries instead of collapsing.
     rt_count: [u8; SIG_MAX + 1],
+    /// FIFO payload per queued RT instance. Index 0 is the next instance
+    /// to deliver; rt_count says how many entries are live. A standard
+    /// signal uses only its pending bit and keeps no per-instance payload.
+    rt_payload: [[SigPayload; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT],
     /// The RECORDED kernel-ABI `struct sigaction` per signal number —
     /// sa_handler, sa_flags, sa_mask, sa_restorer (four u64 words: the
     /// 32 bytes rt_sigaction installs and oldact returns). Record-only:
@@ -711,6 +737,7 @@ impl SigState {
             handler_active: false,
             pending: 0,
             rt_count: [0; SIG_MAX + 1],
+            rt_payload: [[SigPayload::NONE; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT],
             act: [[0u64; SIGACT_WORDS]; SIG_MAX + 1],
         }
     }
@@ -731,20 +758,40 @@ fn dispo(sig: &SigState, no: u64) -> u8 {
 /// Queue one pending instance. Returns false when an RT signal's bounded
 /// queue is full; the caller reports EAGAIN and changes nothing. Standard
 /// signals collapse to their single pending bit.
+fn sig_rt_index(no: u64) -> usize {
+    (no - SIG_RT_MIN) as usize
+}
+
 fn sig_add_pending(sig: &mut SigState, no: u64) -> bool {
+    sig_add_pending_with_payload(sig, no, SigPayload::NONE)
+}
+
+fn sig_add_pending_with_payload(sig: &mut SigState, no: u64,
+                                payload: SigPayload) -> bool {
     if no == 0 || no > SIG_MAX as u64 {
         return false;
     }
     let bit = 1u64 << (no - 1);
     if sig_is_rt(no) {
-        let c = &mut sig.rt_count[no as usize];
-        if *c >= RT_QUEUE_MAX {
+        let c = sig.rt_count[no as usize];
+        if c >= RT_QUEUE_MAX {
             return false;
         }
-        *c += 1;
+        let idx = sig_rt_index(no);
+        sig.rt_payload[idx][c as usize] = payload;
+        sig.rt_count[no as usize] = c + 1;
     }
     sig.pending |= bit;
     true
+}
+
+/// The payload of the oldest queued instance for `no` (the one the next
+/// delivery consumes). Standard signals carry no per-instance payload.
+fn sig_front_payload(sig: &SigState, no: u64) -> SigPayload {
+    if !sig_is_rt(no) || sig.rt_count[no as usize] == 0 {
+        return SigPayload::NONE;
+    }
+    sig.rt_payload[sig_rt_index(no)][0]
 }
 
 /// Consume one pending instance. An RT signal keeps its pending bit while
@@ -755,12 +802,20 @@ fn sig_consume_pending(sig: &mut SigState, no: u64) {
     }
     let bit = 1u64 << (no - 1);
     if sig_is_rt(no) {
-        let c = &mut sig.rt_count[no as usize];
-        if *c > 1 {
-            *c -= 1;
+        let idx = sig_rt_index(no);
+        let c = sig.rt_count[no as usize];
+        if c > 1 {
+            let mut i = 0usize;
+            while i + 1 < c as usize {
+                sig.rt_payload[idx][i] = sig.rt_payload[idx][i + 1];
+                i += 1;
+            }
+            sig.rt_payload[idx][(c - 1) as usize] = SigPayload::NONE;
+            sig.rt_count[no as usize] = c - 1;
             return;
         }
-        *c = 0;
+        sig.rt_payload[idx][0] = SigPayload::NONE;
+        sig.rt_count[no as usize] = 0;
     }
     sig.pending &= !bit;
 }
@@ -773,6 +828,7 @@ fn sig_keep_pending_mask(sig: &mut SigState, keep: u64) {
     for no in (SIG_RT_MIN as usize)..=SIG_MAX {
         if dropped & (1u64 << (no - 1)) != 0 {
             sig.rt_count[no] = 0;
+            sig.rt_payload[sig_rt_index(no as u64)][0] = SigPayload::NONE;
         }
     }
 }
@@ -780,6 +836,8 @@ fn sig_keep_pending_mask(sig: &mut SigState, keep: u64) {
 fn sig_clear_pending(sig: &mut SigState) {
     sig.pending = 0;
     sig.rt_count = [0; SIG_MAX + 1];
+    sig.rt_payload =
+        [[SigPayload::NONE; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT];
 }
 
 /// E7 increment 34: the REVEAL ladder, one decision in one place. What does
@@ -828,20 +886,22 @@ const SIG_SA_NODEFER: u64 = 0x4000_0000;
 const SIG_SA_SIGINFO: u64 = 0x4;
 const SIG_SS_DISABLE: u32 = 2;
 
-/// E7 increment 28 (P1-C's wire-up): the 80-byte delivery request the
+/// E7 increments 28/42 (P1-C's wire-up): the 96-byte delivery request the
 /// kernel's `struct LinuxSigDeliverReq` decodes — signo, si_code, si_addr,
 /// handler, restorer, act flags, act mask, the thread's blocked mask, the
-/// altstack, and the SA_SIGINFO bit. Field order and widths are the
-/// kernel's, and the kernel refuses any other length, so a mistake here is
-/// a refusal rather than a handler entered with a made-up address. The
-/// altstack is the disabled one (v1 does not track ss_sp/ss_size — the
-/// same limit increment 26's header names).
-const SIGDELIVER_BYTES: usize = 80;
-fn sig_frame_bytes(signo: u64, handler: u64, restorer: u64, flags: u64,
-                   sa_mask: u64, blocked: u64) -> [u8; SIGDELIVER_BYTES] {
+/// altstack, the SA_SIGINFO bit, and the per-instance siginfo fields
+/// (si_pid/si_uid/si_value). Field order and widths are the kernel's, and
+/// the kernel refuses any other length, so a mistake here is a refusal
+/// rather than a handler entered with a made-up address. The altstack is
+/// the disabled one (v1 does not track ss_sp/ss_size — the same limit
+/// increment 26's header names).
+const SIGDELIVER_BYTES: usize = 96;
+fn sig_frame_bytes(signo: u64, payload: SigPayload, handler: u64,
+                   restorer: u64, flags: u64, sa_mask: u64,
+                   blocked: u64) -> [u8; SIGDELIVER_BYTES] {
     let mut b = [0u8; SIGDELIVER_BYTES];
     b[0..4].copy_from_slice(&(signo as u32).to_le_bytes());
-    b[4..8].copy_from_slice(&0u32.to_le_bytes());          /* si_code = SI_USER */
+    b[4..8].copy_from_slice(&payload.code.to_le_bytes());
     b[8..16].copy_from_slice(&0u64.to_le_bytes());         /* si_addr          */
     b[16..24].copy_from_slice(&handler.to_le_bytes());
     b[24..32].copy_from_slice(&restorer.to_le_bytes());
@@ -853,6 +913,9 @@ fn sig_frame_bytes(signo: u64, handler: u64, restorer: u64, flags: u64,
     b[72..76].copy_from_slice(&SIG_SS_DISABLE.to_le_bytes());
     b[76..80].copy_from_slice(
         &(if flags & SIG_SA_SIGINFO != 0 { 1u32 } else { 0u32 }).to_le_bytes());
+    b[80..84].copy_from_slice(&payload.pid.to_le_bytes());
+    b[84..88].copy_from_slice(&0u32.to_le_bytes());        /* si_uid = 0      */
+    b[88..96].copy_from_slice(&payload.value.to_le_bytes());
     b
 }
 
@@ -912,9 +975,10 @@ fn pending_handler_frame(sig: &mut SigState, no: u64) -> Option<[u8; SIGDELIVER_
     sig.saved_mask = before;
     sig.handler_active = true;
     sig.mask = frame_mask;
+    let payload = sig_front_payload(sig, no);
     sig_consume_pending(sig, no);
-    Some(sig_frame_bytes(no, sig.act[idx][0], sig.act[idx][3], flags,
-                         sig.act[idx][2], before))
+    Some(sig_frame_bytes(no, payload, sig.act[idx][0], sig.act[idx][3],
+                         flags, sig.act[idx][2], before))
 }
 
 /// Lowest pending, unblocked signal with a real handler. Used by the parked
@@ -1010,7 +1074,7 @@ fn prng_fill(buf: &mut [u8]) {
 /// tgkill (234): validate the signal, discard SIG_IGN or default-ignore,
 /// pend a blocked signal, enter a handler with its 80-byte frame request,
 /// or run the default action. `no` is the signal number.
-fn sig_self_deliver(sig: &mut SigState, no: u64) -> Answer {
+fn sig_self_deliver(sig: &mut SigState, no: u64, payload: SigPayload) -> Answer {
     if no == 0 {
         return Answer::Reply(0, STATUS_OK); /* existence probe */
     }
@@ -1022,7 +1086,7 @@ fn sig_self_deliver(sig: &mut SigState, no: u64) -> Answer {
     }
     let bit = 1u64 << (no - 1);
     if sig.mask & bit != 0 {
-        if !sig_add_pending(sig, no) {
+        if !sig_add_pending_with_payload(sig, no, payload) {
             return Answer::Reply(0, E_AGAIN); /* bounded RT queue is full */
         }
         return Answer::Reply(0, STATUS_OK); /* blocked: arrives as pending */
@@ -1039,7 +1103,7 @@ fn sig_self_deliver(sig: &mut SigState, no: u64) -> Answer {
         sig.handler_active = true;
         sig.mask = frame_mask;
         return Answer::SignalFrame(
-            sig_frame_bytes(no, sig.act[idx][0], sig.act[idx][3],
+            sig_frame_bytes(no, payload, sig.act[idx][0], sig.act[idx][3],
                             flags, sig.act[idx][2], before),
             no);
     }
@@ -1716,7 +1780,7 @@ fn answer(
             if sig.tid == 0 || args[0] as u32 != sig.tid as u32 {
                 Answer::Reply(0, E_TARGET)
             } else {
-                sig_self_deliver(sig, args[1])
+                sig_self_deliver(sig, args[1], SigPayload::NONE)
             }
         }
         /* kill (62) and tgkill (234) — E7 increment 38's self-target
@@ -1729,7 +1793,7 @@ fn answer(
             if sig.tid == 0 || (args[0] as u32 != sig.tid as u32 && args[0] != 0) {
                 Answer::Reply(0, E_TARGET)
             } else {
-                sig_self_deliver(sig, args[1])
+                sig_self_deliver(sig, args[1], SigPayload::NONE)
             }
         }
         LINUX_TGKILL => {
@@ -1739,7 +1803,7 @@ fn answer(
             {
                 Answer::Reply(0, E_TARGET)
             } else {
-                sig_self_deliver(sig, args[2])
+                sig_self_deliver(sig, args[2], SigPayload::NONE)
             }
         }
         /* rt_sigreturn (15): the handler's restorer issues it, and the only
@@ -1963,6 +2027,10 @@ fn expected_req_len(num: u64, args: &[u64; 6]) -> usize {
             LINUX_SYSCALL_REQ_BYTES + args[1] as usize * LINUX_POLLFD_BYTES,
         LINUX_RT_SIGACTION if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGACT_BYTES,
         LINUX_RT_SIGPROCMASK if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGSET_BYTES as usize,
+        LINUX_RT_SIGQUEUEINFO if args[2] != 0 =>
+            LINUX_SYSCALL_REQ_BYTES + SIGINFO_BYTES,
+        LINUX_RT_TGSIGQUEUEINFO if args[3] != 0 =>
+            LINUX_SYSCALL_REQ_BYTES + SIGINFO_BYTES,
         _ => LINUX_SYSCALL_REQ_BYTES,
     }
 }
@@ -4344,15 +4412,16 @@ fn task_identity_rows<K: Kernel>(
     rows
 }
 
-fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64) -> Answer {
+fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64,
+                                     payload: SigPayload) -> Answer {
     let mut trial = tasks()[target].sig;
-    if !sig_add_pending(&mut trial, signo) {
+    if !sig_add_pending_with_payload(&mut trial, signo, payload) {
         return Answer::Reply(0, E_AGAIN);
     }
     let frame = match pending_handler_frame(&mut trial, signo) {
         Some(f) => f,
         None => {
-            if !sig_add_pending(&mut tasks()[target].sig, signo) {
+            if !sig_add_pending_with_payload(&mut tasks()[target].sig, signo, payload) {
                 return Answer::Reply(0, E_AGAIN);
             }
             return Answer::Reply(0, STATUS_OK);
@@ -4396,7 +4465,7 @@ fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64) -> Answer
         enosys_log(LINUX_KILL as u32, &name[..nlen], &ex[..n]);
         return Answer::Reply(0, STATUS_OK);
     }
-    if !sig_add_pending(&mut tasks()[target].sig, signo) {
+    if !sig_add_pending_with_payload(&mut tasks()[target].sig, signo, payload) {
         return Answer::Reply(0, E_AGAIN);
     }
     Answer::Reply(0, STATUS_OK)
@@ -4446,17 +4515,18 @@ fn apply_cross_signal<K: Kernel, A: BufferAlloc>(
     vfs: &mut Vfs<K, A>,
     target: usize,
     signo: u64,
+    payload: SigPayload,
 ) -> i32 {
     match sig_target_decide(&tasks()[target].sig, signo) {
         TargetDecision::Reply(st) => st,
         TargetDecision::Pending => {
-            if sig_add_pending(&mut tasks()[target].sig, signo) {
+            if sig_add_pending_with_payload(&mut tasks()[target].sig, signo, payload) {
                 STATUS_OK
             } else {
                 E_AGAIN
             }
         }
-        TargetDecision::Handler => match deliver_target_handler(k, target, signo) {
+        TargetDecision::Handler => match deliver_target_handler(k, target, signo, payload) {
             Answer::Reply(_, st) => st,
             _ => STATUS_OK,
         },
@@ -4477,6 +4547,7 @@ fn kill_group_answer<K: Kernel, A: BufferAlloc>(
     rows: &[Option<(u32, u32, u32)>; MAX_LINUX_TASKS],
     pgid: u32,
     signo: u64,
+    payload: SigPayload,
     caller_sig: &mut SigState,
 ) -> Answer {
     let mut targets = [0usize; MAX_LINUX_TASKS];
@@ -4498,13 +4569,13 @@ fn kill_group_answer<K: Kernel, A: BufferAlloc>(
             caller_in_group = true;
             continue;
         }
-        let st = apply_cross_signal(k, vfs, target, signo);
+        let st = apply_cross_signal(k, vfs, target, signo, payload);
         if st != STATUS_OK && status == STATUS_OK {
             status = st;
         }
     }
     if caller_in_group {
-        match sig_self_deliver(caller_sig, signo) {
+        match sig_self_deliver(caller_sig, signo, payload) {
             Answer::Reply(_, st) => {
                 if st != STATUS_OK && status == STATUS_OK {
                     status = st;
@@ -4516,22 +4587,57 @@ fn kill_group_answer<K: Kernel, A: BufferAlloc>(
     Answer::Reply(0, status)
 }
 
+/// Decode the 128-byte Linux siginfo_t that the kernel copied behind a
+/// rt_sigqueueinfo / rt_tgsigqueueinfo request. Linux requires si_code to
+/// be negative and not SI_TKILL (a caller cannot fake a kernel signal);
+/// si_pid and si_uid are overwritten by the sender's identity below, while
+/// si_code and si_value are queued with the instance.
+fn sigqueue_payload(payload: &[u8]) -> Result<SigPayload, i32> {
+    if payload.len() < SIGINFO_BYTES {
+        return Err(E_INVAL);
+    }
+    let code = read_u64(payload, 8) as u32 as i32;
+    if code >= 0 || code == SI_TKILL_CODE {
+        return Err(E_PERM);
+    }
+    Ok(SigPayload {
+        code,
+        pid: 0,
+        value: read_u64(payload, 24),
+    })
+}
+
 fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
     k: &K,
     vfs: &mut Vfs<K, A>,
     caller: usize,
     num: u64,
     args: &[u64; 6],
+    payload: &[u8],
     caller_sig: &mut SigState,
 ) -> Answer {
     let rows = task_identity_rows(k, caller, caller_sig);
-    if num == LINUX_KILL {
+    let is_sigqueue = num == LINUX_RT_SIGQUEUEINFO || num == LINUX_RT_TGSIGQUEUEINFO;
+    let mut sig_payload = SigPayload::NONE;
+    if is_sigqueue {
+        let mut p = match sigqueue_payload(payload) {
+            Ok(p) => p,
+            Err(e) => return Answer::Reply(0, e),
+        };
+        let sender = task_effective_pid(k, caller);
+        p.pid = if sender != 0 { sender } else { caller_sig.tid as u32 };
+        sig_payload = p;
+    }
+    if num == LINUX_KILL || num == LINUX_RT_SIGQUEUEINFO {
         let pid_i = args[0] as u32 as i32;
         let signo = args[1];
+        if is_sigqueue && (signo == 0 || signo > SIG_MAX as u64) {
+            return Answer::Reply(0, E_INVAL);
+        }
         if pid_i < 0 {
             let pgid = (pid_i as i64).unsigned_abs() as u32;
             return kill_group_answer(k, vfs, caller, &rows, pgid, signo,
-                                     caller_sig);
+                                     sig_payload, caller_sig);
         }
         if pid_i == 0 {
             let pgid = match rows[caller] {
@@ -4539,7 +4645,7 @@ fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
                 None => 0,
             };
             return kill_group_answer(k, vfs, caller, &rows, pgid, signo,
-                                     caller_sig);
+                                     sig_payload, caller_sig);
         }
         let mut t = match_kill_target(&rows, pid_i as u32);
         if t.is_none() && caller_sig.tid != 0
@@ -4552,13 +4658,17 @@ fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
             None => return Answer::Reply(0, E_TARGET),
         };
         if target == caller {
-            return sig_self_deliver(caller_sig, signo);
+            return sig_self_deliver(caller_sig, signo, sig_payload);
         }
-        return Answer::Reply(0, apply_cross_signal(k, vfs, target, signo));
+        return Answer::Reply(0, apply_cross_signal(k, vfs, target, signo,
+                                                   sig_payload));
     }
     let tgid_i = args[0] as u32 as i32;
     let tid_i = args[1] as u32 as i32;
     let signo = args[2];
+    if is_sigqueue && (signo == 0 || signo > SIG_MAX as u64) {
+        return Answer::Reply(0, E_INVAL);
+    }
     let mut t = if tgid_i <= 0 || tid_i <= 0 {
         None
     } else {
@@ -4575,9 +4685,9 @@ fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
         None => return Answer::Reply(0, E_TARGET),
     };
     if target == caller {
-        return sig_self_deliver(caller_sig, signo);
+        return sig_self_deliver(caller_sig, signo, sig_payload);
     }
-    Answer::Reply(0, apply_cross_signal(k, vfs, target, signo))
+    Answer::Reply(0, apply_cross_signal(k, vfs, target, signo, sig_payload))
 }
 
 pub fn service<K: Kernel, A: BufferAlloc>(
@@ -5045,8 +5155,9 @@ pub fn service<K: Kernel, A: BufferAlloc>(
          * module, so the fd class's read arm cannot stay kernel-side
          * (its data crosses back as the reply's payload, count-truth). */
         let old_mtop = tasks()[i].brk_mtop;
-        let mut ans = if num == LINUX_KILL || num == LINUX_TGKILL {
-            kill_tgkill_answer(k, vfs, i, num, &args, &mut sigstate)
+        let mut ans = if num == LINUX_KILL || num == LINUX_TGKILL
+            || num == LINUX_RT_SIGQUEUEINFO || num == LINUX_RT_TGSIGQUEUEINFO {
+            kill_tgkill_answer(k, vfs, i, num, &args, payload, &mut sigstate)
         } else {
           match num {
             /* M1: the network class's eight numbers route to their own
@@ -5229,7 +5340,9 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     off = push_bytes(&mut ex, off, b"\n");
                     enosys_log(num as u32, &name_buf[..nlen], &ex[..off]);
                 } else if num == LINUX_TKILL || num == LINUX_KILL
-                          || num == LINUX_TGKILL {
+                          || num == LINUX_TGKILL
+                          || num == LINUX_RT_SIGQUEUEINFO
+                          || num == LINUX_RT_TGSIGQUEUEINFO {
                     /* tkill's SIG rides its line (increment 14): WHICH
                      * signal was asked for is the fact the pending →
                      * unblock flow later cashes in — read off the line,
@@ -5237,7 +5350,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                      * existence probe (sig 0) prints itself as itself.
                      * kill carries the signal in args[1], tgkill in args[2]. */
                     let mut ex = [0u8; 32];
-                    let signo = if num == LINUX_TGKILL { args[2] } else { args[1] };
+                    let signo = if num == LINUX_TGKILL
+                        || num == LINUX_RT_TGSIGQUEUEINFO { args[2] } else { args[1] };
                     let n = fmt_sig_line(&mut ex, b" ok sig=", signo, b"\n");
                     enosys_log(num as u32, &name_buf[..nlen], &ex[..n]);
                 } else {
@@ -5954,6 +6068,16 @@ mod tests {
         a[1] = 0; /* NULL act/set: the plain 72-byte description */
         assert_eq!(expected_req_len(LINUX_RT_SIGACTION, &a), 72);
         assert_eq!(expected_req_len(LINUX_TKILL, &a), 72);
+        a[2] = 0x2000;
+        assert_eq!(expected_req_len(LINUX_RT_SIGQUEUEINFO, &a),
+                   72 + SIGINFO_BYTES);
+        a[2] = 0;
+        assert_eq!(expected_req_len(LINUX_RT_SIGQUEUEINFO, &a), 72);
+        a[3] = 0x3000;
+        assert_eq!(expected_req_len(LINUX_RT_TGSIGQUEUEINFO, &a),
+                   72 + SIGINFO_BYTES);
+        a[3] = 0;
+        assert_eq!(expected_req_len(LINUX_RT_TGSIGQUEUEINFO, &a), 72);
         assert_eq!(expected_req_len(999, &a), 72);
     }
 
@@ -6363,6 +6487,56 @@ mod tests {
         sig_keep_pending_mask(&mut cap, 0);
         assert_eq!(cap.pending & rt_bit, 0);
         assert_eq!(cap.rt_count[RT as usize], 0);
+        assert_eq!(cap.rt_payload[sig_rt_index(RT)][0].value, 0,
+                   "discarding the pending mask drops the queued payload");
+    }
+
+    #[test]
+    fn real_time_payloads_queue_fifo_and_frame_carries_siginfo() {
+        const RT: u64 = 32;
+        let rt_bit = 1u64 << (RT - 1);
+        let mut sig = fresh();
+        sig.act[RT as usize] = [0x401000, SIG_SA_SIGINFO | SIG_SA_NODEFER, 0, 0x402000];
+        sig.mask = rt_bit; /* queue three distinct payloads while blocked */
+        let payloads = [
+            SigPayload { code: -1, pid: 77, value: 0x1111_2222_3333_4444 },
+            SigPayload { code: -1, pid: 77, value: 0x5555_6666_7777_8888 },
+            SigPayload { code: -1, pid: 77, value: 0x9999_aaaa_bbbb_cccc },
+        ];
+        for p in payloads {
+            assert!(sig_add_pending_with_payload(&mut sig, RT, p));
+        }
+        assert_eq!(sig.rt_count[RT as usize], 3);
+        assert_eq!(sig_front_payload(&sig, RT).value, payloads[0].value);
+        sig.mask = 0;
+        for (i, p) in payloads.into_iter().enumerate() {
+            let frame = pending_handler_frame(&mut sig, RT)
+                .expect("queued payload must build a frame");
+            assert_eq!(read_u64(&frame, 4) as u32 as i32, -1,
+                       "si_code reaches the frame");
+            assert_eq!(read_u64(&frame, 80) as u32, 77,
+                       "si_pid reaches the frame");
+            assert_eq!(read_u64(&frame, 84) as u32, 0,
+                       "si_uid is the shim's root identity");
+            assert_eq!(read_u64(&frame, 88), p.value,
+                       "payload {} keeps FIFO order", i);
+            assert_eq!(sig.rt_count[RT as usize], 3 - (i as u8) - 1);
+        }
+        assert!(pending_handler_frame(&mut sig, RT).is_none());
+        assert_eq!(sig_front_payload(&sig, RT).value, 0);
+
+        /* Decode the 128-byte user siginfo_t: si_code at 8, si_value at 24. */
+        let mut info = [0u8; SIGINFO_BYTES];
+        info[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        info[24..32].copy_from_slice(&0xdead_beef_cafe_1234u64.to_le_bytes());
+        let p = sigqueue_payload(&info).expect("SI_QUEUE siginfo decodes");
+        assert_eq!(p.code, -1);
+        assert_eq!(p.value, 0xdead_beef_cafe_1234);
+        info[8..12].copy_from_slice(&0i32.to_le_bytes());
+        assert_eq!(sigqueue_payload(&info), Err(E_PERM));
+        info[8..12].copy_from_slice(&(-6i32).to_le_bytes());
+        assert_eq!(sigqueue_payload(&info), Err(E_PERM));
+        assert_eq!(sigqueue_payload(&info[..SIGINFO_BYTES - 1]), Err(E_INVAL));
     }
 
     #[test]

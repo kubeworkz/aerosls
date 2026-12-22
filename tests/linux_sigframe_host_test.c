@@ -165,6 +165,19 @@ int main(void)
           *(uint32_t *)(frame + LINUX_SIGFRAME_INFO + 8) == spec.code &&
           *(uint64_t *)(frame + LINUX_SIGFRAME_INFO + 16) == spec.addr,
           "siginfo carries si_signo, si_code and si_addr at 0/8/16 — a SIGSEGV handler that reads si_addr is how a real crash reporter runs");
+    spec = base_spec();
+    spec.signo = 32;
+    spec.code = -1;              /* SI_QUEUE */
+    spec.si_pid = 77u;
+    spec.si_uid = 0u;
+    spec.si_value = 0x1122334455667788ULL;
+    (void)linux_sig_frame_build(frame, (uint32_t)LINUX_SIGFRAME_SIZE, &spec,
+                                &entry, &entry_mask);
+    CHECK(*(int32_t *)(frame + LINUX_SIGFRAME_INFO + 8) == -1 &&
+          *(uint32_t *)(frame + LINUX_SIGFRAME_INFO + 16) == 77u &&
+          *(uint32_t *)(frame + LINUX_SIGFRAME_INFO + 20) == 0u &&
+          *(uint64_t *)(frame + LINUX_SIGFRAME_INFO + 24) == 0x1122334455667788ULL,
+          "a queued SI_QUEUE frame carries si_pid/si_uid/si_value at 16/20/24");
 
     /* ─── The mask: blocked | sa_mask | the signal itself ──────────────── */
     CHECK((entry_mask & (1ull << (spec.signo - 1))) != 0,

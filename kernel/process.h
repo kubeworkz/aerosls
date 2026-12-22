@@ -563,12 +563,12 @@ struct ProcessDescriptor {
 /* P1-E async SIGCHLD: the sidecar asks the kernel to wake a parent blocked
  * in futex and enter it at the handler frame. 333 is the next free SLS
  * number after SYS_SLS_WALL_SECS (332). The request carries the target pid
- * and the same 80-byte LinuxSigDeliverReq the tkill reply uses. */
+ * and the same 96-byte LinuxSigDeliverReq the tkill reply uses. */
 #define SYS_SLS_LINUX_SIG_FUTEX    333
 struct SLSLinuxSigFutexRequest {
     uint32_t pid;
     uint32_t pad;
-    uint8_t  frame[80];
+    uint8_t  frame[LINUX_SIGDELIVER_BYTES];
 };
 
 // Seed Kernel Phase 1 (two-party verification): the child resolves its

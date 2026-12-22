@@ -163,6 +163,7 @@ int main(void)
         { 104, LSC_LOCAL, "getgid" },
         { 107, LSC_LOCAL, "geteuid" },
         { 108, LSC_LOCAL, "getegid" },
+        { 129, LSC_SIG,   "rt_sigqueueinfo" },
         { 131, LSC_SIG,   "sigaltstack" },
         { 158, LSC_MSR,   "arch_prctl" },
         { 186, LSC_TASK,  "gettid" },
@@ -184,6 +185,7 @@ int main(void)
         { 281, LSC_FD,    "epoll_pwait" },
         { 290, LSC_FD,    "eventfd2" },
         { 291, LSC_FD,    "epoll_create1" },
+        { 297, LSC_SIG,   "rt_tgsigqueueinfo" },
         { 302, LSC_LOCAL, "prlimit64" },
         { 318, LSC_LOCAL, "getrandom" },
         { 334, LSC_LOCAL, "rseq" },
@@ -237,7 +239,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

@@ -1136,6 +1136,24 @@ int main(void)
               "a number outside the sig class plans nothing and refuses "
               "      nothing — the plan is total over the number space");
 
+        memset(a, 0, sizeof a);
+        a[2] = 0x00007FFFFFFFE400ULL;
+        p = linux_sig_copy_plan(LINUX_RT_SIGQUEUEINFO, a);
+        CHECK(p.refuse == 0 && p.src == a[2] && p.len == LINUX_SIGINFO_BYTES,
+              "rt_sigqueueinfo plans its 128-byte siginfo_t from args[2]");
+        a[3] = 0x00007FFFFFFFE500ULL;
+        p = linux_sig_copy_plan(LINUX_RT_TGSIGQUEUEINFO, a);
+        CHECK(p.refuse == 0 && p.src == a[3] && p.len == LINUX_SIGINFO_BYTES,
+              "rt_tgsigqueueinfo plans its 128-byte siginfo_t from args[3]");
+        a[2] = 0;
+        p = linux_sig_copy_plan(LINUX_RT_SIGQUEUEINFO, a);
+        CHECK(p.refuse == -LINUX_EFAULT && p.len == 0,
+              "a NULL siginfo_t is -EFAULT before post (Linux requires one)");
+        a[2] = 0xFFFF800000000000ULL;
+        p = linux_sig_copy_plan(LINUX_RT_SIGQUEUEINFO, a);
+        CHECK(p.refuse == -LINUX_EFAULT,
+              "a non-canonical siginfo_t is refused before post");
+
         p = linux_sig_copy_plan(LINUX_RT_SIGACTION, NULL);
         CHECK(p.src == 0 && p.len == 0 && p.refuse == 0,
               "a NULL args array is the zero plan — total, no fault");
@@ -1748,12 +1766,20 @@ int main(void)
             uint64_t sa[6] = { 0, 0, 0, 0, 0, 0 };
             struct LinuxFdReplyPlan kp = linux_fd_reply_plan(LINUX_KILL, sa);
             struct LinuxFdReplyPlan tp = linux_fd_reply_plan(LINUX_TGKILL, sa);
+            struct LinuxFdReplyPlan qp =
+                linux_fd_reply_plan(LINUX_RT_SIGQUEUEINFO, sa);
+            struct LinuxFdReplyPlan rp =
+                linux_fd_reply_plan(LINUX_RT_TGSIGQUEUEINFO, sa);
             CHECK(kp.kind == LINUX_STAGE_SIGFRAME &&
                   kp.len == LINUX_SIGDELIVER_BYTES && kp.dst == 0 &&
                   tp.kind == LINUX_STAGE_SIGFRAME &&
-                  tp.len == LINUX_SIGDELIVER_BYTES && tp.dst == 0,
-                  "kill/tgkill stage the same 80-byte SIGFRAME delivery bound\n"
-                  "      as tkill, with no user destination (increment 38)\n");
+                  tp.len == LINUX_SIGDELIVER_BYTES && tp.dst == 0 &&
+                  qp.kind == LINUX_STAGE_SIGFRAME &&
+                  qp.len == LINUX_SIGDELIVER_BYTES && qp.dst == 0 &&
+                  rp.kind == LINUX_STAGE_SIGFRAME &&
+                  rp.len == LINUX_SIGDELIVER_BYTES && rp.dst == 0,
+                  "kill/tgkill and both sigqueueinfo numbers stage the same\n"
+                  "      96-byte SIGFRAME delivery bound with no user destination\n");
         }
         CHECK(linux_reply_zero_ok(LINUX_READ) == 1 &&
               linux_reply_zero_ok(LINUX_GETDENTS64) == 1 &&
@@ -1769,6 +1795,12 @@ int main(void)
               linux_reply_shape_ok(LINUX_TGKILL, 0, LINUX_SIGDELIVER_BYTES) == 1 &&
               linux_reply_shape_ok(LINUX_KILL, 0, LINUX_SIGDELIVER_BYTES - 1) == 0 &&
               linux_reply_shape_ok(LINUX_TGKILL, 0, LINUX_SIGDELIVER_BYTES + 1) == 0 &&
+              linux_reply_zero_ok(LINUX_RT_SIGQUEUEINFO) == 1 &&
+              linux_reply_zero_ok(LINUX_RT_TGSIGQUEUEINFO) == 1 &&
+              linux_reply_shape_ok(LINUX_RT_SIGQUEUEINFO, 0,
+                                   LINUX_SIGDELIVER_BYTES) == 1 &&
+              linux_reply_shape_ok(LINUX_RT_TGSIGQUEUEINFO, 0,
+                                   LINUX_SIGDELIVER_BYTES - 1) == 0 &&
               linux_reply_zero_ok(LINUX_STAT) == 0 &&
               linux_reply_zero_ok(LINUX_CLOCK_GETTIME) == 0 &&
               linux_reply_zero_ok(LINUX_RT_SIGACTION) == 0,

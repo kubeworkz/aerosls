@@ -765,7 +765,7 @@ sidecar deliberately still owed. What exists now:
   takes exactly the path it always took.
 
 **Host test** (`tests/linux_personality_host_test.c`, 19 checks at
-increment 2; 285 `CHECK` sites today): the predicate's truth table including
+increment 2; 289 `CHECK` sites today): the predicate's truth table including
 the "an unrecognised personality intercepts nothing" case (§10.3's
 inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
@@ -4093,7 +4093,7 @@ it fails in the handler rather than here.
   **no delivery** — nothing writes a user stack, touches CR2 or hooks
   return-to-user, and `rt_sigreturn`'s table row stays absent until a real
   census run (increment 27) rather than being added on belief.
-- **Evidence**: `tests/linux_sigframe_host_test.c` (70 `CHECK` sites: offsets as
+- **Evidence**: `tests/linux_sigframe_host_test.c` (71 `CHECK` sites: offsets as
   literals, the entry shape, `cs` both ways, altstack plus its disabled/tiny
   fallbacks, the mask with and without `SA_NODEFER`, the build/restore round
   trip, the EINTR/`SA_RESTART` split, and the deliberate-absence assertion);
@@ -5020,7 +5020,7 @@ the sidecar answers the reveal, and the two must not be swapped.
 
 **What stays open.** The nested-delivery limit from §10.28 is unchanged (a
 delivery inside a trap handler still nests two frames), and `pending` is
-still a bitmask; increment 38 adds `kill`/`tgkill` as producers beside `tkill`, increment 39 resolves another task row (child or sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` targets (negative pid and pid 0) through inherited pgids, and increment 41 adds bounded real-time queueing while full siginfo payload queueing stays open.
+still a bitmask; increment 38 adds `kill`/`tgkill` as producers beside `tkill`, increment 39 resolves another task row (child or sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` targets (negative pid and pid 0) through inherited pgids, and increment 41 adds bounded real-time queueing, and increment 42 adds `rt_sigqueueinfo`/`rt_tgsigqueueinfo` with per-instance siginfo payload queueing (si_code, sender pid, si_value) for signals 32..=64; standard signals still collapse and si_uid is the shim's root identity.
 
 **Evidence.** `tests/linux_sig_mask_host_test.c` (39 checks then — 22 from
 §10.28, 17 here): the reveal predicate both ways, the live arm's own numbers
@@ -5030,7 +5030,7 @@ a foreign `how` writing neither output, and the tag being one number for both
 ends. Clause **AD** pins the crossing and its order (the stage is armed
 before the describe, the commit sits after the payload copy, the sidecar's
 file has exactly ONE `sig.mask = new_mask;`, which is the ordinary arm's).
-`tests/linux_personality_host_test.c` (249 checks in that run; 285
+`tests/linux_personality_host_test.c` (249 checks in that run; 289
 `CHECK` sites today) carries the prerequisite
 the arm needed: tkill's three payloadless successes are 0-byte successes
 alongside read and getdents64, while a staged struct number still refuses
@@ -5622,7 +5622,7 @@ The sidecar shares one `sig_self_deliver` ladder across `tkill`, `kill` and
 ESRCH rather than silently re-targeting the sender. Handler delivery, blocked
 pending, ignored signals, default kills and existence probes behave exactly
 as `tkill` does. Other-process signaling and process groups landed later
-(increments 39 and 40); real-time queueing landed at increment 41.
+(increments 39 and 40); real-time queueing landed at increment 41 and per-instance siginfo payloads at increment 42.
 
 **Tests.** The sidecar unit test
 `kill_and_tgkill_self_target_share_tkill_delivery` drives self probes, other
@@ -5656,7 +5656,7 @@ reply; the target's frame never comes back on the sender's channel. A
 pending handler on a parked read/poll is now delivered for any signal, not
 only SIGCHLD. At increment 39 the limits were threads sharing one task row
 and one recorded `sig.tid`, with real-time signals still collapsed to one
-pending bit; increment 41 adds the bounded real-time queue below.
+pending bit; increment 41 adds the bounded real-time queue below, and increment 42 adds a per-instance siginfo payload to each queued instance.
 
 **Tests.** Sidecar unit test
 `kill_and_tgkill_target_child_and_sibling_rows` resolves a child row and a
@@ -5745,6 +5745,48 @@ times, `XRTQ-DONE-OK`, `XRTQ-WAIT-OK`, and markers 433–436 absent. The
 restore count now also includes the exec probe's two witnessed SIGCHLD
 handler returns, because the longer queue flow lets those restores land
 before the transcript is copied.
+
+### 10.37 E7 increment 42 — per-instance siginfo payload queueing
+
+**What landed.** `rt_sigqueueinfo` (129) and `rt_tgsigqueueinfo` (297) join
+the signal class and the syscall table. The kernel's sig copy plan copies the
+caller's 128-byte `siginfo_t` behind the request header (`args[2]` for 129,
+`args[3]` for 297), refusing a NULL or non-canonical span `-EFAULT` at the
+first trap; both numbers share the signal-delivery reply plan and accept
+either a zero-byte success or the now 96-byte `LINUX_STAGE_SIGFRAME` reply.
+`struct LinuxSigDeliverReq` grows `si_pid`, `si_uid` and `si_value` at offsets
+80/84/88; the frame builder writes the non-fault `_kill`/`_rt` union at
+`LINUX_SIGFRAME_INFO` +16/+20/+24 (fault codes still write `si_addr` at +16).
+`SigState` keeps a FIFO `rt_payload[33][16]` beside `rt_count[65]`; each
+queued RT instance stores `si_code`, sender pid and `si_value`, and
+`sig_front_payload` feeds the oldest entry into `sig_frame_bytes` when the
+next handler frame is built. Sending uses the same kill/tgkill target paths,
+so 129 accepts single-process and process-group targets, 297 targets a
+(tgid, tid) row, and self delivery keeps its existing ladder. The sidecar
+rejects `si_code >= 0` or `si_code == SI_TKILL` with `EPERM`, fills `si_pid`
+from the sender's handled pid, and reports `si_uid = 0` because this shim's
+single identity is root (`getuid` returns 0). The bounded queue still answers
+`EAGAIN` at 16 outstanding instances; standard signals still collapse to one
+pending bit and carry no per-instance payload.
+
+**Tests.** Sidecar unit test
+`real_time_payloads_queue_fifo_and_frame_carries_siginfo` queues three
+distinct payloads behind a blocked SIGRT 32, drains them in FIFO order and
+checks `si_code`/`si_pid`/`si_uid`/`si_value` in each 96-byte request, plus
+the 128-byte siginfo decoder's `EPERM`/`EINVAL` refusals. Host tests update
+the syscall table (87 passed), delivery decode/encode (49 passed), frame
+builder non-fault union (71 passed) and personality plan/shape/copy checks
+(296 passed). Guard clause R4 pins the payload helpers.
+
+**Live probe.** `fixtures/e7_linux_probe.S` installs SIGRT 32 with
+`SA_SIGINFO`, forks the polling child and sends three
+`rt_tgsigqueueinfo(child, child, 32, info)` calls carrying distinct
+`si_value` payloads and `si_code = SI_QUEUE (-1)`. The handler checks
+`si_signo`, `si_code` and `si_value`, writes `XRTQ-P1/P2/P3-OK` in order and
+the existing `XRTQ-HAND-OK`; a mismatch writes `XRTQ-PAYLOAD-BAD`.
+`tests/linux_signal_probe_check.sh` requires all three payload markers in
+FIFO order, `XRTQ-PAYLOAD-BAD` absent, the existing `XRTQ-DONE-OK` and
+`XRTQ-WAIT-OK`, and markers 433–436 absent.
 
 ## 11. Open questions for review
 
@@ -5851,7 +5893,7 @@ Everything this document asserts about the tree, with its source:
 | No console-input state, so a WAITING `poll` cannot answer | a timed `poll` (census ×1) and a read on an empty buffer would either refuse by name or spin the caller's own loop | **LANDED** — increments 23–24: buffered reads plus the pending `Answer::ReadWait`; poll's array IN/OUT plans, `poll_scan`, `Answer::PollWait` with a real deadline (`SYS_SLS_NOW_NS` 329, `next_wait_ns`), and revents rewritten on every reply; guard clause S (§10.13's poll coda) |
 | No row for syscalls real runtimes call: `pipe`/`pipe2` 22/293, `dup`/`dup2` 32/33, `nanosleep`/`clock_nanosleep` 35/230, `socketpair` 53, `sendmsg`/`recvmsg` 46/47, `getsockname`/`getsockopt`/`setsockopt` 51/55/54, `uname` 63, `gettimeofday` 96, `getppid` 110 — every one of them `LSC_UNKNOWN`, refused by name with a single serial line | a runtime that calls past the census's 26 numbers (nearly all of libc's better half: `pipe`, `gettimeofday`, `uname`) stops at the first such call rather than running | **OPEN, partly closed**: the Python candidate's census (`tools/linux_python_candidate_syscall_census.txt`) closed ten numbers this row used to list — `fstat` 5, `ioctl` 16, `readv` 19, `getcwd` 79, `readlink` 89 and `getuid`/`getgid`/`geteuid`/`getegid`/`getrandom` 102/104/107/108/318 — and their **arms and reply plans landed**: each is a row in `kernel/linux_abi.c` (`LSC_FD` for the file class and path calls, `LSC_LOCAL` for credentials and entropy, which the sidecar owns), with its reply plan there and its routing and answer in `user/sidecar/src/linux.rs`; each is checked in `tests/linux_syscall_table_host_test.c`'s `want[]` and length clause, and the plans and arms are pinned by `tests/linux_personality_host_test.c` (the termios bytes, the `fstat` mode, the count-truth shape rules, the `readv` iovec staging, the `getrandom` flags and zero-length path) and by the sidecar's unit tests. A boot probe (`user/sidecar/fixtures/e7_abi_rows_probe.S`, `tests/linux_abi_rows_probe_check.sh`) measured them live in one committed serial (`evidence/linux_abi_rows_probe_boot.log`). **Named limits:** `ioctl` serves only `TCGETS` on the console; `readv` stages one iovec; `readlink` cannot return a target (the VFS has no symlinks, so it answers `ENOENT`/`EINVAL`); `getrandom` fills from a seeded PRNG, not an entropy source. The rest stay OPEN: the table is the census's, not a wish list, so closing a number starts with a `strace` run over a binary that makes it, then a row plus the length clause, then a boot fixture under `user/sidecar/fixtures/` that calls it and a committed serial showing the answer |
 | Rows present but narrowed: `epoll_pwait` has no event source behind it (the zero-timeout probe answers 0, a blocking wait is refused), `fcntl` answers four commands, `futex` only `WAIT`/`WAKE` with the private flag and a relative timeout, `mprotect` refuses W\|X, `open` refuses unknown flags and kinds, `arch_prctl` refuses any command but `SET_FS` | a program that assumes `epoll` wakes it, uses `F_DUPFD`, or needs PI/requeue futexes is answered by name instead of working | **OPEN** — each shape is its own increment with its own tooth: `tests/linux_futex_host_test.c` for the futex shapes, `tests/linux_personality_host_test.c` and `tests/linux_syscall_table_host_test.c` for the memory and table refusals, `user/sidecar/src/linux.rs`'s `answer_event` tests for epoll's replies, and a boot arm in `tests/e7_gate_check.sh` or a sidecar fixture showing the new shape answered; the refused shapes' serial lines are already pinned and must keep reddening where they still apply |
-| Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), no full `siginfo` payload queueing (`SigState.pending` is a 64-bit mask for standard signals, increment 38 added `kill`/`tgkill` rows, increment 39 resolves another task row (child/sibling) by pid or tgid/tid, and increment 40 resolves process-group `kill` (negative pid and pid 0) through inherited pgids, and increment 41 adds bounded real-time queueing (16 instances per signal 32..=64) with live boot proof for parent-to-child, sibling-to-sibling, group-to-two-children and three queued SIGRT 32 deliveries — full siginfo payload queueing stays open), the legacy FXSAVE `fpstate` is present and restored (increment 37; AVX/xsave and per-task XMM switching are still open), no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path still never runs (no async preemption); another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; increment 37 added a live XMM-clobber restore check (marker 413) and host FXSAVE round-trip tests in `tests/linux_sigframe_host_test.c`, increment 38 added `kill`/`tgkill` rows, increment 39 added cross-task child/sibling targeting, and increment 40 added process-group `kill` (negative pid and pid 0, inherited pgids), and increment 41 added bounded real-time queueing (16 instances per signal 32..=64) with host/unit tests and a live boot probe check (parent-to-child, sibling-to-sibling, group-to-two-children and three queued SIGRT 32 deliveries), but full siginfo payload queueing is not, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
+| Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), no per-instance `siginfo` payloads for standard signals (`SigState.pending` is a 64-bit mask for standard signals; increment 38 added `kill`/`tgkill` rows, increment 39 resolves another task row (child/sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` (negative pid and pid 0) through inherited pgids, increment 41 adds bounded real-time queueing (16 instances per signal 32..=64), and increment 42 adds `rt_sigqueueinfo`/`rt_tgsigqueueinfo` with per-instance si_code/sender-pid/si_value payloads, sender root si_uid and live FIFO proof for three queued SIGRT 32 instances), the legacy FXSAVE `fpstate` is present and restored (increment 37; AVX/xsave and per-task XMM switching are still open), no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path still never runs (no async preemption); another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; increment 37 added a live XMM-clobber restore check (marker 413) and host FXSAVE round-trip tests in `tests/linux_sigframe_host_test.c`, increment 38 added `kill`/`tgkill` rows, increment 39 added cross-task child/sibling targeting, increment 40 added process-group `kill`, increment 41 added bounded real-time queueing and increment 42 added per-instance siginfo payload queueing with host/unit tests and a live FIFO boot probe check, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
 | No vDSO, by decision (§5.5): the auxv carries no `AT_SYSINFO_EHDR` and no vDSO image is mapped, so `clock_gettime` (228) is a real trap | every clock read pays a trap and a sidecar round trip; a libc that assumes the vDSO page must fall back (musl does, so this is a cost, not a wall) | **ACCEPTED, named rather than tracked as a defect** — the proof is `tools/linux_syscall_census_novdso.txt` compared row for row by `tests/linux_abi_census_check.sh`; reopening it means mapping a vDSO image and supplying `AT_SYSINFO_EHDR`, and the closer is a census of the same binary in which 228 no longer appears because `clock_gettime` resolved in the page |
 | No namespaces of any kind: no PID, UTS, mount, net, user or IPC namespace, no `/proc`, and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **OPEN, out of scope by name (P1-E)** — the closer needs three parts: `set_tid` acceptance with a per-group PID space in `kernel/linux_thread.c`, a `/proc` provider behind the fd class, and a fixture that reads `/proc/self/stat` and gets its own group's identity; the host half starts in `tests/linux_clone_host_test.c` (the refusal is already pinned there) and the boot half needs that fixture's committed serial |
 | Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, a pair is not reclaimed until the group is destroyed, and the six shared clone flags are all-or-nothing | a workable pool is refused or degraded: a 13th thread forwards on the group pair (the logged `DEGRADED` arm), and a per-bit clone request is refused although the group already shares that state | **OPEN** — three fixtures close three halves: `tests/linux_clone_host_test.c` plus a `user/sidecar/fixtures/e7_thread_probe.S`-shaped boot requesting a subset of the six flags (per-bit acceptance), a `>8`-member clone fixture with `PROC_MAX`'s budget stated beside the raised cap, and a 13-pair fixture that exercises the drop line; each limit moves only with its own committed run, never by enlarging an array |

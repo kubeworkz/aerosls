@@ -866,16 +866,17 @@ _start:
     mov     $1, %eax
     syscall
 
-    /* Real-time queue: install SIGRT 32 -> .Lrtq_handler returning via the
-     * restorer, fork one child that polls three times, and send
-     * tgkill(child, child, 32) three times. The first delivery enters the
-     * handler; the next two queue behind the auto-blocked signal. After each
-     * rt_sigreturn the child writes SIGRET-OK and parks again, draining one
-     * queued instance per handler entry. The flow still runs inside the
-     * group flow's r12-r14 save, so the soft-page tail keeps its r13. */
+    /* Real-time queue: install SIGRT 32 -> .Lrtq_handler (SA_SIGINFO)
+     * returning via the restorer, fork one child that polls three times, and
+     * send rt_tgsigqueueinfo(child, child, 32, info) three times with
+     * distinct si_value payloads. Each handler entry checks si_code and
+     * si_value and writes XRTQ-P1/P2/P3-OK in FIFO order. A 160-byte local
+     * frame holds the act and the 128-byte siginfo_t without touching the
+     * group flow's saved r12-r14. */
+    sub     $160, %rsp
     lea     .Lrtq_handler(%rip), %rax
     mov     %rax, 0(%rsp)
-    movq    $0, 8(%rsp)
+    movq    $4, 8(%rsp)               /* SA_SIGINFO */
     movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
     mov     %rax, 24(%rsp)
@@ -895,43 +896,75 @@ _start:
     jz      .Lrtq_child
     mov     %rax, %r12
 
-    mov     $234, %eax                /* tgkill(child, child, 32) x3 */
+    /* Zero the 128-byte siginfo_t at 32(%rsp), then fill si_signo=32,
+     * si_code=SI_QUEUE(-1), and a per-instance si_value before each send. */
+    xor     %eax, %eax
+    mov     %rax, 32(%rsp)
+    mov     %rax, 40(%rsp)
+    mov     %rax, 48(%rsp)
+    mov     %rax, 56(%rsp)
+    mov     %rax, 64(%rsp)
+    mov     %rax, 72(%rsp)
+    mov     %rax, 80(%rsp)
+    mov     %rax, 88(%rsp)
+    mov     %rax, 96(%rsp)
+    mov     %rax, 104(%rsp)
+    mov     %rax, 112(%rsp)
+    mov     %rax, 120(%rsp)
+    mov     %rax, 128(%rsp)
+    mov     %rax, 136(%rsp)
+    mov     %rax, 144(%rsp)
+    mov     %rax, 152(%rsp)
+    movl    $32, 32(%rsp)
+    movl    $-1, 40(%rsp)
+
+    movabs  $0x1111111122222222, %rax
+    mov     %rax, 56(%rsp)
+    mov     $297, %eax
     mov     %r12, %rdi
     mov     %r12, %rsi
     mov     $32, %edx
+    lea     32(%rsp), %r10
     syscall
     test    %rax, %rax
     jne     .Lrtq_send_bad
-    mov     $234, %eax
+    movabs  $0x3333333344444444, %rax
+    mov     %rax, 56(%rsp)
+    mov     $297, %eax
     mov     %r12, %rdi
     mov     %r12, %rsi
     mov     $32, %edx
+    lea     32(%rsp), %r10
     syscall
     test    %rax, %rax
     jne     .Lrtq_send_bad
-    mov     $234, %eax
+    movabs  $0x5555555566666666, %rax
+    mov     %rax, 56(%rsp)
+    mov     $297, %eax
     mov     %r12, %rdi
     mov     %r12, %rsi
     mov     $32, %edx
+    lea     32(%rsp), %r10
     syscall
     test    %rax, %rax
     jne     .Lrtq_send_bad
 
-    mov     $61, %eax                 /* wait4(child, rsp, 0, 0) */
+    mov     $61, %eax                 /* wait4(child, 32(%rsp), 0, 0) */
     mov     %r12, %rdi
-    mov     %rsp, %rsi
+    lea     32(%rsp), %rsi
     xor     %edx, %edx
     xor     %r10d, %r10d
     syscall
     cmp     %r12, %rax
     jne     .Lrtq_wait_bad
-    cmpl    $0, (%rsp)
+    cmpl    $0, 32(%rsp)
     jne     .Lrtq_wait_bad
     lea     .Lrtq_wait_msg(%rip), %rsi
     mov     $1, %edi
     mov     $.Lrtq_wait_end-.Lrtq_wait_msg, %edx
     mov     $1, %eax
     syscall
+    add     $160, %rsp
     pop     %r14
     pop     %r13
     pop     %r12
@@ -1161,6 +1194,53 @@ _start:
     jmp     .Lhang
 
 .Lrtq_handler:
+    /* SA_SIGINFO: rsi names the siginfo_t in the frame. Check si_signo,
+     * si_code=SI_QUEUE(-1) and the per-instance si_value, then write the
+     * matching XRTQ-Pn-OK marker before returning through .Lrestorer. */
+    cmpl    $32, 0(%rsi)
+    jne     .Lrtq_payload_bad
+    cmpl    $-1, 8(%rsi)
+    jne     .Lrtq_payload_bad
+    mov     24(%rsi), %rcx
+    movabs  $0x1111111122222222, %rax
+    cmp     %rax, %rcx
+    je      .Lrtq_h1
+    movabs  $0x3333333344444444, %rax
+    cmp     %rax, %rcx
+    je      .Lrtq_h2
+    movabs  $0x5555555566666666, %rax
+    cmp     %rax, %rcx
+    je      .Lrtq_h3
+    jmp     .Lrtq_payload_bad
+.Lrtq_h1:
+    lea     .Lrtq_p1_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_p1_end-.Lrtq_p1_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrtq_hand_ok
+.Lrtq_h2:
+    lea     .Lrtq_p2_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_p2_end-.Lrtq_p2_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrtq_hand_ok
+.Lrtq_h3:
+    lea     .Lrtq_p3_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_p3_end-.Lrtq_p3_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrtq_hand_ok
+.Lrtq_payload_bad:
+    lea     .Lrtq_bad_msg(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lrtq_bad_end-.Lrtq_bad_msg, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lrestorer
+.Lrtq_hand_ok:
     lea     .Lrtq_hand_msg(%rip), %rsi
     mov     $1, %edi
     mov     $.Lrtq_hand_end-.Lrtq_hand_msg, %edx
@@ -1236,6 +1316,22 @@ _start:
 .Lrtq_hand_msg:
     .ascii  "XRTQ-HAND-OK\n"
 .Lrtq_hand_end:
+
+.Lrtq_p1_msg:
+    .ascii  "XRTQ-P1-OK\n"
+.Lrtq_p1_end:
+
+.Lrtq_p2_msg:
+    .ascii  "XRTQ-P2-OK\n"
+.Lrtq_p2_end:
+
+.Lrtq_p3_msg:
+    .ascii  "XRTQ-P3-OK\n"
+.Lrtq_p3_end:
+
+.Lrtq_bad_msg:
+    .ascii  "XRTQ-PAYLOAD-BAD\n"
+.Lrtq_bad_end:
 
 .Lrtq_done_msg:
     .ascii  "XRTQ-DONE-OK\n"

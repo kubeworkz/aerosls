@@ -494,7 +494,7 @@ pub trait Kernel {
     /// and enter it at the handler frame (`SYS_SLS_LINUX_SIG_FUTEX`, 333).
     /// Returns true only when the kernel accepted the frame and woke the
     /// task. Default false, for fakes.
-    fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 80]) -> bool {
+    fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 96]) -> bool {
         let _ = (pid, frame);
         false
     }
@@ -518,7 +518,7 @@ mod abi {
     struct LinuxSigFutexReq {
         pid: u32,
         pad: u32,
-        frame: [u8; 80],
+        frame: [u8; 96],
     }
 
     #[repr(C)]
@@ -1528,9 +1528,9 @@ mod abi {
         if frame.is_null() {
             return 1;
         }
-        let mut req = LinuxSigFutexReq { pid, pad: 0, frame: [0u8; 80] };
+        let mut req = LinuxSigFutexReq { pid, pad: 0, frame: [0u8; 96] };
         unsafe {
-            core::ptr::copy_nonoverlapping(frame, req.frame.as_mut_ptr(), 80);
+            core::ptr::copy_nonoverlapping(frame, req.frame.as_mut_ptr(), 96);
             sls_syscall(SYS_LINUX_SIG_FUTEX,
                         &req as *const LinuxSigFutexReq as u64) as u32
         }
@@ -1877,7 +1877,7 @@ mod abi {
             k_proc_kill(pid)
         }
 
-        fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 80]) -> bool {
+        fn linux_sig_futex_deliver(&self, pid: u32, frame: &[u8; 96]) -> bool {
             k_linux_sig_futex_deliver(pid, frame.as_ptr()) == 0
         }
     }

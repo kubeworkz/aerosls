@@ -108,6 +108,9 @@ static void good_req(struct LinuxSigDeliverReq *r, uint32_t signo)
     r->alt_size  = 0;
     r->alt_flags = LINUX_SS_DISABLE;
     r->siginfo   = 0;
+    r->si_pid    = 77u;
+    r->si_uid    = 0u;
+    r->si_value  = 0x1122334455667788ULL;
 }
 
 static void encode(const struct LinuxSigDeliverReq *r, uint8_t *b)
@@ -139,6 +142,12 @@ static void encode(const struct LinuxSigDeliverReq *r, uint8_t *b)
     b[74] = (uint8_t)(g[2] >> 16); b[75] = (uint8_t)(g[2] >> 24);
     b[76] = (uint8_t)(g[3]); b[77] = (uint8_t)(g[3] >> 8);
     b[78] = (uint8_t)(g[3] >> 16); b[79] = (uint8_t)(g[3] >> 24);
+    b[80] = (uint8_t)(r->si_pid); b[81] = (uint8_t)(r->si_pid >> 8);
+    b[82] = (uint8_t)(r->si_pid >> 16); b[83] = (uint8_t)(r->si_pid >> 24);
+    b[84] = (uint8_t)(r->si_uid); b[85] = (uint8_t)(r->si_uid >> 8);
+    b[86] = (uint8_t)(r->si_uid >> 16); b[87] = (uint8_t)(r->si_uid >> 24);
+    for (i = 0; i < 8; i++)
+        b[88 + i] = (uint8_t)(r->si_value >> (i * 8));
 }
 
 static uint64_t get64_at(const uint8_t *p)
@@ -161,7 +170,7 @@ int main(void)
     uint64_t mask = 0, addr = 0;
     int r;
 
-    printf("── the request: 80 bytes, and not one more ─────────────────\n");
+    printf("── the request: 96 bytes, and not one more ─────────────────\n");
     {
         good_req(&req, 11u);
         encode(&req, bytes);
@@ -170,19 +179,21 @@ int main(void)
         CHECK(r == 0 &&
               back.signo == 11u && back.code == 1u &&
               back.handler == 0x401000ULL && back.restorer == 0x401200ULL &&
-              back.alt_flags == LINUX_SS_DISABLE && back.siginfo == 0u,
-              "a well-formed 80-byte answer decodes field for field — the\n"
+              back.alt_flags == LINUX_SS_DISABLE && back.siginfo == 0u &&
+              back.si_pid == 77u && back.si_uid == 0u &&
+              back.si_value == 0x1122334455667788ULL,
+              "a well-formed 96-byte answer decodes field for field — the\n"
               "      wire length and the struct length agree, which is what the\n"
               "      header's _Static_assert pins and this checks end to end");
 
         r = linux_sig_deliver_req_parse(bytes, LINUX_SIGDELIVER_BYTES - 1u, &back);
         CHECK(r == -LINUX_EINVAL,
-              "79 bytes is refused — a truncated answer is not an answer to\n"
+              "95 bytes is refused — a truncated answer is not an answer to\n"
               "      be repaired (the last word is the handler's arguments)");
 
         r = linux_sig_deliver_req_parse(bytes, LINUX_SIGDELIVER_BYTES + 1u, &back);
         CHECK(r == -LINUX_EINVAL,
-              "81 bytes is refused — a padded answer is a different message,\n"
+              "97 bytes is refused — a padded answer is a different message,\n"
               "      and guessing which end grew is not this kernel's job");
 
         good_req(&req, 0u);

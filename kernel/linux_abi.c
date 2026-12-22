@@ -222,6 +222,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 104, LSC_LOCAL,  0 },   /* getgid — the Python candidate's census */
     { 107, LSC_LOCAL,  0 },   /* geteuid — the Python candidate's census */
     { 108, LSC_LOCAL,  0 },   /* getegid — the Python candidate's census */
+    { 129, LSC_SIG,    0 },   /* rt_sigqueueinfo — siginfo payload queue (increment 42) */
     { 131, LSC_SIG,    0 },   /* sigaltstack — recorded, never delivered */
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
     { 186, LSC_TASK,   0 },   /* gettid — this descriptor's pid (TG-1 I2) */
@@ -250,6 +251,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
+    { 297, LSC_SIG,    0 },   /* rt_tgsigqueueinfo — thread-targeted sigqueue payload */
     { 302, LSC_LOCAL,  0 },   /* prlimit64 — M2: ld.so limit probe */
     { 318, LSC_LOCAL,  0 },   /* getrandom — sidecar entropy; the Python
                                * candidate's census measures it (musl's
@@ -559,6 +561,22 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num, const uint64_t args[6]
      * stack_t is the reply plan's job (linux_fd_reply_plan). */
     if (num == LINUX_SIGALTSTACK)
         return p;
+    if (num == LINUX_RT_SIGQUEUEINFO || num == LINUX_RT_TGSIGQUEUEINFO) {
+        if (!args) return p;
+        src = (num == LINUX_RT_SIGQUEUEINFO) ? args[2] : args[3];
+        if (src == 0) {
+            p.refuse = -LINUX_EFAULT;   /* Linux requires a siginfo_t */
+            return p;
+        }
+        p.src = src;
+        p.len = LINUX_SIGINFO_BYTES;
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX) {
+            p.refuse = -LINUX_EFAULT;
+        }
+        return p;
+    }
     if (num != LINUX_RT_SIGACTION && num != LINUX_RT_SIGPROCMASK)
         return p;   /* not a sig-class crossing */
     if (!args) return p;
@@ -1329,10 +1347,11 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.aux  = LINUX_WAIT_SIGINFO_BYTES;
         p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_TKILL || num == LINUX_KILL ||
-               num == LINUX_TGKILL) {
-        /* E7 increments 28/38: tkill, kill and tgkill answers can BE a
-         * delivery — the sidecar's 80-byte act request for a handler
-         * disposition. The plan stages a bound with NO user address
+               num == LINUX_TGKILL || num == LINUX_RT_SIGQUEUEINFO ||
+               num == LINUX_RT_TGSIGQUEUEINFO) {
+        /* E7 increments 28/38/42: tkill, kill, tgkill and the two
+         * sigqueueinfo numbers answer with a delivery — the sidecar's
+         * 96-byte act request for a handler disposition. The plan stages a bound with NO user address
          * (dst 0): the bytes are not owed to a pointer in the task, and
          * the deliver's SIGFRAME arm must not copy them anywhere. len is
          * the exact size, so the kernel's clamp and the sidecar's bound
@@ -1623,7 +1642,8 @@ int linux_reply_zero_ok(uint64_t num)
      * frame is still refused: that reply is 80 bytes and shape 2, where
      * linux_reply_shape_ok holds n to the exact bound. */
     if (num == LINUX_TKILL || num == LINUX_KILL ||
-        num == LINUX_TGKILL) return 1;
+        num == LINUX_TGKILL || num == LINUX_RT_SIGQUEUEINFO ||
+        num == LINUX_RT_TGSIGQUEUEINFO) return 1;
     /* wait4 with a NULL status pointer and waitid's WNOHANG no-child case
      * are successes that owe no bytes at the staged span. */
     if (num == LINUX_WAIT4 || num == LINUX_WAITID) return 1;
@@ -1685,7 +1705,8 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
      * sidecar never sent; a longer one is a message from a different
      * conversation — both refused before anything is built. */
     if (num == LINUX_TKILL || num == LINUX_KILL ||
-        num == LINUX_TGKILL)
+        num == LINUX_TGKILL || num == LINUX_RT_SIGQUEUEINFO ||
+        num == LINUX_RT_TGSIGQUEUEINFO)
         return ret == 0 && n == LINUX_SIGDELIVER_BYTES;
     if (num == LINUX_WAIT4)
         return n == 0 || n == LINUX_WAIT_STATUS_BYTES;
@@ -1844,6 +1865,9 @@ int linux_sig_deliver_req_parse(const uint8_t *bytes, uint32_t len,
     out->alt_size  = sig_get64(bytes + 64);
     out->alt_flags = sig_get32(bytes + 72);
     out->siginfo   = sig_get32(bytes + 76);
+    out->si_pid    = sig_get32(bytes + 80);
+    out->si_uid    = sig_get32(bytes + 84);
+    out->si_value  = sig_get64(bytes + 88);
 
     /* The frame builder repeats these two refusals; doing them here as well
      * means a decodable-but-unrunnable answer never reaches the write path
@@ -2074,6 +2098,9 @@ int linux_sig_deliver(uint64_t root, const struct LinuxSigDeliverReq *req,
     spec.alt_size  = req->alt_size;
     spec.alt_flags = req->alt_flags;
     spec.siginfo   = req->siginfo;
+    spec.si_pid    = req->si_pid;
+    spec.si_uid    = req->si_uid;
+    spec.si_value  = req->si_value;
     spec.regs      = *ctx;
 
     r = linux_sig_frame_build(frame, LINUX_SIGFRAME_SIZE, &spec,
@@ -2180,6 +2207,9 @@ int linux_fault_sig_plan(const struct LinuxFaultAct *act, uint64_t blocked,
     spec.alt_size  = 0;
     spec.alt_flags = LINUX_SS_DISABLE;
     spec.siginfo   = (act->flags & LINUX_SA_SIGINFO) ? 1u : 0u;
+    spec.si_pid    = 0u;
+    spec.si_uid    = 0u;
+    spec.si_value  = 0u;
     spec.regs      = *ctx;
 
     r = linux_sig_frame_build(frame, LINUX_SIGFRAME_SIZE, &spec,
@@ -2600,9 +2630,20 @@ int linux_sig_frame_build(uint8_t *buf, uint32_t cap,
     sig_put32(buf + LINUX_SIGFRAME_INFO + 0, spec->signo);  /* si_signo */
     sig_put32(buf + LINUX_SIGFRAME_INFO + 4, 0);            /* si_errno */
     sig_put32(buf + LINUX_SIGFRAME_INFO + 8, spec->code);   /* si_code  */
-    /* si_addr is the union's first member for the fault signals, 16 bytes
-     * in. Written unconditionally: a 0 there is "no address", not stale. */
-    sig_put64(buf + LINUX_SIGFRAME_INFO + 16, spec->addr);
+    if ((int32_t)spec->code > 0) {
+        /* si_addr is the union's first member for the fault signals, 16
+         * bytes in. Written unconditionally: a 0 there is "no address",
+         * not stale. */
+        sig_put64(buf + LINUX_SIGFRAME_INFO + 16, spec->addr);
+    } else {
+        /* Non-fault signals use the _kill/_rt union: si_pid at 16, si_uid
+         * at 20, and si_value at 24. A queued real-time instance carries
+         * the payload stored with that instance, so FIFO order and the
+         * value the sender chose survive repeated delivery. */
+        sig_put32(buf + LINUX_SIGFRAME_INFO + 16, spec->si_pid);
+        sig_put32(buf + LINUX_SIGFRAME_INFO + 20, spec->si_uid);
+        sig_put64(buf + LINUX_SIGFRAME_INFO + 24, spec->si_value);
+    }
 
     /* The handler's entry context: the interrupted registers, with rsp/rip
      * aimed at the frame and the handler, and the three arguments the ABI

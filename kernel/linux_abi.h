@@ -682,6 +682,11 @@ uint64_t linux_user_page_frame(uint64_t root, uint64_t va);
  * the same 80-byte delivery request as tkill when a handler runs. */
 #define LINUX_KILL           62u
 #define LINUX_TGKILL        234u
+/* E7 increment 42: the two siginfo-carrying signal producers. A 128-byte
+ * user siginfo_t rides the request header like rt_sigaction's act; the
+ * sidecar keeps one payload per queued real-time instance. */
+#define LINUX_RT_SIGQUEUEINFO    129u
+#define LINUX_RT_TGSIGQUEUEINFO  297u
 #define LINUX_STACK_T_BYTES  24u          /* kernel-ABI struct stack_t:
                                            * ss_sp u64, ss_flags i32 + pad,
                                            * ss_size u64                    */
@@ -1314,6 +1319,9 @@ struct LinuxSigFrameSpec {
     uint64_t alt_size;     /* sigaltstack.ss_size */
     uint32_t alt_flags;    /* sigaltstack.ss_flags */
     uint32_t siginfo;      /* 1 = SA_SIGINFO: the handler takes 3 args */
+    uint32_t si_pid;       /* si_pid for a non-fault (kill/queue) signal */
+    uint32_t si_uid;       /* si_uid for a non-fault (kill/queue) signal */
+    uint64_t si_value;     /* si_value for a queued real-time instance */
     struct LinuxSigRegs regs;   /* the interrupted context */
 };
 
@@ -1401,14 +1409,17 @@ struct LinuxSigDeliverReq {
     uint64_t alt_size;
     uint32_t alt_flags;
     uint32_t siginfo;    /* 1 = SA_SIGINFO */
+    uint32_t si_pid;     /* non-fault siginfo: sender pid */
+    uint32_t si_uid;     /* non-fault siginfo: sender uid (0 in this shim) */
+    uint64_t si_value;   /* non-fault siginfo: queued sigqueue payload */
 };
-#define LINUX_SIGDELIVER_BYTES 80u   /* 2 x u32 + 8 x u64 + 2 x u32 */
+#define LINUX_SIGDELIVER_BYTES 96u   /* 2 x u32 + 8 x u64 + 4 x u32 + u64 */
 _Static_assert(sizeof(struct LinuxSigDeliverReq) == LINUX_SIGDELIVER_BYTES,
                "the request's wire length is its struct length, so a decoder on one side and a struct on the other cannot differ by padding");
 /* P1-E async SIGCHLD: a sidecar-initiated delivery rides on a parked
- * forward's reply (poll/read/wait) whose normal plan has no 80-byte stage.
+ * forward's reply (poll/read/wait) whose normal plan has no delivery stage.
  * The reply header echoes the request number with this status word, ret 0,
- * and the 80-byte LinuxSigDeliverReq behind it. chan.c checks this marker
+ * and the 96-byte LinuxSigDeliverReq behind it. chan.c checks this marker
  * before the normal staged-shape rules and hands the payload to the same
  * linux_sig_reply_apply path tkill uses. */
 #define LINUX_SIGFRAME_REPLY_STATUS 0x4C534746  /* "LSGF" */

@@ -75,6 +75,8 @@
 #   XGRP-WAIT-OK         parent wait4 reaped both group children with status 0
 #   XGRP-POLL-RET        absent: group children stayed parked until the frame
 #   XRTQ-HAND-OK (3+)    three queued SIGRT 32 instances each entered the handler
+#   XRTQ-P1/P2/P3-OK     each queued si_value reached its handler in FIFO order
+#   XRTQ-PAYLOAD-BAD     absent: no handler saw the wrong si_code or si_value
 #   XRTQ-DONE-OK         the child completed all three polls and exited 0
 #   XRTQ-WAIT-OK         parent wait4 reaped the real-time child with status 0
 #
@@ -121,8 +123,8 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
 
 grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
 
-if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"    && grep -qF '.Lgrp_handler:' "$FIX" && grep -qF '.Lgrp_child:' "$FIX"    && grep -qF 'XGRP-TG-OK' "$FIX" && grep -qF 'XGRP-WAIT-OK' "$FIX"    && grep -qF 'XGRP-POLL-RET' "$FIX" && grep -qF 'mov     $39, %eax' "$FIX"    && grep -qF 'neg     %rdi' "$FIX" && grep -qF '.Lrtq_handler:' "$FIX"    && grep -qF '.Lrtq_child:' "$FIX" && grep -qF 'XRTQ-HAND-OK' "$FIX"    && grep -qF 'XRTQ-DONE-OK' "$FIX" && grep -qF 'XRTQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $32, %edi' "$FIX"; then
-    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, sends kill(-pgid) to two group children, queues three SIGRT 32 signals to a polling child, waits for all, and carries the target handler markers"
+if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"    && grep -qF '.Lgrp_handler:' "$FIX" && grep -qF '.Lgrp_child:' "$FIX"    && grep -qF 'XGRP-TG-OK' "$FIX" && grep -qF 'XGRP-WAIT-OK' "$FIX"    && grep -qF 'XGRP-POLL-RET' "$FIX" && grep -qF 'mov     $39, %eax' "$FIX"    && grep -qF 'neg     %rdi' "$FIX" && grep -qF '.Lrtq_handler:' "$FIX"    && grep -qF '.Lrtq_child:' "$FIX" && grep -qF 'XRTQ-HAND-OK' "$FIX"    && grep -qF 'XRTQ-P1-OK' "$FIX"    && grep -qF 'XRTQ-P2-OK' "$FIX" && grep -qF 'XRTQ-P3-OK' "$FIX"    && grep -qF 'XRTQ-PAYLOAD-BAD' "$FIX" && grep -qF 'XRTQ-DONE-OK' "$FIX" && grep -qF 'XRTQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $297, %eax' "$FIX"    && grep -qF 'mov     $32, %edi' "$FIX"; then
+    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, sends kill(-pgid) to two group children, queues three SIGRT 32 sigqueue payloads to a polling child, waits for all, and carries the target handler markers"
 else
     bad "the fixture lost the cross-task fork/tgkill/kill/wait, sibling-to-sibling, process-group, or real-time queue flow or its target handler markers"
 fi
@@ -359,6 +361,21 @@ if [ "$xrtq_n" -ge 3 ]; then
     ok "XRTQ-HAND-OK appeared $xrtq_n times — three queued SIGRT 32 instances each entered the handler"
 else
     bad "XRTQ-HAND-OK appeared $xrtq_n time(s): the three queued real-time signals did not each reach the handler"
+fi
+xrtq_p1="$(grep -acE '^XRTQ-P1-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p1="${xrtq_p1:-0}"
+xrtq_p2="$(grep -acE '^XRTQ-P2-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p2="${xrtq_p2:-0}"
+xrtq_p3="$(grep -acE '^XRTQ-P3-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p3="${xrtq_p3:-0}"
+if [ "$xrtq_p1" -ge 1 ] && [ "$xrtq_p2" -ge 1 ] && [ "$xrtq_p3" -ge 1 ] \
+   && ! grep -aqF 'XRTQ-PAYLOAD-BAD' "$LOG" 2>/dev/null; then
+    ok "XRTQ-P1/P2/P3-OK all appeared and no XRTQ-PAYLOAD-BAD: every queued si_value reached its handler with SI_QUEUE"
+else
+    bad "queued sigqueue payload markers missing or bad (P1=$xrtq_p1 P2=$xrtq_p2 P3=$xrtq_p3)"
+fi
+xrtq_order="$(grep -aoE '^XRTQ-P[123]-OK' "$LOG" 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+if [ "$xrtq_order" = "XRTQ-P1-OK XRTQ-P2-OK XRTQ-P3-OK " ]; then
+    ok "queued sigqueue payloads drained in FIFO order (P1, P2, P3)"
+else
+    bad "queued sigqueue payload order was not FIFO: '$xrtq_order'"
 fi
 if grep -aqF 'XRTQ-DONE-OK' "$LOG" 2>/dev/null; then
     ok "XRTQ-DONE-OK reached the serial log — the child completed all three poll rounds"
