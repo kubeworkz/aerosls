@@ -2349,6 +2349,24 @@ else
     bad "AG3. the increment-46 live probe or its check lost a clause"
 fi
 
+# ─── AH. E7 increment 47: thread limits (8 per group; all-or-nothing) ────
+if grep -qF '#define LINUX_THREADS_MAX 8' "$LTHH" && \
+   grep -qF 'if ((flags & LINUX_CLONE_GO_FLAGS) != LINUX_CLONE_GO_FLAGS)' "$LTHC" && \
+   grep -qF 'return linux_clone_plan(a->flags, stack_top, a->tls, a->child_tid,' "$LTHC" && \
+   grep -qF 'if (g->live_threads >= LINUX_THREADS_MAX) return -LINUX_EAGAIN;' "$PDC" && \
+   grep -qF 'LINUX_THREADS_MAX == 8' "$LCHUT" && \
+   grep -qF 'clone3 requires the six shared flags all-or-nothing too' "$LCHUT" && \
+   grep -qF 'E7TG-PARTIAL-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-LIMIT-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF '.Lpartial_masks:' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'cmp     $-11, %rax' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-PARTIAL-OK' tests/linux_thread_probe_check.sh && \
+   grep -qF 'E7TG-LIMIT-OK' tests/linux_thread_probe_check.sh; then
+    ok "AH. increment 47 pins thread limits: LINUX_THREADS_MAX is 8 per group, the 9th live clone returns EAGAIN before a child exists, clone and clone3 require all six shared flags together (no per-bit subset), and the live thread probe covers all six partial masks plus the 8-member fill and -EAGAIN refusal"
+else
+    bad "AH. an increment-47 thread-limit pin is gone: cap 8, all-or-nothing shared flags on clone and clone3, EAGAIN admission, or the live partial/limit markers"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

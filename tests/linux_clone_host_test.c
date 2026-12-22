@@ -107,6 +107,8 @@ int main(void) {
 
     /* ── 3. Each mandatory shared flag is enforced ───────────────────────── */
     {
+        CHECK(LINUX_THREADS_MAX == 8,
+              "item 5: the per-group thread cap is 8 live threads");
         const uint64_t required[] = {
             LINUX_CLONE_VM, LINUX_CLONE_FS, LINUX_CLONE_FILES,
             LINUX_CLONE_SIGHAND, LINUX_CLONE_SYSVSEM, LINUX_CLONE_THREAD,
@@ -382,6 +384,11 @@ int main(void) {
               -LINUX_EINVAL,
               "a cgroup path is refused");
         a.cgroup = 0;
+        a.flags = GO & ~LINUX_CLONE_FILES;
+        CHECK(linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS, &p) ==
+              -LINUX_EINVAL,
+              "item 5: clone3 requires the six shared flags all-or-nothing too");
+        a.flags = GO;
         CHECK(linux_clone_plan(GO | 0x00008000ull, STACK, 0, 0, 0, PARENT_FS,
                                &p) == -LINUX_EINVAL,
               "clone3's planner does not widen the allowlist: CLONE_PARENT still fails");

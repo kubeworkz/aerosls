@@ -216,11 +216,14 @@ increments. **After P1-A** (same files, same desktop).
    design §10.31): each set-flag is validated as a canonical non-zero user
    word, written through the validated copy before the child is schedulable,
    and the robust walk marks the pending entry before the list.
-2. **Accept flags individually — still open.** The allowlist now carries
+2. ~~**Accept flags individually — still open.**~~ **Closed by policy
+   (increment 47, shim design §10.42): the six shared clone flags stay
+   all-or-nothing.** The allowlist carries
    `VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|CHILD_CLEARTID|CHILD_SETTID|
-   PARENT_SETTID` (increment 36 added the last two), but the six shared flags
-   are still required together: replacing the all-or-nothing
-   `LINUX_CLONE_GO_FLAGS` check with a per-bit table is the remaining half.
+   PARENT_SETTID` (increment 36 added the last two), and both clone (56) and
+   clone3 (435) require `LINUX_CLONE_GO_FLAGS` as one mask: removing any one
+   of the six is `-EINVAL`, not a per-bit acceptance. The live
+   `e7_thread_probe.S` pins all six partial masks.
    The namespace/cgroup bits
    (`NEWUSER|NEWNS|NEWPID|NEWNET|NEWIPC|NEWUTS|NEWCGROUP`) still refused **by
    name** — they stay out until a namespaces phase exists, and the audit line
@@ -346,7 +349,10 @@ concentrated in *syscalls*, not in the loader:
 3. **WCET budget for the `LinuxTask` table.** `MAX_LINUX_TASKS = 8` is a
    compile-time cap in a single-threaded sidecar. General pthreads needs
    ~32–64 threads' worth of slack or a table that spills to a fixed-capacity
-   array sized from the manifest. **Decided (Appendix A): 32 per group, fixed array**, landed inside P1-A — P1-B is not blocked on it.
+   array sized from the manifest. **Decided (increment 47, shim design
+   §10.42): 8 threads per group, fixed array; the six shared clone flags stay
+   all-or-nothing.** The earlier 32-thread/Appendix A proposal is superseded
+   analysis, not the shipped cap or an open change.
 
 4. **One live arm per phase, wired into CI.** The TG-2d precedent is now
    enforced by guard clause T7: a live arm that only runs by hand rots. Each P1
@@ -407,10 +413,11 @@ product constraint until someone needs a `.so`.
    `mprotect`; 273 has since landed) and its 4–6 increments. No input needed unless the reopen
    trigger fires.
 2. ~~Thread cap: 32? 64? Sized from the manifest? Array or paged table?~~
-   **Decided 2026-11-25: 32 threads per group, fixed array** — Appendix A has
-   the resource chain (`PROC_MAX` 16 → 64, the four 8s → 32/34, channels
-   unchanged) and why 32 rather than 8 or 64. Lands inside P1-A, so P1-B
-   starts from 32.
+   **Decided 2026-12-22 (increment 47, shim design §10.42): 8 threads per
+   group, fixed array, with all six shared clone flags required together.**
+   This supersedes the 2026-11-25 32-thread proposal; Appendix A's resource
+   chain is kept as analysis only, not as the shipped cap. Verified live by
+   `tests/linux_thread_probe_check.sh`.
 3. **CoW or eager copy for `fork`.** Eager copy is simpler and honest; CoW is a
    second memory-manager project. Recommendation: eager copy, measured and
    documented, revisit only if fork latency blocks a real workload.
@@ -421,6 +428,11 @@ follows the repo's existing conventions and does not need a decision.
 ---
 
 ## Appendix A — Thread-cap decision (closes §5 item 2)
+
+> **Superseded 2026-12-22 by increment 47 (shim design §10.42):**
+> `LINUX_THREADS_MAX` is **8 per group**, and the six shared clone flags are
+> **all-or-nothing**. The 32-thread proposal below is kept as resource
+> analysis only; it is not the shipped cap and not an open change.
 
 **Decided 2026-11-25: `LINUX_THREADS_MAX = 32`, landed as part of P1-A, not P1-B.**
 The number is set by the scarcest resource a thread consumes, not by taste. In

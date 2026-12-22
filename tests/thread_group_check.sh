@@ -229,8 +229,9 @@ all_regex "$LAC" "D1" "the six TG-1 table rows carry their classes" \
 
 need "$LAH" '#define LINUX_OPENAT      257u' "D2" \
     "openat's number is owned in the ABI header"
-need "$LAC" 'p.src  = (num == LINUX_OPENAT) ? args[1] : args[0];' "D2b" \
-    "openat's pathname is args[1], not the dirfd"
+all_fixed "$LAC" "D2b" "openat's pathname is args[1], not the dirfd" \
+    'p.src  = (num == LINUX_OPENAT || num == LINUX_NEWFSTATAT ||' \
+    'num == LINUX_READLINKAT) ? args[1] : args[0];'
 need "$LRS" 'const LINUX_AT_FDCWD: i64 = -100;' "D3" \
     "the sidecar names Linux's AT_FDCWD value"
 need "$LRS" 'LINUX_OPEN | LINUX_OPENAT => {' "D3b" \
@@ -319,6 +320,8 @@ all_fixed "$TFIX" "F9" "the probe's child forwards on its own pair while the lea
 # ─── G. The live probes and the host tests are still wired ────────────────
 all_fixed "$TFIX" "G1" "the two-thread probe still carries its live markers" \
     'E7TG-START' 'E7TG-CHILD-OK' 'E7TG-SHARED-OK' 'E7TG-FAIL'
+all_fixed "$TFIX" "G1d" "the thread probe keeps its increment-47 limit markers" \
+    'E7TG-PARTIAL-OK' 'E7TG-LIMIT-OK' '.Lpartial_masks:' 'cmp     $-11, %rax'
 all_fixed "$FFIX" "G1b" "the futex probe still carries its live markers" \
     'E7FX-START' 'E7FX-WAIT-OK' 'E7FX-TIMEOUT-OK' 'E7FX-OK'
 all_fixed "$OFIX" "G1c" "the openat probe still carries its live markers" \
@@ -337,6 +340,18 @@ need "$GHT" 'linux_group_release_restored' "G3" \
 [ -s "$FHT" ] && ok "G3c. the futex host test exists" || bad "G3c. tests/linux_futex_host_test.c is missing"
 [ -s "$SHT" ] && ok "G3d. the ABI table host test exists" || bad "G3d. tests/linux_syscall_table_host_test.c is missing"
 [ -s "$PHT" ] && ok "G3e. the personality host test exists" || bad "G3e. tests/linux_personality_host_test.c is missing"
+
+# ─── H. Increment 47: thread limits (8 per group; all-or-nothing flags) ──
+need "$LTH" '#define LINUX_THREADS_MAX 8' "H1" \
+    "the per-group admission cap is 8 live threads"
+all_fixed "$LTC" "H2" "clone (56) and clone3 (435) both refuse a subset of the six shared flags through the one planner" \
+    'if ((flags & LINUX_CLONE_GO_FLAGS) != LINUX_CLONE_GO_FLAGS)' \
+    'return linux_clone_plan(a->flags, stack_top, a->tls, a->child_tid,' \
+    'int linux_clone3_plan(const struct LinuxCloneArgs* a, uint64_t size,'
+need "$PDC" 'if (g->live_threads >= LINUX_THREADS_MAX) return -LINUX_EAGAIN;' "H3" \
+    "the creating thread refuses a ninth live member with EAGAIN before a child exists"
+all_fixed "$TFIX" "H4" "the live probe requests all six partial masks and fills a group to eight before requiring -EAGAIN" \
+    'E7TG-PARTIAL-OK' 'E7TG-LIMIT-OK' '.Lpartial_masks:' 'cmp     $-11, %rax'
 
 # ─── Verdict ──────────────────────────────────────────────────────────────
 echo "thread_group_check: $fails failure(s)"

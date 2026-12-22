@@ -40,13 +40,21 @@
  * (per-thread park/wake is I3/I4 work). getpid/gettid/exit are kernel-local,
  * and the shared page is the only channel the child needs here.
  *
+ * Increment 47 adds the thread-limit policy to the same boot:
+ *   - clone(56) with any ONE of the six shared flags removed is refused
+ *     -EINVAL and creates no child (E7TG-PARTIAL-OK);
+ *   - after the first child exits, the leader fills its group to eight live
+ *     threads and the ninth clone is refused -EAGAIN (E7TG-LIMIT-OK).
+ *
  * Serial markers (the positive evidence):
  *   E7TG-START
  *   E7TG-CHILD-OK
  *   E7TG-SHARED-OK
+ *   E7TG-PARTIAL-OK
+ *   E7TG-LIMIT-OK
  * Any failure prints E7TG-FAIL and parks; tests/linux_thread_probe_check.sh
- * asserts the three positives, the absence of the failure, one clone line,
- * one thread-exit line, and exactly one group teardown.
+ * asserts the positives, the absence of the failure, the first clone and
+ * child-exit lines, and exactly one group teardown.
  *
  * Build (build_thread_probe.sh; the committed .flat is its byte-exact output):
  *   gcc -nostdlib -static -no-pie -Wl,-Ttext=0x1000 -Wl,-e,_start \
@@ -85,6 +93,33 @@ _start:
     syscall
     cmp     %r13, %rax
     jne     .Lfail
+
+    /* Thread limits (item 5): the six shared clone flags are all-or-nothing.
+     * Each mask below is the Go+SETTLS+CLEARTID shape with one mandatory
+     * shared flag cleared. Every request must return -EINVAL and create no
+     * child; a zero return means a partial set created one. */
+    lea     .Lpartial_masks(%rip), %rbx
+    lea     .Lpartial_masks_end(%rip), %r13
+.Lpartial_loop:
+    mov     (%rbx), %rdi
+    lea     0x2000(%r12), %rsi
+    xor     %edx, %edx
+    lea     0x18(%r12), %r10
+    lea     _start(%rip), %r8
+    mov     $56, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lfail                    /* a partial set created a child */
+    cmp     $-22, %rax
+    jne     .Lfail
+    add     $8, %rbx
+    cmp     %r13, %rbx
+    jb      .Lpartial_loop
+    lea     .Lpartial_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lpartial_ok_end-.Lpartial_ok, %edx
+    mov     $1, %eax
+    syscall
 
     /* clone(flags, child_stack, ptid, ctid, tls): the Go shape plus I5's
      * CLONE_CHILD_CLEARTID, with args[3] pointing at the shared tid word
@@ -188,6 +223,53 @@ _start:
     mov     $.Lshared_ok_end-.Lshared_ok, %edx
     mov     $1, %eax
     syscall
+
+    /* Thread limits (item 5): a group holds at most 8 live threads. The
+     * first child has exited (its clear-TID join proved it), so the leader
+     * is the only live member. Grow the break to map seven distinct stacks,
+     * clone seven live spinners with the exact six shared flags, then
+     * require the ninth thread's clone to be refused -EAGAIN. */
+    lea     0x10000(%r12), %rdi
+    mov     $12, %eax
+    syscall
+    cmp     %rdi, %rax
+    jne     .Lfail
+    lea     0x2000(%r12), %rbx
+    xor     %r13d, %r13d
+.Lfill_loop:
+    cmp     $7, %r13d
+    jae     .Lfill_done
+    mov     $0x00050F00, %edi         /* the six shared flags only */
+    mov     %rbx, %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    mov     $56, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lspinner
+    js      .Lfail
+    inc     %r13d
+    add     $0x1000, %rbx
+    jmp     .Lfill_loop
+.Lspinner:
+    jmp     .Lspinner
+.Lfill_done:
+    mov     $0x00050F00, %edi
+    lea     0x10000(%r12), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    mov     $56, %eax
+    syscall
+    cmp     $-11, %rax                /* -EAGAIN: group is at its limit */
+    jne     .Lfail
+    lea     .Llimit_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Llimit_ok_end-.Llimit_ok, %edx
+    mov     $1, %eax
+    syscall
+
     mov     $42, %edi
     mov     $231, %eax                /* exit_group */
     syscall
@@ -295,3 +377,18 @@ _start:
 .Lfail_msg:
     .ascii  "E7TG-FAIL\n"
 .Lfail_msg_end:
+.Lpartial_ok:
+    .ascii  "E7TG-PARTIAL-OK\n"
+.Lpartial_ok_end:
+.Llimit_ok:
+    .ascii  "E7TG-LIMIT-OK\n"
+.Llimit_ok_end:
+/* Go+SETTLS+CLEARTID with VM, FS, FILES, SIGHAND, THREAD or SYSVSEM missing. */
+.Lpartial_masks:
+    .quad   0x002D0E00
+    .quad   0x002D0D00
+    .quad   0x002D0B00
+    .quad   0x002D0700
+    .quad   0x002C0F00
+    .quad   0x00290F00
+.Lpartial_masks_end:

@@ -775,7 +775,7 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 159 clause ids today, no `GUARD-KIND` — source-only, so it
+landed, 160 clause ids today, no `GUARD-KIND` — source-only, so it
 runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
@@ -1017,7 +1017,7 @@ lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
 29/29 and its smoke 18/18 unchanged in that run — a boot adds an
-observation, not a new clause (159 clause ids and 164 smoke teeth today).
+observation, not a new clause (160 clause ids and 164 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
@@ -4535,7 +4535,7 @@ the descriptor funnel and then the group funnel — so the promise is made
 idempotent structurally: `linux_thread_take_exit_words()` hands the two words
 out once and clears them,
 and the glue returns early when it is owed nothing. `tests/linux_clone_host_test.c`
-drives that directly (66 `CHECK` sites): both words taken once, the **second call
+drives that directly (68 `CHECK` sites): both words taken once, the **second call
 takes nothing**, one-word-only still counts as work, a thread that registered
 neither owes nothing, a NULL descriptor is not a fault, and the call leaves
 the tid/cr3/pid alone so a dying thread stays resolvable.
@@ -5939,6 +5939,44 @@ with zeroed msg_flags); `tests/linux_abi_rows_probe_check.sh` asserts their
 sidecar forwards and answers, and guard clause AG pins both sides and the
 live coverage.
 
+### 10.42 E7 increment 47 — thread limits: 8 per group, clone flags all-or-nothing
+
+**Policy.** One Linux thread group holds at most **8 live threads**
+(`LINUX_THREADS_MAX` in `kernel/linux_thread.h`), including the leader. A
+clone (56) or clone3 (435) request that would add a ninth member is refused
+`-EAGAIN` in `linux_clone_thread()` before a child descriptor is made. The six
+shared clone flags — `CLONE_VM|FS|FILES|SIGHAND|SYSVSEM|THREAD` — are
+**all-or-nothing**: `linux_clone_plan()` requires the whole `LINUX_CLONE_GO_FLAGS`
+mask, so removing any one bit fails `-EINVAL`; `clone3` reaches the same
+planner and does not widen the rule. Optional `SETTLS`, `CHILD_CLEARTID`,
+`PARENT_SETTID` and `CHILD_SETTID` do not relax the mandatory six.
+
+**What changed.** No kernel limit was raised or relaxed: the tree already
+carried the 8-thread admission check and the all-or-nothing planner. This
+increment pins that policy at source, adds clone3's subset case to
+`tests/linux_clone_host_test.c` (and an explicit `LINUX_THREADS_MAX == 8`
+check), extends the native probe `user/sidecar/fixtures/e7_thread_probe.S`
+with two live arms, pins the whole contract in `tests/thread_group_check.sh`
+clauses H1–H4 and `tests/linux_personality_check.sh` clause AH, and marks the
+Appendix B row LANDED. The P1 plan's earlier 32-thread and per-bit notes are
+superseded by this policy.
+
+**Live probe.** After the existing two-thread flow, the probe sends six clone
+requests, each the Go shape with one mandatory shared flag removed
+(`0x002D0E00`, `0x002D0D00`, `0x002D0B00`, `0x002D0700`, `0x002C0F00`,
+`0x00290F00`) and requires `-EINVAL` with no child for every one, printing
+`E7TG-PARTIAL-OK`. It then grows the break, clones seven live spinner threads
+with exactly `0x00050F00` so the leader plus seven makes eight, and requires
+the next clone to return `-EAGAIN` (`-11`), printing `E7TG-LIMIT-OK`.
+`tests/linux_thread_probe_check.sh` waits for both markers, requires the
+absence of `E7TG-FAIL`, keeps the existing child-exit/group-teardown checks,
+and pins the fixture shapes in its source half. The committed serial is
+`evidence/linux_thread_probe_boot.log`; the probe boot and check passed with
+0 failures, 68 clone-host checks and 47 group-host checks. Named limits kept in the row:
+the sidecar's 12-pair per-task forward table still logs and drops a 13th
+registration, and a thread's forward pair is reclaimed at group teardown, not
+at thread exit.
+
 ## Appendix A — Evidence index
 
 Everything this document asserts about the tree, with its source:
@@ -6002,7 +6040,7 @@ Everything this document asserts about the tree, with its source:
 
 ## Appendix B — Named gaps, each with its destination
 
-**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes, the signal remainders, the accepted no-vDSO decision, namespaces, thread limits and dynamic linking — together with ARM64 userspace; the process lifecycle row is now **LANDED** with its remaining limits named inside the row, whose own row names H2 item #1 as its destination; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, and the memory class's last seam (`munmap`) at increment 25 (guard clause X) — each named by its own row below.
+**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes, the signal remainders, the accepted no-vDSO decision, namespaces and dynamic linking — together with ARM64 userspace; the process lifecycle row is now **LANDED** with its remaining limits named inside the row, whose own row names H2 item #1 as its destination; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, the memory class's last seam (`munmap`) at increment 25 (guard clause X), and thread limits **LANDED** at increment 47 (§10.42, guard clause AH) with the 8-per-group cap and all-or-nothing shared clone flags kept as the policy — each named by its own row below.
 
 | Gap | Consequence if unaddressed | Destination |
 |---|---|---|
@@ -6035,6 +6073,6 @@ Everything this document asserts about the tree, with its source:
 | Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), standard signals retain one pending payload in `SigState.std_payload` while collapsing to one pending bit; increment 43 adds that retention and increment 44 lets `rt_sigprocmask` unblock deliver a pending handler directly (oldset staged and written, live `XSTDQ-*` markers); increment 38 added `kill`/`tgkill` rows, increment 39 resolves another task row (child/sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` (negative pid and pid 0) through inherited pgids, increment 41 adds bounded real-time queueing (16 instances per signal 32..=64), and increment 42 adds `rt_sigqueueinfo`/`rt_tgsigqueueinfo` with per-instance si_code/sender-pid/si_value payloads, sender root si_uid and live FIFO proof for three queued SIGRT 32 instances), the legacy FXSAVE `fpstate` is present and restored (increment 37; AVX/xsave and per-task XMM switching are still open), no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path still never runs (no async preemption); another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; increment 37 added a live XMM-clobber restore check (marker 413) and host FXSAVE round-trip tests in `tests/linux_sigframe_host_test.c`, increment 38 added `kill`/`tgkill` rows, increment 39 added cross-task child/sibling targeting, increment 40 added process-group `kill`, increment 41 added bounded real-time queueing, increment 42 added per-instance siginfo payload queueing with host/unit tests and a live FIFO boot probe check, and increment 43 added retained standard-signal payloads with a live blocked-poll probe, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
 | No vDSO, by decision (§5.5): the auxv carries no `AT_SYSINFO_EHDR` and no vDSO image is mapped, so `clock_gettime` (228) is a real trap | every clock read pays a trap and a sidecar round trip; a libc that assumes the vDSO page must fall back (musl does, so this is a cost, not a wall) | **ACCEPTED, named rather than tracked as a defect** — the proof is `tools/linux_syscall_census_novdso.txt` compared row for row by `tests/linux_abi_census_check.sh`; reopening it means mapping a vDSO image and supplying `AT_SYSINFO_EHDR`, and the closer is a census of the same binary in which 228 no longer appears because `clock_gettime` resolved in the page |
 | No namespaces of any kind: no PID, UTS, mount, net, user or IPC namespace, no `/proc`, and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **OPEN, out of scope by name (P1-E)** — the closer needs three parts: `set_tid` acceptance with a per-group PID space in `kernel/linux_thread.c`, a `/proc` provider behind the fd class, and a fixture that reads `/proc/self/stat` and gets its own group's identity; the host half starts in `tests/linux_clone_host_test.c` (the refusal is already pinned there) and the boot half needs that fixture's committed serial |
-| Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, a pair is not reclaimed until the group is destroyed, and the six shared clone flags are all-or-nothing | a workable pool is refused or degraded: a 13th thread forwards on the group pair (the logged `DEGRADED` arm), and a per-bit clone request is refused although the group already shares that state | **OPEN** — three fixtures close three halves: `tests/linux_clone_host_test.c` plus a `user/sidecar/fixtures/e7_thread_probe.S`-shaped boot requesting a subset of the six flags (per-bit acceptance), a `>8`-member clone fixture with `PROC_MAX`'s budget stated beside the raised cap, and a 13-pair fixture that exercises the drop line; each limit moves only with its own committed run, never by enlarging an array |
+| Thread limits: `LINUX_THREADS_MAX` is 8 per group (`kernel/linux_thread.h:43`), the six shared clone flags are all-or-nothing, the sidecar's pair table holds 12 per task and a registration beyond it is logged and dropped, and a pair is not reclaimed until the group is destroyed | a ninth live thread in one group is refused `-EAGAIN`, and any clone (56) or clone3 (435) request missing one of VM/FS/FILES/SIGHAND/SYSVSEM/THREAD is refused `-EINVAL` without creating a child; the 8-thread and all-or-nothing policy is pinned, not a per-bit acceptance or a raised cap | **LANDED** — increment 47 (§10.42): `tests/linux_clone_host_test.c` pins the cap at 8, every missing mandatory flag, and the clone3 subset refusal; `tests/thread_group_check.sh` clauses H1–H4 pin the header cap, all-or-nothing planner, EAGAIN admission and live markers; `tests/linux_personality_check.sh` clause AH; the live `e7_thread_probe.S` sends six partial masks (`E7TG-PARTIAL-OK`), fills a group to eight live threads and requires the ninth clone to return `-EAGAIN` (`E7TG-LIMIT-OK`), observed by `tests/linux_thread_probe_check.sh` with the serial kept in `evidence/linux_thread_probe_boot.log`. Named limits inside this row: a 12-pair sidecar table still logs and drops a 13th registration, and a thread's pair is reclaimed at group teardown, not at thread exit |
 | Process lifecycle: `fork` (57), `vfork` (58), `execve` from a running task (59), `wait4` (61) and `waitid` (247) landed, with child exit status and `SIGCHLD` delivery | a program can start, exec, wait for and supervise a child; the live probe forks, execs its own second stage, reaps exit status 7, and checks the futex `SIGCHLD` path | **LANDED — P1-E** — `user/sidecar/fixtures/e7_exec_probe.S` and `tests/linux_exec_probe_check.sh` prove the fork/exec/wait chain (exit status 7), the COW fork parent-write/child-view and child-write/parent-view isolation check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`), the `vfork` parent suspension cases, the `vfork` shared-cr3 write checks through exec (`E7VF-SHARED-EXEC-CHILD`, `E7VF-SHARED-EXEC-OK`) and exit (`E7VF-SHARED-EXIT-CHILD`, `E7VF-SHARED-EXIT-OK`), the parked `poll`/`read` `SIGCHLD` handler run, and the `SIGCHLD` handler run while the parent is futex-blocked (commit `666c824`); `tests/linux_signal_probe_check.sh` and `tests/linux_personality_check.sh` hold their clauses; the same fixture's sh-shaped fork/exec/wait loop runs three sequential `fork` -> `execve(stage.elf)` -> `wait4(-1)` iterations and requires exit status 7 each time (`E7LOOP-CHILD`, `E7LOOP-WAIT-OK`, `E7LOOP-OK`); the sidecar host test `wait4_and_waitid_pin_wait_status_and_options` in `user/sidecar/src/linux.rs` pins wait status encoding, reaping, pid matching, `WNOHANG`, `waitid`'s `siginfo_t` fields, and `EINVAL`/`ECHILD` refusals directly. **Remaining limits, named:** `SIGCHLD` delivery wakes a parent only when it is parked in `poll`/`read` or blocked in `futex`, not every blocked state or a parent running in userspace; the live COW check (`E7COW-CHILD-OK`, `E7COW-PARENT-OK`) proves a parent write after `fork` does not change the child's view and a child write does not change the parent's view, (`E7COW-UNMAP-CHILD`, `E7COW-UNMAP-PARENT-OK`) proves a child unmap plus exit after `fork` does not corrupt the parent's page or stack, and (`E7COW-STRESS-CHILD`, `E7COW-STRESS-PARENT-OK`) proves four fork/exit/write cycles across 15 touched heap pages keep the parent's bytes intact and let teardown free the shared frames only on the last owner; `munmap`, `brk` unwind, `MAP_FIXED` replace, `exec` and process teardown release a COW-shared frame only on its last owner through `frame_pool_cow_put()` |
 | Dynamic linking refused: static, non-PIE binaries only (§5.1); an `ld.so` needs `rseq` 334, `getrandom` 318, `newfstatat` 262, `readlinkat` 267, `prlimit64` 302, `sched_getaffinity` 204 and `mprotect` outside the W\|X refusal for RELRO | any dynamically linked binary is refused at load — which is most distro software, and `dlopen` is impossible for static musl | **LANDED (M2, §6.2)** — `elf64_map_image` maps `ET_DYN` main + `PT_INTERP` interpreter staged in a 1 MiB arena (1 MiB `SLSEXE2` container descriptor, covering a measured musl 1.2.5 `ld.so`); `AT_BASE` is emitted; rows 204/262/267/302/334 landed; file-backed `MAP_PRIVATE\|MAP_FIXED` `mmap` stages file bytes with executable PTEs; the live `tests/linux_exec_probe_check.sh` boot requires `E7DYN-FMAP-OK`, `E7DYN-LIB-OK`, `E7DYN-LDSO-OK`, `E7DYN-SYS-OK`, `E7DYN-BIG-OK`, `E7DYN-MAIN-OK`, `E7DYN-WAIT-OK` in order with exit status 0; the fixture also covers old `open(2)`, `fstat(5)`, `DT_RUNPATH` lookup, `DT_GNU_HASH` and multi-segment file-backed maps (`E7DYN-RUNPATH-OK`, `E7DYN-MSEG-OK`, `E7DYN-GNU-HASH-OK`), and stages the interpreter at the standard `/lib/ld-musl-x86_64.so.1` path (`E7STD-INTERP-OK`, `E7STD-MAIN-OK`, `E7STD-WAIT-OK`). **Named limits:** no full musl/glibc image or toolchain, no `MAP_SHARED`; the minimal guest loader loads a small fixed object set itself |
