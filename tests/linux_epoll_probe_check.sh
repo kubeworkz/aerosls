@@ -9,6 +9,7 @@
 #   E7EP-SOCK-OK     the unix socketpair read end was ready in epoll
 #   E7EP-PIPE-OK     the pipe read end was ready in epoll
 #   E7EP-NEST-OK     the nested epoll instance reported the inner readiness
+#   E7EP-SIGMASK-OK  epoll_pwait sigmask: EINVAL size, timed wait, mask restored
 #   E7EP-OK          the exchange completed
 #   E7EP-FAIL        absent on success
 #
@@ -18,6 +19,7 @@
 #   [E7] linux: num=00000122 child=e7.epoll.probe.0 ok + payload
 #   [E7] linux: num=00000119 child=e7.epoll.probe.0 wait (epoll)
 #   [E7] linux: num=00000119 child=e7.epoll.probe.0 epoll wake
+#   [E7] linux: num=0000000E child=e7.epoll.probe.0 ok + payload  (mask query)
 #
 # Usage: bash tests/linux_epoll_probe_check.sh
 #   E7EP_LOG=path  keep the boot serial log there (default /tmp/linux_epoll_probe_boot.log)
@@ -38,7 +40,7 @@ VFLAT=user/sidecar/fixtures/e7_epoll_probe.flat
 [ -s "$VFLAT" ] \
     && sok "$VFLAT is present and non-empty" \
     || sbad "$VFLAT is missing/empty (run fixtures/build_epoll_probe.sh)"
-for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-OK E7EP-FAIL; do
+for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-SIGMASK-OK E7EP-OK E7EP-FAIL; do
     grep -qF "$marker" "$VFIX" \
         && sok "the fixture carries $marker" \
         || sbad "the fixture lost $marker"
@@ -61,6 +63,9 @@ grep -qF 'mov     $233, %eax' "$VFIX" \
 grep -qF 'mov     $281, %eax' "$VFIX" \
     && sok "the fixture calls epoll_pwait (281)" \
     || sbad "the fixture lost epoll_pwait (281)"
+grep -qF 'mov     $14, %eax' "$VFIX" \
+    && sok "the fixture queries the signal mask with rt_sigprocmask (14)" \
+    || sbad "the fixture lost rt_sigprocmask (14)"
 grep -qF 'pub mod e7_epoll_probe;' user/sidecar/src/lib.rs \
     && sok "user/sidecar/src/lib.rs declares e7_epoll_probe" \
     || sbad "user/sidecar/src/lib.rs does not declare e7_epoll_probe"
@@ -125,7 +130,7 @@ else
     tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
 fi
 
-for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-OK; do
+for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-SIGMASK-OK E7EP-OK; do
     grep -aqF "$marker" "$LOG" \
         && ok "serial carries $marker" \
         || bad "serial is missing $marker"
@@ -157,6 +162,12 @@ grep -aqF '[E7] linux: num=00000119 child=e7.epoll.probe.0 wait (epoll)' "$LOG" 
 grep -aqF '[E7] linux: num=00000119 child=e7.epoll.probe.0 epoll wake' "$LOG" \
     && ok "sidecar logged the epoll wait wake on timeout" \
     || bad "no epoll wake line for e7.epoll.probe.0"
+grep -aqF '[E7] linux: num=0000000E child=e7.epoll.probe.0 ok + payload' "$LOG" \
+    && ok "sidecar logged the rt_sigprocmask (14/0E) mask query payload" \
+    || bad "no rt_sigprocmask query line for e7.epoll.probe.0"
+grep -aqF '[E7] linux sig syscall 281 refused before post: sigsetsize != 8' "$LOG" \
+    && ok "kernel refused the foreign epoll_pwait sigsetsize before post" \
+    || bad "no kernel sigsetsize refusal line for epoll_pwait"
 
 kill ${QPID:-} 2>/dev/null
 wait ${QPID:-} 2>/dev/null

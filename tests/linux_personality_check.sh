@@ -1966,7 +1966,7 @@ if grep -qF '#define LINUX_SIG_REVEAL_TAG 0x53475256ull' "$LABH" && \
    grep -qF 'const SIG_MASK_REVEAL_TAG: u64 = 0x5347_5256;' "$LRS" && \
    grep -qF '} else if args[5] == SIG_MASK_REVEAL_TAG {' "$LRS" && \
    grep -qF 'fn reveal_verdict(sig: &SigState, new_mask: u64) -> (u8, u64) {' "$LRS" && \
-   [ "$(grep -cF 'sig.mask = new_mask;' "$LRS")" -eq 2 ] && \
+   [ "$(grep -cF 'sig.mask = new_mask;' "$LRS")" -eq 3 ] && \
    grep -qF 'linux_sig_mask_reveals(0x4400ull, 0x400ull) == 1' tests/linux_sig_mask_host_test.c && \
    grep -qF 'linux_sig_mask_fault_plan(0x4400ull, 1, term_bit, &new_mask,' tests/linux_sig_mask_host_test.c && \
    grep -qF 'linux_sig_mask_reveals(0x400ull, 0x400ull) == 0' tests/linux_sig_mask_host_test.c && \
@@ -2553,6 +2553,29 @@ if grep -qF 'pub fn epoll_pollable(&self, task: u32, fd: u32)' "$VVFS" &&    gre
     ok "AN. increment 53 pins epoll readiness beyond eventfd: VFS pollability rule (regular files EPERM), sidecar socket/console/VFS/nested-epoll scan with depth/cycle guard, host unit test, live E7EP-SOCK/PIPE/NEST markers and check"
 else
     bad "AN. an increment-53 epoll-widening pin is gone: a VFS pollability rule, sidecar member arm/scan call, unit test, or live probe/check marker"
+fi
+
+# --- AO. E7 increment 54: epoll_pwait temporary sigmask and restore -------
+if grep -qF 'if (num == LINUX_EPOLL_PWAIT) {' kernel/linux_abi.c && \
+   grep -qF 'if (args[4] == 0) return p;' kernel/linux_abi.c && \
+   grep -qF 'p.len = LINUX_SIGSET_BYTES;' kernel/linux_abi.c && \
+   grep -qF 'if args[5] != SIGSET_BYTES {' "$LINUXRS" && \
+   grep -qF 'let new_mask = read_u64(payload, 0);' "$LINUXRS" && \
+   grep -qF 'sig_discard_ignored_revealed(sig, new_mask);' "$LINUXRS" && \
+   grep -qF 'old_sigmask = Some(sig.mask);' "$LINUXRS" && \
+   grep -qF 'if let Some(old) = old_sigmask {' "$LINUXRS" && \
+   grep -qF 'pending_sigmask = old_sigmask;' "$LINUXRS" && \
+   grep -qF 'pending_sigmask.take()' "$LINUXRS" && \
+   grep -qF 'LINUX_EPOLL_PWAIT if args[4] != 0 && args[5] == SIGSET_BYTES =>' "$LINUXRS" && \
+   grep -qF 'epoll_pwait copies its 8-byte sigmask from args[4]' "$PHUT" && \
+   grep -qF 'E7EP-SIGMASK-OK' "$E52P" && \
+   grep -qF 'mov     $14, %eax' "$E52P" && \
+   grep -qF 'E7EP-SIGMASK-OK' "$E52CK" && \
+   grep -qF 'sigsetsize != 8' "$E52CK" && \
+   grep -qF 'fn epoll_widens_to_vfs_sockets_console_and_nested_instances()' "$LINUXRS"; then
+    ok "AO. increment 54 pins epoll_pwait's optional sigmask: kernel copy-in plan with EINVAL/EFAULT, sidecar temporary mask with ignored-reveal discard and pre-call restore on immediate, wake and signal paths, host copy-plan checks, and the live E7EP-SIGMASK-OK marker with sigsetsize refusal"
+else
+    bad "AO. an increment-54 epoll-sigmask pin is gone: a copy-in plan arm, sidecar mask install/restore, host check, or live SIGMASK marker/check"
 fi
 
 echo

@@ -1570,6 +1570,13 @@ seed "$W/t179"
 sed -i '/FD_KIND_FILE => is_pollable(target.vfs_fd),/d' "$W/t179/user/sidecar/src/linux.rs"
 tooth epoll-vfs-unwatched AN "epoll_ctl no longer asks the VFS whether an fd is pollable" "$W/t179"
 
+# t180: epoll_pwait stops remembering the pre-call signal mask, so a
+# temporary sigmask is never restored on return and the task keeps the
+# wrong mask after the wait.
+seed "$W/t180"
+sed -i '/old_sigmask = Some(sig.mask);/d' "$W/t180/user/sidecar/src/linux.rs"
+tooth epoll-sigmask-unrestored AO "epoll_pwait no longer remembers the pre-call mask to restore" "$W/t180"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

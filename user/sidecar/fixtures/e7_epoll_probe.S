@@ -1,5 +1,6 @@
-/* e7_epoll_probe.S — E7 increments 52-53: epoll eventfd source, blocking
- * wait, and widened readiness (unix socketpair, pipe, nested epoll).
+/* e7_epoll_probe.S — E7 increments 52-54: epoll eventfd source, blocking
+ * wait, widened readiness (unix socketpair, pipe, nested epoll) and a
+ * temporary epoll_pwait sigmask with restore.
  *
  * Markers:
  *   E7EP-START        the program ran
@@ -8,13 +9,14 @@
  *   E7EP-SOCK-OK      the unix socketpair read end was ready in epoll
  *   E7EP-PIPE-OK      the pipe read end was ready in epoll
  *   E7EP-NEST-OK      the nested epoll instance reported the inner readiness
+ *   E7EP-SIGMASK-OK   epoll_pwait sigmask: EINVAL size, timed wait, mask restored
  *   E7EP-OK           the exchange completed
  *   E7EP-FAIL         any check failed (must be absent)
  *
  * Build (build_epoll_probe.sh; the committed .flat is its byte-exact output).
  * Stack layout (160 bytes): 0x00 input epoll_event, 0x10 write value,
  * 0x20 output events (4*12), 0x50 read value, 0x60 socketpair fds,
- * 0x70 pipe fds, 0x80 scratch byte.
+ * 0x70 pipe fds, 0x80 scratch byte, 0x88 sigmask, 0x90 old mask.
  */
     .text
     .globl _start
@@ -301,6 +303,93 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* rt_sigprocmask(0, NULL, &old, 8): the current mask is 0 */
+    xor     %edi, %edi
+    xor     %esi, %esi
+    lea     0x90(%rsp), %rdx
+    mov     $8, %r10d
+    mov     $14, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpq    $0, 0x90(%rsp)
+    jne     .Lfail
+
+    /* a fresh empty epoll so the sigmask wait parks and times out */
+    xor     %edi, %edi
+    mov     $291, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    mov     %eax, %r15d
+
+    /* temporary sigmask = block SIGINT (bit 1 = 0x2) */
+    movq    $0x2, 0x88(%rsp)
+
+    /* epoll_pwait(..., &sigmask, 16): a foreign sigsetsize is -EINVAL */
+    mov     %r15d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    xor     %r10d, %r10d
+    lea     0x88(%rsp), %r8
+    mov     $16, %r9d
+    mov     $281, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lfail
+
+    /* epoll_pwait(..., 10 ms, &sigmask, 8): parks, returns 0 */
+    mov     %r15d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    mov     $10, %r10d
+    lea     0x88(%rsp), %r8
+    mov     $8, %r9d
+    mov     $281, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* the pre-call mask is restored (0) */
+    xor     %edi, %edi
+    xor     %esi, %esi
+    lea     0x90(%rsp), %rdx
+    mov     $8, %r10d
+    mov     $14, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpq    $0, 0x90(%rsp)
+    jne     .Lfail
+
+    /* timeout 0 with sigmask still returns 0 and restores the mask */
+    mov     %r15d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    xor     %r10d, %r10d
+    lea     0x88(%rsp), %r8
+    mov     $8, %r9d
+    mov     $281, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    xor     %edi, %edi
+    xor     %esi, %esi
+    lea     0x90(%rsp), %rdx
+    mov     $8, %r10d
+    mov     $14, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    cmpq    $0, 0x90(%rsp)
+    jne     .Lfail
+
+    lea     .Lsigmask(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsigmask_end-.Lsigmask, %edx
+    mov     $1, %eax
+    syscall
+
     lea     .Lok(%rip), %rsi
     mov     $1, %edi
     mov     $.Lok_end-.Lok, %edx
@@ -338,6 +427,9 @@ _start:
 .Lnest:
     .ascii  "E7EP-NEST-OK\n"
 .Lnest_end:
+.Lsigmask:
+    .ascii  "E7EP-SIGMASK-OK\n"
+.Lsigmask_end:
 .Lok:
     .ascii  "E7EP-OK\n"
 .Lok_end:

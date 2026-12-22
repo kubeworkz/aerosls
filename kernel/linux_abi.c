@@ -658,6 +658,27 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num, const uint64_t args[6]
         }
         return p;
     }
+    /* epoll_pwait(epfd, events, maxevents, timeout, sigmask, sigsetsize):
+     * a NULL sigmask owes no copy; a non-NULL one copies its 8-byte set in,
+     * with Linux's own EINVAL for a foreign sigsetsize and EFAULT for a span
+     * ring 3 could not read. The sidecar installs the temporary mask and
+     * restores the pre-call mask on every return. */
+    if (num == LINUX_EPOLL_PWAIT) {
+        if (!args) return p;
+        if (args[4] == 0) return p;
+        if (args[5] != LINUX_SIGSET_BYTES) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        p.src = args[4];
+        p.len = LINUX_SIGSET_BYTES;
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX) {
+            p.refuse = -LINUX_EFAULT;
+        }
+        return p;
+    }
     if (num != LINUX_RT_SIGACTION && num != LINUX_RT_SIGPROCMASK)
         return p;   /* not a sig-class crossing */
     if (!args) return p;

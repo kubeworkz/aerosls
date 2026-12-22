@@ -1129,6 +1129,27 @@ int main(void)
               "      not its first byte");
 
         a[1] = 0x00007FFFFFFFE000ULL;
+        /* epoll_pwait's optional sigmask: NULL owes no copy, a valid one
+         * copies 8 bytes from args[4], a foreign sigsetsize is EINVAL and a
+         * non-canonical span is EFAULT. */
+        {
+            uint64_t e[6] = { 3, 0x9000, 4, 0, 0, 0 };
+            p = linux_sig_copy_plan(LINUX_EPOLL_PWAIT, e);
+            CHECK(p.len == 0 && p.refuse == 0 && p.src == 0,
+                  "epoll_pwait NULL sigmask owes no copy");
+            e[4] = 0x5000; e[5] = 8;
+            p = linux_sig_copy_plan(LINUX_EPOLL_PWAIT, e);
+            CHECK(p.len == 8 && p.src == 0x5000 && p.refuse == 0,
+                  "epoll_pwait copies its 8-byte sigmask from args[4]");
+            e[5] = 16;
+            p = linux_sig_copy_plan(LINUX_EPOLL_PWAIT, e);
+            CHECK(p.refuse == -LINUX_EINVAL && p.len == 0,
+                  "epoll_pwait foreign sigsetsize is EINVAL");
+            e[5] = 8; e[4] = 0x0800000000000000ULL;
+            p = linux_sig_copy_plan(LINUX_EPOLL_PWAIT, e);
+            CHECK(p.refuse == -LINUX_EFAULT,
+                  "epoll_pwait non-canonical sigmask is EFAULT");
+        }
         CHECK(linux_sig_copy_plan(218, a).len == 0 &&
               linux_sig_copy_plan(218, a).refuse == 0 &&
               linux_sig_copy_plan(1, a).len == 0 &&

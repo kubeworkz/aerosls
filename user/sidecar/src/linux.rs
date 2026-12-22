@@ -673,8 +673,9 @@ enum Answer {
     /// nanoseconds (0 = POSIX's -1, wait forever). `service` re-scans the
     /// array on every pass; readiness or the deadline answers it.
     PollWait([u8; LINUX_POLL_PAYLOAD_BYTES], usize, u64),
-    /// epoll_pwait parked with no ready event yet: epfd, maxevents, deadline.
-    EpollWait(u64, usize, u64),
+    /// epoll_pwait parked with no ready event yet: epfd, maxevents, deadline,
+    /// and the pre-call mask to restore when a temporary sigmask was installed.
+    EpollWait(u64, usize, u64, Option<u64>),
     /// nanosleep/clock_nanosleep with a future absolute deadline in ns.
     SleepWait(u64),
     /// exit_group: reap the task, reply nothing.
@@ -892,6 +893,28 @@ fn sig_keep_pending_mask(sig: &mut SigState, keep: u64) {
                 sig.std_payload[no] = SigPayload::NONE;
             }
         }
+    }
+}
+
+/// A temporary or permanent mask change discards pending signals it reveals
+/// whose disposition is SIG_IGN (or default-ignore): Linux drops them on the
+/// mask change rather than delivering them. Other revealed signals stay in
+/// the pending set for the caller's ladder.
+fn sig_discard_ignored_revealed(sig: &mut SigState, new_mask: u64) {
+    let mut revealed = sig.pending & !new_mask;
+    let mut keep = sig.pending;
+    while revealed != 0 {
+        let bit = revealed.trailing_zeros();
+        revealed &= !(1u64 << bit);
+        let no = bit + 1;
+        if dispo(sig, no as u64) == DISPO_IGN
+            || default_action(no as u64) == ACT_IGNORE
+        {
+            keep &= !(1u64 << bit);
+        }
+    }
+    if keep != sig.pending {
+        sig_keep_pending_mask(sig, keep);
     }
 }
 
@@ -2234,6 +2257,8 @@ fn expected_req_len(num: u64, args: &[u64; 6]) -> usize {
             LINUX_SYSCALL_REQ_BYTES + args[1] as usize * LINUX_POLLFD_BYTES,
         LINUX_EPOLL_CTL if args[1] == EPOLL_CTL_ADD || args[1] == EPOLL_CTL_MOD =>
             LINUX_SYSCALL_REQ_BYTES + LINUX_EPOLL_EVENT_BYTES,
+        LINUX_EPOLL_PWAIT if args[4] != 0 && args[5] == SIGSET_BYTES =>
+            LINUX_SYSCALL_REQ_BYTES + SIGSET_BYTES as usize,
         LINUX_RT_SIGACTION if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGACT_BYTES,
         LINUX_RT_SIGPROCMASK if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGSET_BYTES as usize,
         LINUX_RT_SIGQUEUEINFO if args[2] != 0 =>
@@ -2470,7 +2495,7 @@ where F: FnMut(u32, u16) -> Option<u16>
 /// timeout 0 answers 0, and a blocking wait (timeout -1 or ms) parks as
 /// Answer::EpollWait re-scanned by service until readiness or deadline.
 fn answer_event<F>(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
-                   payload: &[u8], now_ns: u64,
+                   payload: &[u8], now_ns: u64, sig: &mut SigState,
                    net: &mut Option<&mut Box<dyn SocketOps>>,
                    console: &CharNode,
                    is_pollable: &mut dyn FnMut(u32) -> bool,
@@ -2589,11 +2614,30 @@ where F: FnMut(u32, u16) -> Option<u16> {
                 Answer::Reply(0, E_INVAL)
             } else if args[2] == 0 || args[2] > i32::MAX as u64 {
                 Answer::Reply(0, E_INVAL) /* maxevents must be positive */
-            } else if args[4] != 0 {
-                /* A sigmask would need its own copy-IN and semantics this
-                 * substrate does not carry; the census passes NULL. */
-                Answer::Reply(0, E_NOSYS)
             } else {
+                /* NULL sigmask: the ordinary wait. Non-NULL sigmask: Linux
+                 * copies the 8-byte set in, refuses a foreign sigsetsize
+                 * EINVAL, replaces the mask for the duration of the wait and
+                 * restores the pre-call mask on every return. */
+                let mut old_sigmask: Option<u64> = None;
+                if args[4] != 0 {
+                    if args[5] != SIGSET_BYTES {
+                        return Answer::Reply(0, E_INVAL);
+                    }
+                    if payload.len() < SIGSET_BYTES as usize {
+                        return Answer::Reply(0, E_NOSYS);
+                    }
+                    let new_mask = read_u64(payload, 0);
+                    let (verdict, kill_sig) = reveal_verdict(sig, new_mask);
+                    match verdict {
+                        1 => return Answer::SignalKill(kill_sig),
+                        2 => return Answer::Reply(0, E_NOSYS),
+                        _ => {}
+                    }
+                    sig_discard_ignored_revealed(sig, new_mask);
+                    old_sigmask = Some(sig.mask);
+                    sig.mask = new_mask;
+                }
                 let maxev = core::cmp::min(args[2] as usize,
                                            LINUX_EPOLL_MAX_EVENTS);
                 let mut out = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
@@ -2601,13 +2645,17 @@ where F: FnMut(u32, u16) -> Option<u16> {
                                        net, console, file_revents);
                 let timeout_ms = args[3] as i32;
                 if ready > 0 || timeout_ms == 0 {
+                    if let Some(old) = old_sigmask {
+                        sig.mask = old;
+                    }
                     let n = ready * LINUX_EPOLL_EVENT_BYTES;
                     let mut b = [0u8; FD_PAYLOAD_CAP];
                     b[..n].copy_from_slice(&out[..n]);
                     Answer::ReplyBytes(ready as u64, n, b)
                 } else {
                     Answer::EpollWait(args[0], maxev,
-                                      poll_deadline(now_ns, timeout_ms))
+                                      poll_deadline(now_ns, timeout_ms),
+                                      old_sigmask)
                 }
             }
         }
@@ -2688,6 +2736,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
     vfs: &mut Vfs<K, A>,
     net: &mut Option<&mut Box<dyn SocketOps>>,
     payload: &[u8],
+    sig: &mut SigState,
     console: &CharNode,
     now_ns: u64,  /* increment 24: the monotonic clock a poll deadline
                    * is measured from (the KERNEL's SYS_SLS_NOW_NS; a fake
@@ -3548,7 +3597,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * probe with 0 events. See answer_event. */
         LINUX_EPOLL_CTL | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2
         | LINUX_EPOLL_CREATE1 => answer_event(num, args, fds, payload, now_ns,
-            net, console,
+            sig, net, console,
             &mut |vfs_fd| vfs.epoll_pollable(vt, vfs_fd).unwrap_or(false),
             &mut |vfs_fd, events| {
                 let mut pf = [PollFd { fd: vfs_fd, events, revents: 0 }];
@@ -4540,6 +4589,7 @@ struct Forward {
     pending_wait_pid: i32,   /* PENDING_WAIT: pid word */
     pending_wait_opts: u32,  /* PENDING_WAIT: options word */
     pending_waitid: bool,    /* PENDING_WAIT: 1 = waitid, 0 = wait4 */
+    pending_sigmask: Option<u64>, /* PENDING_EPOLL: pre-call mask to restore */
 }
 
 impl Forward {
@@ -4549,6 +4599,7 @@ impl Forward {
         pending_bytes: [0; LINUX_POLL_PAYLOAD_BYTES],
         pending_wait_which: 0, pending_wait_pid: 0, pending_wait_opts: 0,
         pending_waitid: false,
+        pending_sigmask: None,
     };
 }
 
@@ -5512,6 +5563,28 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             if pending == PENDING_READ || pending == PENDING_POLL
                 || pending == PENDING_EPOLL {
                 if let Some(no) = pending_handler_next(&tasks()[i].sig) {
+                    /* An epoll_pwait temporary sigmask is restored before
+                     * the delivery decision: a signal the pre-call mask
+                     * blocks still interrupts the wait with -EINTR and stays
+                     * pending; a frame carries the pre-call mask. */
+                    if pending == PENDING_EPOLL {
+                        if let Some(old) = tasks()[i].fwd[f].pending_sigmask.take() {
+                            let bit = 1u64 << (no - 1);
+                            tasks()[i].sig.mask = old;
+                            if old & bit != 0 {
+                                let tag = tasks()[i].fwd[f].pending_tag;
+                                tasks()[i].fwd[f].pending = PENDING_NONE;
+                                let mut ex = [0u8; 64];
+                                let n = fmt_sig_line(&mut ex, b" sig=", no,
+                                    b" -> -EINTR mask restored on epoll wait
+");
+                                enosys_log(LINUX_EPOLL_PWAIT as u32,
+                                           &name_buf[..nlen], &ex[..n]);
+                                reply(k, ch_w, tag, LINUX_EPOLL_PWAIT, 0, E_INTR);
+                                continue;
+                            }
+                        }
+                    }
                     if let Some(frame) = pending_handler_frame(&mut tasks()[i].sig,
                                                                 no) {
                         let tag = tasks()[i].fwd[f].pending_tag;
@@ -5529,6 +5602,11 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                         reply_sigframe(k, ch_w, tag, num, &frame);
                         continue;
                     }
+                }
+            }
+            if tasks()[i].fwd[f].pending == PENDING_EPOLL {
+                if let Some(old) = tasks()[i].fwd[f].pending_sigmask.take() {
+                    tasks()[i].sig.mask = old;
                 }
             }
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
@@ -5637,6 +5715,9 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     });
                 if ready > 0 || poll_expired(deadline, now_ns) {
                     tasks()[i].fwd[f].pending = PENDING_NONE;
+                    if let Some(old) = tasks()[i].fwd[f].pending_sigmask.take() {
+                        tasks()[i].sig.mask = old;
+                    }
                     enosys_log(LINUX_EPOLL_PWAIT as u32, &name_buf[..nlen],
                                b" epoll wake\n");
                     reply_bytes(k, ch_w, tag, LINUX_EPOLL_PWAIT,
@@ -6008,7 +6089,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_SENDMSG | LINUX_RECVMSG | LINUX_GETSOCKNAME
             | LINUX_SETSOCKOPT | LINUX_GETSOCKOPT =>
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
-                            &mut net, payload, console, now_ns, tasks()[i].gate),
+                            &mut net, payload, &mut sigstate, console, now_ns,
+                            tasks()[i].gate),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
           }
         };
@@ -6308,12 +6390,13 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (poll)\n");
             }
-            Answer::EpollWait(epfd, maxev, deadline) => {
+            Answer::EpollWait(epfd, maxev, deadline, old_sigmask) => {
                 tasks()[i].fwd[f].pending = PENDING_EPOLL;
                 tasks()[i].fwd[f].pending_tag = rr.tag;
                 tasks()[i].fwd[f].pending_arg = epfd;
                 tasks()[i].fwd[f].pending_len = maxev;
                 tasks()[i].fwd[f].pending_deadline = deadline;
+                tasks()[i].fwd[f].pending_sigmask = old_sigmask;
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (epoll)\n");
             }
@@ -7047,6 +7130,15 @@ mod tests {
                    72 + SIGINFO_BYTES);
         a[3] = 0;
         assert_eq!(expected_req_len(LINUX_RT_TGSIGQUEUEINFO, &a), 72);
+        a = [0; 6];
+        a[4] = 0x4000; /* epoll_pwait sigmask pointer present */
+        a[5] = 8;
+        assert_eq!(expected_req_len(LINUX_EPOLL_PWAIT, &a), 72 + 8);
+        a[5] = 16; /* foreign sigsetsize: plain description (arm EINVAL) */
+        assert_eq!(expected_req_len(LINUX_EPOLL_PWAIT, &a), 72);
+        a[4] = 0;
+        a[5] = 8;
+        assert_eq!(expected_req_len(LINUX_EPOLL_PWAIT, &a), 72);
         assert_eq!(expected_req_len(999, &a), 72);
     }
 
@@ -7893,8 +7985,8 @@ mod tests {
         fn ev(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
               payload: &[u8], now_ns: u64) -> Answer {
             let con = CharNode::console();
-            answer_event(num, args, fds, payload, now_ns, &mut None, &con,
-                         &mut |_| false, &mut |_, _| None)
+            answer_event(num, args, fds, payload, now_ns, &mut SigState::new(),
+                         &mut None, &con, &mut |_| false, &mut |_, _| None)
         }
         let mut f = console_fds();
         let mut evp = [0u8; LINUX_EPOLL_EVENT_BYTES];
@@ -7946,14 +8038,42 @@ mod tests {
         /* A blocking wait parks with the clamped event cap and its deadline. */
         let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 128, u64::MAX, 0, 0], &mut f, &[], 0);
-        assert!(matches!(a, Answer::EpollWait(3, 16, 0)), "blocking: {:?}", a);
+        assert!(matches!(a, Answer::EpollWait(3, 16, 0, None)), "blocking: {:?}", a);
+        /* A sigmask: a foreign sigsetsize is EINVAL; a valid temporary mask
+         * parks with the pre-call mask to restore; a ready wait restores it. */
+        let mut sm = SigState::new();
+        sm.mask = 0x1;
+        let mask8 = (0x2u64).to_le_bytes();
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[3, 0x9000, 128, 0, 0x5000, 7],
+                             &mut f, &mask8, 0, &mut sm, &mut None,
+                             &CharNode::console(), &mut |_| false,
+                             &mut |_, _| None);
+        assert!(matches!(a, Answer::Reply(0, E_INVAL)), "sigmask size: {:?}", a);
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[3, 0x9000, 128, u64::MAX, 0x5000, 8],
+                             &mut f, &mask8, 40, &mut sm, &mut None,
+                             &CharNode::console(), &mut |_| false,
+                             &mut |_, _| None);
+        assert!(matches!(a, Answer::EpollWait(3, 16, 0, Some(0x1))),
+                "sigmask wait: {:?}", a);
+        assert_eq!(sm.mask, 0x2, "temporary mask installed while parked");
         let a = ev(LINUX_EPOLL_PWAIT,
-                             &[3, 0x9000, 128, 0, 0x5000, 8], &mut f, &[], 0);
-        assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "sigmask: {:?}", a);
+                             &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
+        assert!(matches!(a, Answer::ReplyBytes(0, 0, _)), "empty: {:?}", a);
         /* eventfd write makes the member ready; epoll_pwait returns its
          * event+data and read drains the counter. */
         let a = eventfd_write_answer(&mut f, 4, 8, &5u64.to_le_bytes());
         assert!(matches!(a, Answer::Reply(8, STATUS_OK)), "efd write: {:?}", a);
+        /* A ready wait with a temporary mask restores the pre-call mask. */
+        let mask4 = (0x4u64).to_le_bytes();
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[3, 0x9000, 128, 0, 0x5000, 8],
+                             &mut f, &mask4, 0, &mut sm, &mut None,
+                             &CharNode::console(), &mut |_| false,
+                             &mut |_, _| None);
+        assert!(matches!(a, Answer::ReplyBytes(1, 12, _)), "masked ready: {:?}", a);
+        assert_eq!(sm.mask, 0x2, "ready wait restores the pre-call mask");
         let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
         match a {
@@ -7977,7 +8097,7 @@ mod tests {
         /* A finite timeout parks with now_ns + ms as its absolute deadline. */
         let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 4, 20, 0, 0], &mut f, &[], 100);
-        assert!(matches!(a, Answer::EpollWait(3, 4, d) if d == 100 + 20_000_000),
+        assert!(matches!(a, Answer::EpollWait(3, 4, d, None) if d == 100 + 20_000_000),
                 "finite wait: {:?}", a);
         /* MOD replaces the mask/data; EPOLLOUT is ready on an eventfd. */
         evp[..4].copy_from_slice(&EPOLLOUT.to_le_bytes());
@@ -8039,7 +8159,7 @@ mod tests {
         let con = CharNode::console();
         let mut f = console_fds();
         let ep1 = match answer_event(LINUX_EPOLL_CREATE1, &[0, 0, 0, 0, 0, 0],
-                                     &mut f, &[], 0, &mut None, &con,
+                                     &mut f, &[], 0, &mut SigState::new(), &mut None, &con,
                                      &mut |_| false, &mut |_, _| None) {
             Answer::Reply(fd, STATUS_OK) => fd,
             other => panic!("ep1: {:?}", other),
@@ -8052,12 +8172,12 @@ mod tests {
         let add4 = ev(EPOLLIN, 0xA1A2_A3A4_A5A6_A7A8);
         assert!(matches!(answer_event(LINUX_EPOLL_CTL,
                                       &[ep1, EPOLL_CTL_ADD, 4, 1, 0, 0],
-                                      &mut f, &add4, 0, &mut net, &con,
+                                      &mut f, &add4, 0, &mut SigState::new(), &mut net, &con,
                                       &mut |_| false, &mut |_, _| None),
                          Answer::Reply(0, E_PERM)), "regular file stays EPERM");
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[ep1, EPOLL_CTL_ADD, 4, 1, 0, 0],
-                             &mut f, &add4, 0, &mut net, &con,
+                             &mut f, &add4, 0, &mut SigState::new(), &mut net, &con,
                              &mut |vfd| vfd == 7,
                              &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
                                  Some(POLLIN)
@@ -8066,11 +8186,11 @@ mod tests {
         let add5 = ev(EPOLLIN, 0x5151_5151_5151_5151);
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[ep1, EPOLL_CTL_ADD, 5, 1, 0, 0],
-                             &mut f, &add5, 0, &mut net, &con,
+                             &mut f, &add5, 0, &mut SigState::new(), &mut net, &con,
                              &mut |_| true, &mut |_, _| None);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "sock add: {:?}", a);
         let a = answer_event(LINUX_EPOLL_PWAIT,
-                             &[ep1, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &[ep1, 0x9000, 4, 0, 0, 0], &mut f, &[], 0, &mut SigState::new(),
                              &mut net, &con, &mut |_| true,
                              &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
                                  Some(POLLIN)
@@ -8083,7 +8203,7 @@ mod tests {
             other => panic!("widened pwait: {:?}", other),
         }
         let ep2 = match answer_event(LINUX_EPOLL_CREATE1, &[0, 0, 0, 0, 0, 0],
-                                     &mut f, &[], 0, &mut None, &con,
+                                     &mut f, &[], 0, &mut SigState::new(), &mut None, &con,
                                      &mut |_| false, &mut |_, _| None) {
             Answer::Reply(fd, STATUS_OK) => fd,
             other => panic!("ep2: {:?}", other),
@@ -8091,11 +8211,11 @@ mod tests {
         let nest = ev(EPOLLIN, 0xB1B2_B3B4_B5B6_B7B8);
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[ep2, EPOLL_CTL_ADD, ep1, 1, 0, 0],
-                             &mut f, &nest, 0, &mut net, &con,
+                             &mut f, &nest, 0, &mut SigState::new(), &mut net, &con,
                              &mut |_| true, &mut |_, _| None);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "nest add: {:?}", a);
         let a = answer_event(LINUX_EPOLL_PWAIT,
-                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0, &mut SigState::new(),
                              &mut net, &con, &mut |_| true,
                              &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
                                  Some(POLLIN)
@@ -8112,7 +8232,7 @@ mod tests {
         let conev = ev(EPOLLIN, 0xC1C2_C3C4_C5C6_C7C8);
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[ep1, EPOLL_CTL_ADD, 7, 1, 0, 0],
-                             &mut f, &conev, 0, &mut net, &con,
+                             &mut f, &conev, 0, &mut SigState::new(), &mut net, &con,
                              &mut |_| true, &mut |_, _| None);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "con add: {:?}", a);
         let fr = &mut |vfd: u32, want: u16| if vfd == 7 && want & 1 != 0 {
@@ -8120,13 +8240,13 @@ mod tests {
         } else { None };
         let a = answer_event(LINUX_EPOLL_PWAIT,
                               &[ep1, 0x9000, 4, 0, 0, 0], &mut f,
-                              &[], 0, &mut net, &con, &mut |_| true, fr);
+                              &[], 0, &mut SigState::new(), &mut net, &con, &mut |_| true, fr);
         assert!(matches!(a, Answer::ReplyBytes(2, 24, _)),
                 "console not ready: {:?}", a);
         con.console_io().push_input(b"x");
         let a = answer_event(LINUX_EPOLL_PWAIT,
                               &[ep1, 0x9000, 4, 0, 0, 0], &mut f,
-                              &[], 0, &mut net, &con, &mut |_| true,
+                              &[], 0, &mut SigState::new(), &mut net, &con, &mut |_| true,
                               &mut |vfd: u32, want: u16| if vfd == 7 && want & 1 != 0 {
                                   Some(POLLIN)
                               } else { None });
@@ -8135,11 +8255,11 @@ mod tests {
         let cyc = ev(EPOLLIN, 0xD1D2_D3D4_D5D6_D7D8);
         let a = answer_event(LINUX_EPOLL_CTL,
                              &[ep1, EPOLL_CTL_ADD, ep2, 1, 0, 0],
-                             &mut f, &cyc, 0, &mut net, &con,
+                             &mut f, &cyc, 0, &mut SigState::new(), &mut net, &con,
                              &mut |_| true, &mut |_, _| None);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "cycle add: {:?}", a);
         let a = answer_event(LINUX_EPOLL_PWAIT,
-                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0, &mut SigState::new(),
                              &mut net, &con, &mut |_| true,
                              &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
                                  Some(POLLIN)

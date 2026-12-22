@@ -765,7 +765,7 @@ sidecar deliberately still owed. What exists now:
   takes exactly the path it always took.
 
 **Host test** (`tests/linux_personality_host_test.c`, 19 checks at
-increment 2; 300 `CHECK` sites today): the predicate's truth table including
+increment 2; 304 `CHECK` sites today): the predicate's truth table including
 the "an unrecognised personality intercepts nothing" case (§10.3's
 inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
@@ -775,7 +775,7 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 166 clause ids today, no `GUARD-KIND` — source-only, so it
+landed, 167 clause ids today, no `GUARD-KIND` — source-only, so it
 runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
@@ -1017,7 +1017,7 @@ lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
 29/29 and its smoke 18/18 unchanged in that run — a boot adds an
-observation, not a new clause (166 clause ids and 168 smoke teeth today).
+observation, not a new clause (167 clause ids and 169 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
@@ -5029,8 +5029,9 @@ and identity owing no probe, a `SETMASK` that drops blocked bits owing one,
 a foreign `how` writing neither output, and the tag being one number for both
 ends. Clause **AD** pins the crossing and its order (the stage is armed
 before the describe, the commit sits after the payload copy, the sidecar's
-file has exactly ONE `sig.mask = new_mask;`, which is the ordinary arm's).
-`tests/linux_personality_host_test.c` (249 checks in that run; 300
+ordinary arm has `sig.mask = new_mask;` (the epoll temporary-mask arm
+landed at increment 54 is the other writer)).
+`tests/linux_personality_host_test.c` (249 checks in that run; 304
 `CHECK` sites today) carries the prerequisite
 the arm needed: tkill's three payloadless successes are 0-byte successes
 alongside read and getdents64, while a staged struct number still refuses
@@ -6136,13 +6137,11 @@ data word and the drained counter/EAGAIN), then parks in a 20 ms empty
 `epoll_ctl` payload, `epoll_pwait` payload, `wait (epoll)` and `epoll wake`
 lines; `evidence/linux_epoll_probe_boot.log` keeps the passing serial.
 
-**Named limits.** `epoll_pwait` with a non-NULL sigmask still answers
-ENOSYS; only eventfd (not epoll-nested or socket/file) readiness is
-reported by epoll; a blocking eventfd `read` answers EAGAIN instead of
+**Named limits.** A blocking eventfd `read` answers EAGAIN instead of
 parking; eventfd `dup` copies the counter value rather than sharing one
-object; `fcntl`, futex PI/requeue/process-shared, `mprotect` W+X, unknown
-`open` flags/kinds and non-`SET_FS` `arch_prctl` remain as named in
-Appendix B.
+object; epoll_pwait's temporary sigmask landed at increment 54 (§10.49);
+`fcntl`, futex PI/requeue/process-shared, `mprotect` W+X, unknown `open`
+flags/kinds and non-`SET_FS` `arch_prctl` remain as named in Appendix B.
 
 ### 10.48 E7 increment 53 — epoll watches VFS descriptors, sockets, console and nested epoll
 
@@ -6180,6 +6179,50 @@ copies the counter value rather than sharing one object; `fcntl`, futex
 PI/requeue/process-shared, `mprotect` W+X, unknown `open` flags/kinds,
 non-`SET_FS` `arch_prctl`, and the signal/capability remainders remain as
 named in Appendix B.
+
+### 10.49 E7 increment 54 — epoll_pwait temporary sigmask and restore
+
+**What changed.** `kernel/linux_abi.c`'s `linux_sig_copy_plan` now plans
+`epoll_pwait`'s optional sigmask: a NULL sigmask owes no copy; a non-NULL one
+refuses a foreign `sigsetsize` (not 8) EINVAL and a non-canonical span EFAULT
+at the first trap, and copies the 8-byte set in. `user/sidecar/src/linux.rs`
+applies the temporary mask for the wait: `epoll_pwait` rejects a foreign
+`sigsetsize` EINVAL before any change, runs the reveal ladder (default
+terminate kills, default stop refuses E_NOSYS, ignored revealed signals are
+discarded by `sig_discard_ignored_revealed`), installs `sig.mask = new_mask`
+and carries the pre-call mask in `Answer::EpollWait(..., Option<u64>)` and
+`Forward::pending_sigmask`. Every return restores the pre-call mask: an
+immediate ready or timeout-0 reply, a parked wake, a parked handler frame
+(which then uses the restored mask), and a parked signal interrupted only by
+the temporary mask (answered EINTR with the signal left pending when the
+pre-call mask blocks it). `expected_req_len` expects 72 + 8 bytes when the
+sigmask pointer is present with a valid sigsetsize.
+
+**Guard, tests and evidence.** Guard clause AO in
+`tests/linux_personality_check.sh` pins the kernel copy plan, the sidecar
+mask install/restore and passthrough fields, the host check and the live
+marker/check; smoke tooth t180 (`epoll-sigmask-unrestored`) deletes the
+saved-mask line and requires AO to redden. `tests/linux_personality_host_test.c`
+adds four `linux_sig_copy_plan(LINUX_EPOLL_PWAIT, ...)` checks (NULL, valid
+copy, foreign sigsetsize EINVAL, non-canonical EFAULT).
+`user/sidecar/src/linux.rs`'s epoll unit test now covers the sigsetsize
+EINVAL, a parked wait with `Some(old)` and the temporary mask installed, and
+a ready wait; `expected_req_len` checks the 72+8 and 72 shapes.
+`user/sidecar/fixtures/e7_epoll_probe.S` (rebuilt flat) adds
+`E7EP-SIGMASK-OK`: a mask query is 0, epoll_pwait with sigsetsize 16 returns
+EINVAL, a 10 ms wait with `&sigmask` returns 0 and the query shows the mask
+restored, and a timeout-0 wait with the sigmask restores it again.
+`tests/linux_epoll_probe_check.sh` asserts the marker, the fixture's
+`rt_sigprocmask` (14) call, the sidecar's query line and the kernel's
+sigsetsize refusal; `evidence/linux_epoll_probe_boot.log` keeps the passing
+serial.
+
+**Named limits.** A handler pending at entry is delivered only when the wait
+parks (with timeout 0 or ready events it stays pending); a default-action
+signal revealed only by the temporary mask is acted on at entry; the
+existing eventfd blocking-read, eventfd dup, futex PI/requeue/process-shared,
+mprotect W+X, fcntl, open and arch_prctl limits remain as named in
+Appendix B.
 
 ## Appendix A — Evidence index
 
@@ -6244,7 +6287,7 @@ Everything this document asserts about the tree, with its source:
 
 ## Appendix B — Named gaps, each with its destination
 
-**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes and the signal remainders. The process lifecycle row is now **LANDED** with its remaining limits named inside the row; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, the memory class's last seam (`munmap`) at increment 25 (guard clause X), thread limits **LANDED** at increment 47 (§10.42, guard clause AH) with the 8-per-group cap and all-or-nothing shared clone flags kept as the policy, namespaces/set_tid/`/proc` **LANDED as out-of-scope-by-name policy** at increment 48 (§10.43, guard clause AI), the accepted no-vDSO decision **pinned live** at increment 49 (§10.44, guard clause AJ), ARM64 userspace **pinned as out-of-scope-by-decision** at increment 50 (§10.45, guard clause AK), whose row names H2 item #1 as its destination, and futex `WAIT_BITSET`/`WAKE_BITSET` with absolute timeouts and `CLOCK_REALTIME` **landed** at increment 51 (§10.46, guard clause AL), narrowing the futex row to PI/requeue/process-shared; epoll eventfd readiness and blocking `epoll_pwait` waits **landed** at increment 52 (§10.47, guard clause AM), narrowing the epoll row to its named limits; epoll readiness for VFS descriptors (pipes, unix socketpairs), sockets, the console and nested epoll instances **landed** at increment 53 (§10.48, guard clause AN) — each named by its own row below.
+**Register checked 2026-12-06, after the open-gap sweep.** The OPEN rows at the end of this table, and the syscall table, thread header and tests they cite, were read against the tree on that date, and then each landed row in turn — its cited files, symbols, clauses, teeth and committed log lines, where the tree can answer them — which corrected two drifting check counts (the personality and syscall-table host tests). Claims that rest on another repository's history or on a run alone, such as the `#58/#62` commits and runtime check totals, are left as their increment reported them. A row's third cell says **LANDED** only when the gap is closed in the tree and the cell names the section, test and evidence that closed it. One remainder stays visible inside a landed row rather than being swept: `xsetbv`/`CR4.OSXSAVE` (§5.3). The gaps still open are the rows marked **OPEN** at the end of the table below — syscall absences and narrowed shapes and the signal remainders. The process lifecycle row is now **LANDED** with its remaining limits named inside the row; the two thread-group remainders sit inside those OPEN rows rather than in a row of their own. Console reads and poll's waiting half (§10.13's poll coda, guard clause S) **LANDED** at increments 23–24, the memory class's last seam (`munmap`) at increment 25 (guard clause X), thread limits **LANDED** at increment 47 (§10.42, guard clause AH) with the 8-per-group cap and all-or-nothing shared clone flags kept as the policy, namespaces/set_tid/`/proc` **LANDED as out-of-scope-by-name policy** at increment 48 (§10.43, guard clause AI), the accepted no-vDSO decision **pinned live** at increment 49 (§10.44, guard clause AJ), ARM64 userspace **pinned as out-of-scope-by-decision** at increment 50 (§10.45, guard clause AK), whose row names H2 item #1 as its destination, and futex `WAIT_BITSET`/`WAKE_BITSET` with absolute timeouts and `CLOCK_REALTIME` **landed** at increment 51 (§10.46, guard clause AL), narrowing the futex row to PI/requeue/process-shared; epoll eventfd readiness and blocking `epoll_pwait` waits **landed** at increment 52 (§10.47, guard clause AM), narrowing the epoll row to its named limits; epoll readiness for VFS descriptors (pipes, unix socketpairs), sockets, the console and nested epoll instances **landed** at increment 53 (§10.48, guard clause AN), and epoll_pwait's temporary sigmask with its pre-call restore **landed** at increment 54 (§10.49, guard clause AO) — each named by its own row below.
 
 | Gap | Consequence if unaddressed | Destination |
 |---|---|---|
@@ -6273,7 +6316,7 @@ Everything this document asserts about the tree, with its source:
 | No time source across the sidecar's ABI | `clock_gettime` (228) refuses; the no-vDSO proof (§5.5) shows the first user makes this call | **LANDED** — increment 19 (§10.14): REALTIME/MONOTONIC answered by the sidecar through the 16-byte copy-out with the 2026-01-07 epoch pinned, so the gate's filename is the seam's value and not the host's; `tests/linux_personality_host_test.c` pins the reply shape and that a zero count there is not "success with no payload" (unlike `read`) |
 | No console-input state, so a WAITING `poll` cannot answer | a timed `poll` (census ×1) and a read on an empty buffer would either refuse by name or spin the caller's own loop | **LANDED** — increments 23–24: buffered reads plus the pending `Answer::ReadWait`; poll's array IN/OUT plans, `poll_scan`, `Answer::PollWait` with a real deadline (`SYS_SLS_NOW_NS` 329, `next_wait_ns`), and revents rewritten on every reply; guard clause S (§10.13's poll coda) |
 | Syscall gaps real runtimes call: increment 45 closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96, `getppid` 110 and `fcntl` F_DUPFD/F_DUPFD_CLOEXEC; increment 46 (§10.41) closed `nanosleep`/`clock_nanosleep` 35/230, `sendmsg`/`recvmsg` 46/47 and `getsockname`/`getsockopt`/`setsockopt` 51/55/54 (one-iovec message shape; named limits), leaving the narrowed epoll/futex/mprotect shapes below | a runtime that calls past the census's 26 numbers (nearly all of libc's better half: `pipe`, `gettimeofday`, `uname`) stops at the first such call rather than running | **OPEN, partly closed**: the Python candidate's census (`tools/linux_python_candidate_syscall_census.txt`) closed ten numbers this row used to list — `fstat` 5, `ioctl` 16, `readv` 19, `getcwd` 79, `readlink` 89 and `getuid`/`getgid`/`geteuid`/`getegid`/`getrandom` 102/104/107/108/318 — and their **arms and reply plans landed**: each is a row in `kernel/linux_abi.c` (`LSC_FD` for the file class and path calls, `LSC_LOCAL` for credentials and entropy, which the sidecar owns), with its reply plan there and its routing and answer in `user/sidecar/src/linux.rs`; each is checked in `tests/linux_syscall_table_host_test.c`'s `want[]` and length clause, and the plans and arms are pinned by `tests/linux_personality_host_test.c` (the termios bytes, the `fstat` mode, the count-truth shape rules, the `readv` iovec staging, the `getrandom` flags and zero-length path) and by the sidecar's unit tests. A boot probe (`user/sidecar/fixtures/e7_abi_rows_probe.S`, `tests/linux_abi_rows_probe_check.sh`) measured them live in one committed serial (`evidence/linux_abi_rows_probe_boot.log`). **Named limits:** `ioctl` serves only `TCGETS` on the console; `readv` stages one iovec; `readlink` cannot return a target (the VFS has no symlinks, so it answers `ENOENT`/`EINVAL`); `getrandom` fills from a seeded PRNG, not an entropy source. Increment 45 (§10.40) closed `pipe`/`pipe2` 22/293, `dup`/`dup2`/`dup3` 32/33/292, `socketpair` 53, `uname` 63, `gettimeofday` 96 and `getppid` 110, widened `fcntl` with `F_DUPFD`/`F_DUPFD_CLOEXEC`, and proved them in the live ABI-rows probe plus guard clause AF. The remaining numbers and narrowed shapes stay OPEN: epoll's eventfd event source and blocking wait landed at increment 52 (§10.47, guard clause AM) with sigmask/nested-epoll limits named there, futex still refuses PI/requeue/process-shared (increment 51 added WAIT_BITSET/WAKE_BITSET, §10.46), and mprotect still refuses W+X. The table is the census's, not a wish list, so closing a number starts with a `strace` run over a binary that makes it, then a row plus the length clause, then a boot fixture under `user/sidecar/fixtures/` that calls it and a committed serial showing the answer |
-| Rows present but narrowed: `epoll_pwait` serves eventfd, VFS pipe/socketpair, console, socket and nested-epoll readiness with blocking waits and a 16-event cap but refuses a non-NULL sigmask (increments 52–53, §10.47, §10.48), `fcntl` answers four commands, `futex` serves `WAIT`/`WAKE`/`WAIT_BITSET`/`WAKE_BITSET` with the private flag, relative WAIT/WAKE timeout, absolute WAIT_BITSET timeout and CLOCK_REALTIME, but no PI/requeue/process-shared/checkpoint-bitset, `mprotect` refuses W\|X, `open` refuses unknown flags and kinds, `arch_prctl` refuses any command but `SET_FS` | a program that assumes `epoll` wakes it, uses `F_DUPFD`, or needs PI/requeue futexes is answered by name instead of working | **OPEN** — futex `WAIT_BITSET`/`WAKE_BITSET` landed at increment 51 (§10.46, guard clause AL; `evidence/linux_futex_bitset_boot.log`) epoll eventfd readiness/blocking wait landed at increment 52 (§10.47, guard clause AM; `evidence/linux_epoll_probe_boot.log`) and epoll VFS/socket/console/nested readiness landed at increment 53 (§10.48, guard clause AN; `evidence/linux_epoll_probe_boot.log`), leaving PI/requeue/process-shared and the other shapes; each shape is its own increment with its own tooth: `tests/linux_futex_host_test.c` for the futex shapes, `tests/linux_personality_host_test.c` and `tests/linux_syscall_table_host_test.c` for the memory and table refusals, `user/sidecar/src/linux.rs`'s `answer_event` tests for epoll's replies, and a boot arm in `tests/e7_gate_check.sh` or a sidecar fixture showing the new shape answered; the refused shapes' serial lines are already pinned and must keep reddening where they still apply |
+| Rows present but narrowed: `epoll_pwait` serves eventfd, VFS pipe/socketpair, console, socket and nested-epoll readiness with blocking waits, a 16-event cap and a temporary non-NULL sigmask restored on return (increments 52–54, §10.47–§10.49), `fcntl` answers four commands, `futex` serves `WAIT`/`WAKE`/`WAIT_BITSET`/`WAKE_BITSET` with the private flag, relative WAIT/WAKE timeout, absolute WAIT_BITSET timeout and CLOCK_REALTIME, but no PI/requeue/process-shared/checkpoint-bitset, `mprotect` refuses W\|X, `open` refuses unknown flags and kinds, `arch_prctl` refuses any command but `SET_FS` | a program that assumes `epoll` wakes it, uses `F_DUPFD`, or needs PI/requeue futexes is answered by name instead of working | **OPEN** — futex `WAIT_BITSET`/`WAKE_BITSET` landed at increment 51 (§10.46, guard clause AL; `evidence/linux_futex_bitset_boot.log`) epoll eventfd readiness/blocking wait landed at increment 52 (§10.47, guard clause AM; `evidence/linux_epoll_probe_boot.log`) epoll VFS/socket/console/nested readiness landed at increment 53 (§10.48, guard clause AN; `evidence/linux_epoll_probe_boot.log`) and epoll_pwait's temporary sigmask landed at increment 54 (§10.49, guard clause AO; `evidence/linux_epoll_probe_boot.log`), leaving PI/requeue/process-shared and the other shapes; each shape is its own increment with its own tooth: `tests/linux_futex_host_test.c` for the futex shapes, `tests/linux_personality_host_test.c` and `tests/linux_syscall_table_host_test.c` for the memory and table refusals, `user/sidecar/src/linux.rs`'s `answer_event` tests for epoll's replies, and a boot arm in `tests/e7_gate_check.sh` or a sidecar fixture showing the new shape answered; the refused shapes' serial lines are already pinned and must keep reddening where they still apply |
 | Signal remainders: no async preemption (delivery only on the reply to a syscall the task made or on the 14-unblock reveal, so a spinning task is never signalled), standard signals retain one pending payload in `SigState.std_payload` while collapsing to one pending bit; increment 43 adds that retention and increment 44 lets `rt_sigprocmask` unblock deliver a pending handler directly (oldset staged and written, live `XSTDQ-*` markers); increment 38 added `kill`/`tgkill` rows, increment 39 resolves another task row (child/sibling) by pid or tgid/tid, increment 40 resolves process-group `kill` (negative pid and pid 0) through inherited pgids, increment 41 adds bounded real-time queueing (16 instances per signal 32..=64), and increment 42 adds `rt_sigqueueinfo`/`rt_tgsigqueueinfo` with per-instance si_code/sender-pid/si_value payloads, sender root si_uid and live FIFO proof for three queued SIGRT 32 instances), the legacy FXSAVE `fpstate` is present and restored (increment 37; AVX/xsave and per-task XMM switching are still open), no restart window inside the restorer (`SA_RESTART` never applies), a synthetic restorer rather than the guest's trampoline, and `ucontext` fields beyond `uc_sigmask` unpopulated | Go's GC/preemption path still never runs (no async preemption); another process cannot signal this one; a handler that expects its libc's restorer semantics gets neither restart nor full context | **OPEN — P1-C/P1-D** — the closer is P1-D's acceptance pair: a Go fixture at `GODEBUG=asyncpreemptoff=0` with default `GOGC` spinning in a call-free loop and asserting the runtime's own GC line and exit 0, plus an `os/signal` SIGTERM arm that prints and exits 0; increment 37 added a live XMM-clobber restore check (marker 413) and host FXSAVE round-trip tests in `tests/linux_sigframe_host_test.c`, increment 38 added `kill`/`tgkill` rows, increment 39 added cross-task child/sibling targeting, increment 40 added process-group `kill`, increment 41 added bounded real-time queueing, increment 42 added per-instance siginfo payload queueing with host/unit tests and a live FIFO boot probe check, and increment 43 added retained standard-signal payloads with a live blocked-poll probe, and the live arm runs through `tests/linux_signal_probe_check.sh` with its serial committed |
 | No vDSO, by decision (§5.5): the auxv carries no `AT_SYSINFO_EHDR` and no vDSO image is mapped, so `clock_gettime` (228) and `gettimeofday` (96) are real traps | every clock read pays a trap and a sidecar round trip; a libc that assumes the vDSO page must fall back (musl does, so this is a cost, not a wall) | **ACCEPTED, pinned live at increment 49 (§10.44, guard clause AJ)** — the census proof `tools/linux_syscall_census_novdso.txt` is compared row for row by `tests/linux_abi_census_check.sh`; the live `e7_vdso_probe.S` walks its auxv and proves `AT_SYSINFO_EHDR` absent (`E7VD-AUX-OK`) and traps both clock calls (`E7VD-CLOCK-OK`), with sidecar lines `num=000000E4` and `num=00000060` for child `e7.vdso.probe.0` asserted by `tests/linux_vdso_probe_check.sh` (`evidence/linux_vdso_probe_boot.log`); reopening means mapping a vDSO image and supplying `AT_SYSINFO_EHDR`, and the closer is a census of the same binary in which 228 no longer appears because `clock_gettime` resolved in the page |
 | No namespaces of any kind: no PID, UTS, mount, net, user, IPC or cgroup namespace; no `/proc` files; and `clone3`'s `set_tid`/`set_tid_size` refused by name (`kernel/linux_thread.c:131`, alongside `pidfd`, `exit_signal` and `cgroup`) | `ps`, `/proc/self` readers, container-shaped tools and any runtime that chooses its own TIDs cannot work; a thread that asks for a chosen tid is refused at the clone | **LANDED — out of scope by name, policy set 2026-12-22 (increment 48, §10.43)** — namespaces, chosen TIDs and `/proc` stay absent by policy. `kernel/linux_thread.h` names all seven namespace/cgroup bits in `LINUX_CLONE_NEW_FLAGS` outside `LINUX_CLONE_ALLOWED`; `tests/linux_clone_host_test.c` refuses each on clone and clone3; `linux_thread.c` refuses every `set_tid`/`set_tid_size` list; the live `e7_thread_probe.S` proves all four markers (`E7TG-NS-OK`, `E7TG-NS3-OK`, `E7TG-SETTID-OK`, `E7TG-NOPROC-OK`) in `evidence/linux_namespace_probe_boot.log`; `tests/linux_thread_probe_check.sh`, `tests/thread_group_check.sh` I1–I5 and `tests/linux_personality_check.sh` AI pin the refusals. Real namespace objects remain unimplemented and out of scope |
