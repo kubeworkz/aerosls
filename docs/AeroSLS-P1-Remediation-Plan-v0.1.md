@@ -297,7 +297,8 @@ exit code (7) propagates; then `sh`-shaped: fork + exec + wait in a loop.
 Tooth: drop the exit-status plumbing → the parent observes 0 instead of 7.
 
 Out of scope, named: multi-process checkpoint/restore (the TG-2d payload is
-single-group), and PID namespaces (`/proc`-shaped tools).
+single-group), and all namespaces / `set_tid` / `/proc` (pinned by increment 48,
+shim design §10.43: refused or absent by policy, not implemented).
 
 ---
 

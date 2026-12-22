@@ -2367,6 +2367,26 @@ else
     bad "AH. an increment-47 thread-limit pin is gone: cap 8, all-or-nothing shared flags on clone and clone3, EAGAIN admission, or the live partial/limit markers"
 fi
 
+# ─── AI. E7 increment 48: no namespaces, no set_tid, no /proc ────────────
+if grep -qF '#define LINUX_CLONE_NEW_FLAGS' "$LTHH" && \
+   grep -qF '#define LINUX_CLONE_NEWPID     0x20000000ull' "$LTHH" && \
+   grep -qF 'item 6: NS/CGROUP/UTS/IPC/USER/PID/NET bits are outside the allowlist' "$LCHUT" && \
+   grep -qF 'item 6: clone3 refuses all seven namespace/cgroup bits EINVAL' "$LCHUT" && \
+   grep -qF 'if (a->set_tid != 0 || a->set_tid_size != 0) return -LINUX_EINVAL;' "$LTHC" && \
+   grep -qF 'a set_tid list is refused: PID namespaces are out of scope by name' "$LCHUT" && \
+   grep -qF 'E7TG-NS-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-NS3-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-SETTID-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-NOPROC-OK' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF '/proc/self/stat' user/sidecar/fixtures/e7_thread_probe.S && \
+   grep -qF 'E7TG-NS-OK' tests/linux_thread_probe_check.sh && \
+   grep -qF 'E7TG-NOPROC-OK' tests/linux_thread_probe_check.sh && \
+   ! grep -qF '"/proc' user/sidecar/src/linux.rs user/vfs/src/vfs.rs; then
+    ok "AI. increment 48 pins the out-of-scope-by-name policy: all seven namespace/cgroup clone flags stay outside the allowlist and are refused EINVAL, clone3 refuses every set_tid list, the live probe opens three /proc/self files and requires ENOENT, and neither sidecar nor VFS grew a /proc special case"
+else
+    bad "AI. an increment-48 no-namespace/no-set_tid/no-proc pin is gone"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

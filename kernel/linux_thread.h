@@ -59,6 +59,21 @@ struct TaskContext;
 #define LINUX_CLONE_SYSVSEM  0x00040000ull
 #define LINUX_CLONE_SETTLS   0x00080000ull
 
+/* Increment 48: namespaces remain out of scope by name. These bits are named
+ * so the host test, the source guard and the live probe pin the refusal on
+ * both clone spellings; none is in LINUX_CLONE_ALLOWED. */
+#define LINUX_CLONE_NEWNS      0x00020000ull
+#define LINUX_CLONE_NEWCGROUP  0x02000000ull
+#define LINUX_CLONE_NEWUTS     0x04000000ull
+#define LINUX_CLONE_NEWIPC     0x08000000ull
+#define LINUX_CLONE_NEWUSER    0x10000000ull
+#define LINUX_CLONE_NEWPID     0x20000000ull
+#define LINUX_CLONE_NEWNET     0x40000000ull
+#define LINUX_CLONE_NEW_FLAGS  (LINUX_CLONE_NEWNS | LINUX_CLONE_NEWCGROUP | \
+                                LINUX_CLONE_NEWUTS | LINUX_CLONE_NEWIPC | \
+                                LINUX_CLONE_NEWUSER | LINUX_CLONE_NEWPID | \
+                                LINUX_CLONE_NEWNET)
+
 #define LINUX_CLONE_CHILD_CLEARTID 0x00200000ull
 #define LINUX_CLONE_PARENT_SETTID  0x00100000ull
 #define LINUX_CLONE_CHILD_SETTID   0x01000000ull

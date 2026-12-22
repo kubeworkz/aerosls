@@ -16,6 +16,10 @@
 #   E7TG-SHARED-OK   the parent's own write after the settle window
 #   E7TG-PARTIAL-OK  every one-missing shared-flag clone was refused -EINVAL
 #   E7TG-LIMIT-OK    the group filled to 8 live threads; the 9th clone was -EAGAIN
+#   E7TG-NS-OK       all seven namespace flags were refused -EINVAL by clone
+#   E7TG-NS3-OK      clone3 refused a namespace flag -EINVAL
+#   E7TG-SETTID-OK   clone3 refused both set_tid list shapes -EINVAL
+#   E7TG-NOPROC-OK   /proc/self/stat, status and maps all opened -ENOENT
 #   E7TG-FAIL        any refusal/mismatch (must be absent)
 # Kernel lines:
 #   [E7] clone: TID <tid> joins group <gid> (leader <gid>)
@@ -69,6 +73,17 @@ grep -qF 'E7TG-PARTIAL-OK' "$TFIX" && grep -qF '.Lpartial_masks:' "$TFIX" \
 grep -qF 'E7TG-LIMIT-OK' "$TFIX" && grep -qF 'cmp     $-11, %rax' "$TFIX" \
     && sok "item 5: the fixture fills a group to eight and requires -EAGAIN on the ninth" \
     || sbad "item 5: the fixture lost its 8-thread cap check"
+grep -qF 'E7TG-NS-OK' "$TFIX" && grep -qF 'E7TG-NS3-OK' "$TFIX" \
+    && grep -qF '.Lns_masks:' "$TFIX" \
+    && sok "item 6: the fixture requests every namespace bit on clone and clone3" \
+    || sbad "item 6: the fixture lost its namespace-refusal checks"
+grep -qF 'E7TG-SETTID-OK' "$TFIX" && grep -qF 'mov     $435, %eax' "$TFIX" \
+    && sok "item 6: the fixture exercises clone3 set_tid refusal shapes" \
+    || sbad "item 6: the fixture lost its set_tid refusal check"
+grep -qF 'E7TG-NOPROC-OK' "$TFIX" && grep -qF '/proc/self/stat' "$TFIX" \
+    && grep -qF '/proc/self/status' "$TFIX" && grep -qF '/proc/self/maps' "$TFIX" \
+    && sok "item 6: the fixture probes three /proc/self files for ENOENT" \
+    || sbad "item 6: the fixture lost its no-/proc checks"
 
 [ "$src_fails" -eq 0 ] || { echo "linux_thread_probe_check: $src_fails source failure(s)"; exit 1; }
 
@@ -175,6 +190,18 @@ grep -aqF 'E7TG-PARTIAL-OK' "$LOG" \
 grep -aqF 'E7TG-LIMIT-OK' "$LOG" \
     && ok "E7TG-LIMIT-OK: the group held 8 live threads and the 9th clone returned -EAGAIN" \
     || bad "E7TG-LIMIT-OK is missing"
+grep -aqF 'E7TG-NS-OK' "$LOG" \
+    && ok "E7TG-NS-OK: clone refused all seven namespace/cgroup flags with -EINVAL" \
+    || bad "E7TG-NS-OK is missing"
+grep -aqF 'E7TG-NS3-OK' "$LOG" \
+    && ok "E7TG-NS3-OK: clone3 refused a namespace flag with -EINVAL" \
+    || bad "E7TG-NS3-OK is missing"
+grep -aqF 'E7TG-SETTID-OK' "$LOG" \
+    && ok "E7TG-SETTID-OK: clone3 refused both set_tid list shapes with -EINVAL" \
+    || bad "E7TG-SETTID-OK is missing"
+grep -aqF 'E7TG-NOPROC-OK' "$LOG" \
+    && ok "E7TG-NOPROC-OK: /proc/self/stat, status and maps all opened -ENOENT" \
+    || bad "E7TG-NOPROC-OK is missing"
 if grep -aqF 'E7TG-FAIL' "$LOG"; then
     bad "the probe reported E7TG-FAIL"
 else
@@ -241,8 +268,6 @@ group_exits="$(grep -acF "[E7] group exit: group $gid " "$LOG")"
 
 echo ""
 echo "linux_thread_probe_check: $fails failure(s)"
-if [ "$fails" -ne 0 ]; then
-    cp "$LOG" "${E7TP_LOG:-/tmp/linux_thread_probe_boot.log}" 2>/dev/null && \
-        echo "boot log kept at ${E7TP_LOG:-/tmp/linux_thread_probe_boot.log}"
-fi
+cp "$LOG" "${E7TP_LOG:-/tmp/linux_thread_probe_boot.log}" 2>/dev/null && \
+    echo "boot log kept at ${E7TP_LOG:-/tmp/linux_thread_probe_boot.log}"
 [ "$fails" -eq 0 ]

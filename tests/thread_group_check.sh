@@ -353,6 +353,29 @@ need "$PDC" 'if (g->live_threads >= LINUX_THREADS_MAX) return -LINUX_EAGAIN;' "H
 all_fixed "$TFIX" "H4" "the live probe requests all six partial masks and fills a group to eight before requiring -EAGAIN" \
     'E7TG-PARTIAL-OK' 'E7TG-LIMIT-OK' '.Lpartial_masks:' 'cmp     $-11, %rax'
 
+# ─── I. Increment 48: namespaces, set_tid and /proc stay out by name ─────
+all_fixed "$LTH" "I1" "the seven namespace/cgroup bits are named and outside the clone allowlist" \
+    '#define LINUX_CLONE_NEWNS      0x00020000ull' \
+    '#define LINUX_CLONE_NEWCGROUP  0x02000000ull' \
+    '#define LINUX_CLONE_NEWUTS     0x04000000ull' \
+    '#define LINUX_CLONE_NEWIPC     0x08000000ull' \
+    '#define LINUX_CLONE_NEWUSER    0x10000000ull' \
+    '#define LINUX_CLONE_NEWPID     0x20000000ull' \
+    '#define LINUX_CLONE_NEWNET     0x40000000ull' \
+    '#define LINUX_CLONE_NEW_FLAGS'
+need "$LTC" 'if (a->set_tid != 0 || a->set_tid_size != 0) return -LINUX_EINVAL;' "I2" \
+    "clone3 refuses every set_tid list by name"
+all_fixed "$TFIX" "I3" "the live probe exercises namespace flags, set_tid and /proc absence" \
+    'E7TG-NS-OK' 'E7TG-NS3-OK' 'E7TG-SETTID-OK' 'E7TG-NOPROC-OK' \
+    '.Lns_masks:' '/proc/self/stat' '/proc/self/status' '/proc/self/maps'
+all_fixed "tests/linux_thread_probe_check.sh" "I4" "the live check asserts all four increment-48 markers" \
+    'E7TG-NS-OK' 'E7TG-NS3-OK' 'E7TG-SETTID-OK' 'E7TG-NOPROC-OK'
+if grep -qF '"/proc' user/sidecar/src/linux.rs user/vfs/src/vfs.rs user/vfs/src/ramfs.rs 2>/dev/null; then
+    bad "I5. a /proc special case appeared in the sidecar or VFS; item 6 keeps /proc absent by name"
+else
+    ok "I5. the sidecar and VFS carry no /proc special case"
+fi
+
 # ─── Verdict ──────────────────────────────────────────────────────────────
 echo "thread_group_check: $fails failure(s)"
 [ "$fails" -eq 0 ]

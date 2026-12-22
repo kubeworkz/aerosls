@@ -103,6 +103,21 @@ int main(void) {
         }
         CHECK(all_refused,
               "every flag outside the allowlist — vfork, parent, ptrace, namespace and unknown — is refused EINVAL");
+
+        const uint64_t ns[] = {
+            LINUX_CLONE_NEWNS, LINUX_CLONE_NEWCGROUP, LINUX_CLONE_NEWUTS,
+            LINUX_CLONE_NEWIPC, LINUX_CLONE_NEWUSER, LINUX_CLONE_NEWPID,
+            LINUX_CLONE_NEWNET,
+        };
+        int ns_refused = 1;
+        for (unsigned i = 0; i < sizeof(ns) / sizeof(ns[0]); i++) {
+            struct LinuxClonePlan p;
+            if (linux_clone_plan(GO | ns[i], STACK, TLS, 0, 0, PARENT_FS,
+                                 &p) != -LINUX_EINVAL)
+                ns_refused = 0;
+        }
+        CHECK(ns_refused && (LINUX_CLONE_ALLOWED & LINUX_CLONE_NEW_FLAGS) == 0,
+              "item 6: NS/CGROUP/UTS/IPC/USER/PID/NET bits are outside the allowlist and all seven refused EINVAL");
     }
 
     /* ── 3. Each mandatory shared flag is enforced ───────────────────────── */
@@ -389,6 +404,23 @@ int main(void) {
               -LINUX_EINVAL,
               "item 5: clone3 requires the six shared flags all-or-nothing too");
         a.flags = GO;
+        {
+            const uint64_t ns[] = {
+                LINUX_CLONE_NEWNS, LINUX_CLONE_NEWCGROUP, LINUX_CLONE_NEWUTS,
+                LINUX_CLONE_NEWIPC, LINUX_CLONE_NEWUSER, LINUX_CLONE_NEWPID,
+                LINUX_CLONE_NEWNET,
+            };
+            int ns3_refused = 1;
+            for (unsigned i = 0; i < sizeof(ns) / sizeof(ns[0]); i++) {
+                a.flags = GO | ns[i];
+                if (linux_clone3_plan(&a, LINUX_CLONE_ARGS_SIZE, PARENT_FS,
+                                      &p) != -LINUX_EINVAL)
+                    ns3_refused = 0;
+            }
+            a.flags = GO;
+            CHECK(ns3_refused,
+                  "item 6: clone3 refuses all seven namespace/cgroup bits EINVAL");
+        }
         CHECK(linux_clone_plan(GO | 0x00008000ull, STACK, 0, 0, 0, PARENT_FS,
                                &p) == -LINUX_EINVAL,
               "clone3's planner does not widen the allowlist: CLONE_PARENT still fails");

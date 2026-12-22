@@ -46,12 +46,22 @@
  *   - after the first child exits, the leader fills its group to eight live
  *     threads and the ninth clone is refused -EAGAIN (E7TG-LIMIT-OK).
  *
+ * Increment 48 pins the out-of-scope by name policy: no namespaces, no
+ * set_tid list, no /proc files. The probe requests each namespace bit on
+ * clone (E7TG-NS-OK), a namespace bit and two set_tid shapes on clone3
+ * (E7TG-NS3-OK / E7TG-SETTID-OK), and opens three /proc/self files expecting
+ * -ENOENT (E7TG-NOPROC-OK).
+ *
  * Serial markers (the positive evidence):
  *   E7TG-START
  *   E7TG-CHILD-OK
  *   E7TG-SHARED-OK
  *   E7TG-PARTIAL-OK
  *   E7TG-LIMIT-OK
+ *   E7TG-NS-OK
+ *   E7TG-NS3-OK
+ *   E7TG-SETTID-OK
+ *   E7TG-NOPROC-OK
  * Any failure prints E7TG-FAIL and parks; tests/linux_thread_probe_check.sh
  * asserts the positives, the absence of the failure, the first clone and
  * child-exit lines, and exactly one group teardown.
@@ -93,6 +103,108 @@ _start:
     syscall
     cmp     %r13, %rax
     jne     .Lfail
+
+    /* Increment 48: namespace flags are refused by name on clone (56). */
+    lea     .Lns_masks(%rip), %rbx
+    lea     .Lns_masks_end(%rip), %r13
+.Lns_loop:
+    mov     $0x000D0F00, %edi
+    or      (%rbx), %rdi
+    lea     0x2000(%r12), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    mov     $56, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lfail
+    add     $8, %rbx
+    cmp     %r13, %rbx
+    jb      .Lns_loop
+    lea     .Lns_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lns_ok_end-.Lns_ok, %edx
+    mov     $1, %eax
+    syscall
+
+    /* Increment 48: clone3 refuses a namespace flag and any set_tid list. */
+    lea     0x200(%r12), %rbx
+    xor     %eax, %eax
+.Lca_zero:
+    movq    $0, (%rbx,%rax,8)
+    inc     %eax
+    cmp     $11, %eax
+    jb      .Lca_zero
+    movq    $0x000D0F00, (%rbx)       /* flags */
+    lea     0x2000(%r12), %rax
+    movq    %rax, 40(%rbx)            /* stack */
+    lea     0x300(%r12), %rax
+    movl    $0x3039, (%rax)           /* set_tid[0] = 12345 */
+    movq    %rax, 64(%rbx)            /* set_tid */
+    movq    $1, 72(%rbx)              /* set_tid_size */
+    movq    $0x200D0F00, %rax         /* GO | CLONE_NEWPID */
+    movq    %rax, (%rbx)
+    mov     %rbx, %rdi
+    mov     $88, %esi
+    mov     $435, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lfail
+    lea     .Lns3_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lns3_ok_end-.Lns3_ok, %edx
+    mov     $1, %eax
+    syscall
+    movq    $0x000D0F00, (%rbx)
+    mov     %rbx, %rdi
+    mov     $88, %esi
+    mov     $435, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lfail
+    movq    $0, 64(%rbx)
+    mov     %rbx, %rdi
+    mov     $88, %esi
+    mov     $435, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lfail
+    lea     .Lsettid_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsettid_ok_end-.Lsettid_ok, %edx
+    mov     $1, %eax
+    syscall
+
+    /* Increment 48: no /proc files exist; openat(257) answers -ENOENT. */
+    mov     $-100, %edi
+    lea     .Lproc_stat(%rip), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    mov     $257, %eax
+    syscall
+    cmp     $-2, %rax
+    jne     .Lfail
+    mov     $-100, %edi
+    lea     .Lproc_status(%rip), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    mov     $257, %eax
+    syscall
+    cmp     $-2, %rax
+    jne     .Lfail
+    mov     $-100, %edi
+    lea     .Lproc_maps(%rip), %rsi
+    xor     %edx, %edx
+    xor     %r10d, %r10d
+    mov     $257, %eax
+    syscall
+    cmp     $-2, %rax
+    jne     .Lfail
+    lea     .Lnoproc_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lnoproc_ok_end-.Lnoproc_ok, %edx
+    mov     $1, %eax
+    syscall
 
     /* Thread limits (item 5): the six shared clone flags are all-or-nothing.
      * Each mask below is the Go+SETTLS+CLEARTID shape with one mandatory
@@ -392,3 +504,30 @@ _start:
     .quad   0x002C0F00
     .quad   0x00290F00
 .Lpartial_masks_end:
+.Lns_ok:
+    .ascii  "E7TG-NS-OK\n"
+.Lns_ok_end:
+.Lns3_ok:
+    .ascii  "E7TG-NS3-OK\n"
+.Lns3_ok_end:
+.Lsettid_ok:
+    .ascii  "E7TG-SETTID-OK\n"
+.Lsettid_ok_end:
+.Lnoproc_ok:
+    .ascii  "E7TG-NOPROC-OK\n"
+.Lnoproc_ok_end:
+.Lproc_stat:
+    .asciz  "/proc/self/stat"
+.Lproc_status:
+    .asciz  "/proc/self/status"
+.Lproc_maps:
+    .asciz  "/proc/self/maps"
+.Lns_masks:
+    .quad   0x00020000
+    .quad   0x02000000
+    .quad   0x04000000
+    .quad   0x08000000
+    .quad   0x10000000
+    .quad   0x20000000
+    .quad   0x40000000
+.Lns_masks_end:
