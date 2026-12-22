@@ -3504,6 +3504,16 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
         Ok(n_ready)
     }
 
+    /// Is this task descriptor pollable by epoll? Linux's epoll_ctl answers
+    /// EPERM for regular files and directories; pipes, sockets, PTYs and
+    /// character devices are watchable. A missing fd is EBADF.
+    pub fn epoll_pollable(&self, task: u32, fd: u32) -> Result<bool, Errno> {
+        let idx = self.tasks.get(task as usize).ok_or(Errno::EInval)?.fds;
+        let table = self.table_pool.get(idx).ok_or(Errno::EInval)?;
+        let e = table.get(fd).ok_or(Errno::EBadf)?;
+        Ok(!matches!(&*e.node, FileObj::File(_)))
+    }
+
     /// select(): check readiness across up to nfds file descriptors.
     /// Converts the three fd_sets to a PollFd array, calls poll(),
     /// then writes the results back into the output fd_sets.

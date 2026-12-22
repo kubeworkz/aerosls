@@ -147,6 +147,9 @@ LFCK=tests/linux_futex_probe_check.sh
 E52P=user/sidecar/fixtures/e7_epoll_probe.S
 E52R=user/sidecar/src/e7_epoll_probe.rs
 E52CK=tests/linux_epoll_probe_check.sh
+# AN (increment 53, epoll VFS/socket/console/nested readiness): the VFS
+# pollability rule, the widened sidecar scan, the live probe and its check.
+VVFS=user/vfs/src/vfs.rs
 
 # ─── B. The sibling per-CPU block, at the offsets the asm addresses ────────
 # The struct side is pinned by static asserts (a C reorder is a BUILD
@@ -2520,7 +2523,7 @@ if grep -qF '#define LINUX_EPOLL_EVENT_BYTES 12u' kernel/linux_abi.h && \
    grep -qF 'if (num == LINUX_EPOLL_PWAIT) return 1;' kernel/linux_abi.c && \
    grep -qF 'ret == (uint64_t)(n / LINUX_EPOLL_EVENT_BYTES)' kernel/linux_abi.c && \
    grep -qF 'ret <= LINUX_EPOLL_MAX_EVENTS' kernel/linux_abi.c && \
-   grep -qF 'fn epoll_scan(' "$LINUXRS" && \
+   grep -qF 'fn epoll_scan<F>(' "$LINUXRS" && \
    grep -qF 'fn eventfd_write_answer(' "$LINUXRS" && \
    grep -qF 'fn eventfd_read_answer(' "$LINUXRS" && \
    grep -qF 'const PENDING_EPOLL: u8 = 5;' "$LINUXRS" && \
@@ -2542,6 +2545,14 @@ if grep -qF '#define LINUX_EPOLL_EVENT_BYTES 12u' kernel/linux_abi.h && \
     ok "AM. increment 52 pins the epoll event source and blocking wait: kernel epoll_ctl 12-byte input and epoll_pwait capped event output plans/shape/zero rule, sidecar eventfd counter read/write, eventfd readiness scan, parked PENDING_EPOLL wait and timeout wake, host-test plan/shape clauses, and the live probe's E7EP-READY/E7EP-TIMEOUT markers with wait/epoll wake lines"
 else
     bad "AM. an increment-52 epoll pin is gone: a plan/shape/zero rule, eventfd read/write, epoll scan, parked wait/wake, host-test clause, or live probe/check marker"
+fi
+
+
+# --- AN. E7 increment 53: epoll VFS/socket/console/nested readiness ------
+if grep -qF 'pub fn epoll_pollable(&self, task: u32, fd: u32)' "$VVFS" &&    grep -qF 'Ok(!matches!(&*e.node, FileObj::File(_)))' "$VVFS" &&    grep -qF 'fn epoll_scan_depth<F>(' "$LINUXRS" &&    grep -qF 'FD_KIND_FILE => is_pollable(target.vfs_fd),' "$LINUXRS" &&    grep -qF 'FD_KIND_SOCKET => match net.as_deref_mut() {' "$LINUXRS" &&    grep -qF 'FD_KIND_CONSOLE => {' "$LINUXRS" &&    grep -qF 'FD_KIND_EPOLL => {' "$LINUXRS" &&    grep -qF 'vfs.epoll_pollable(vt, vfs_fd).unwrap_or(false)' "$LINUXRS" &&    grep -qF 'fn epoll_widens_to_vfs_sockets_console_and_nested_instances()' "$LINUXRS" &&    grep -qF 'E7EP-SOCK-OK' "$E52P" && grep -qF 'E7EP-PIPE-OK' "$E52P" &&    grep -qF 'E7EP-NEST-OK' "$E52P" &&    grep -qF 'mov     $53, %eax' "$E52P" &&    grep -qF 'mov     $293, %eax' "$E52P" &&    grep -qF 'E7EP-SOCK-OK' "$E52CK" && grep -qF 'E7EP-PIPE-OK' "$E52CK" &&    grep -qF 'E7EP-NEST-OK' "$E52CK"; then
+    ok "AN. increment 53 pins epoll readiness beyond eventfd: VFS pollability rule (regular files EPERM), sidecar socket/console/VFS/nested-epoll scan with depth/cycle guard, host unit test, live E7EP-SOCK/PIPE/NEST markers and check"
+else
+    bad "AN. an increment-53 epoll-widening pin is gone: a VFS pollability rule, sidecar member arm/scan call, unit test, or live probe/check marker"
 fi
 
 echo

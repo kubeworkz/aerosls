@@ -1563,6 +1563,13 @@ seed "$W/t178"
 sed -i '/Answer::EpollWait(args\[0\], maxev,/d' "$W/t178/user/sidecar/src/linux.rs"
 tooth epoll-wait-unparked AM "epoll_pwait no longer parks a blocking wait" "$W/t178"
 
+# t179: epoll_ctl stops asking the VFS whether a file descriptor is
+# pollable, so pipe/socketpair fds are refused EPERM and epoll cannot watch
+# them even though the scan still has its readiness arm.
+seed "$W/t179"
+sed -i '/FD_KIND_FILE => is_pollable(target.vfs_fd),/d' "$W/t179/user/sidecar/src/linux.rs"
+tooth epoll-vfs-unwatched AN "epoll_ctl no longer asks the VFS whether an fd is pollable" "$W/t179"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

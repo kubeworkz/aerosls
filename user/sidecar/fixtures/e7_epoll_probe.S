@@ -1,34 +1,20 @@
-/* e7_epoll_probe.S — E7 increment 52: epoll eventfd source + blocking wait.
- *
- * Freestanding, one .text section, _start at file offset 0.
- *
- * Flow:
- *   - epoll_create1(EPOLL_CLOEXEC) and eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK);
- *   - epoll_ctl(ADD) copies a 12-byte packed epoll_event {events=EPOLLIN,
- *     data=0x1122334455667788} in;
- *   - write(eventfd, 1) is a ready event source: epoll_pwait(timeout -1)
- *     returns 1 with the registered event and data;
- *   - read(eventfd) drains the counter to 1; a second read is -EAGAIN;
- *   - epoll_pwait(timeout 20 ms) with an empty eventfd parks and returns 0
- *     after the deadline (the blocking-wait half).
+/* e7_epoll_probe.S — E7 increments 52-53: epoll eventfd source, blocking
+ * wait, and widened readiness (unix socketpair, pipe, nested epoll).
  *
  * Markers:
  *   E7EP-START        the program ran
  *   E7EP-READY-OK     the ready event carried EPOLLIN and the data word
  *   E7EP-TIMEOUT-OK   the 20 ms empty epoll_pwait returned 0
+ *   E7EP-SOCK-OK      the unix socketpair read end was ready in epoll
+ *   E7EP-PIPE-OK      the pipe read end was ready in epoll
+ *   E7EP-NEST-OK      the nested epoll instance reported the inner readiness
  *   E7EP-OK           the exchange completed
  *   E7EP-FAIL         any check failed (must be absent)
  *
- * Build (build_epoll_probe.sh; the committed .flat is its byte-exact output):
- *   gcc -nostdlib -static -no-pie -Wl,-Ttext=0x1000 -Wl,-e,_start \
- *       -o /tmp/e7_epoll_probe.elf e7_epoll_probe.S
- *   objcopy -O binary -j .text /tmp/e7_epoll_probe.elf e7_epoll_probe.flat
- *
- * Stack layout (96 bytes):
- *   0x00..0x0c packed input epoll_event
- *   0x10..0x18 write value (1)
- *   0x20..0x50 output event array (4 * 12 bytes)
- *   0x50..0x58 read value
+ * Build (build_epoll_probe.sh; the committed .flat is its byte-exact output).
+ * Stack layout (160 bytes): 0x00 input epoll_event, 0x10 write value,
+ * 0x20 output events (4*12), 0x50 read value, 0x60 socketpair fds,
+ * 0x70 pipe fds, 0x80 scratch byte.
  */
     .text
     .globl _start
@@ -39,7 +25,7 @@ _start:
     mov     $1, %eax
     syscall
 
-    sub     $96, %rsp
+    sub     $160, %rsp
 
     /* epoll_create1(EPOLL_CLOEXEC=0x80000) */
     mov     $0x80000, %edi
@@ -69,9 +55,9 @@ _start:
     jne     .Lfail
 
     /* epoll_ctl(epfd, ADD=1, efd, event{EPOLLIN, data}) */
-    movl    $1, 0x00(%rsp)            /* events = EPOLLIN */
+    movl    $1, 0x00(%rsp)
     movabs  $0x1122334455667788, %rax
-    mov     %rax, 0x04(%rsp)          /* packed data */
+    mov     %rax, 0x04(%rsp)
     mov     %r12d, %edi
     mov     $1, %esi
     mov     %r13d, %edx
@@ -92,7 +78,7 @@ _start:
     syscall
     cmp     $1, %rax
     jne     .Lfail
-    testl   $1, 0x20(%rsp)            /* EPOLLIN */
+    testl   $1, 0x20(%rsp)
     jz      .Lfail
     movabs  $0x1122334455667788, %rax
     cmp     %rax, 0x24(%rsp)
@@ -119,7 +105,7 @@ _start:
     mov     $8, %edx
     xor     %eax, %eax
     syscall
-    cmp     $-11, %rax                /* -EAGAIN */
+    cmp     $-11, %rax
     jne     .Lfail
 
     /* epoll_pwait with 20 ms timeout and an empty eventfd: parks, returns 0 */
@@ -137,6 +123,181 @@ _start:
     lea     .Ltimeout(%rip), %rsi
     mov     $1, %edi
     mov     $.Ltimeout_end-.Ltimeout, %edx
+    mov     $1, %eax
+    syscall
+
+    /* socketpair(AF_UNIX=1, SOCK_STREAM=1, 0, sv) */
+    mov     $1, %edi
+    mov     $1, %esi
+    xor     %edx, %edx
+    lea     0x60(%rsp), %r10
+    mov     $53, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* write "Z" to sv[1], so sv[0] is readable */
+    movb    $0x5A, 0x80(%rsp)
+    mov     0x64(%rsp), %edi
+    lea     0x80(%rsp), %rsi
+    mov     $1, %edx
+    mov     $1, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+
+    /* epoll_ctl(epfd, ADD, sv[0], {EPOLLIN, data}) */
+    movl    $1, 0x00(%rsp)
+    movabs  $0xA1A2A3A4A5A6A7A8, %rax
+    mov     %rax, 0x04(%rsp)
+    mov     %r12d, %edi
+    mov     $1, %esi
+    mov     0x60(%rsp), %edx
+    lea     0x00(%rsp), %r10
+    mov     $233, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* epoll_pwait(epfd, out, 4, 0, NULL, 0): the unix socket is ready */
+    mov     %r12d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $281, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+    testl   $1, 0x20(%rsp)
+    jz      .Lfail
+    movabs  $0xA1A2A3A4A5A6A7A8, %rax
+    cmp     %rax, 0x24(%rsp)
+    jne     .Lfail
+
+    lea     .Lsock(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lsock_end-.Lsock, %edx
+    mov     $1, %eax
+    syscall
+
+    /* read(sv[0], &scratch, 1) drains the socket to "Z" */
+    mov     0x60(%rsp), %edi
+    lea     0x80(%rsp), %rsi
+    mov     $1, %edx
+    xor     %eax, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+    cmpb    $0x5A, 0x80(%rsp)
+    jne     .Lfail
+
+    /* pipe2(pipefd, 0) */
+    lea     0x70(%rsp), %rdi
+    xor     %esi, %esi
+    mov     $293, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* write "P" to pipefd[1], so pipefd[0] is readable */
+    movb    $0x50, 0x80(%rsp)
+    mov     0x74(%rsp), %edi
+    lea     0x80(%rsp), %rsi
+    mov     $1, %edx
+    mov     $1, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+
+    /* epoll_ctl(epfd, ADD, pipefd[0], {EPOLLIN, data}) */
+    movl    $1, 0x00(%rsp)
+    movabs  $0xC1C2C3C4C5C6C7C8, %rax
+    mov     %rax, 0x04(%rsp)
+    mov     %r12d, %edi
+    mov     $1, %esi
+    mov     0x70(%rsp), %edx
+    lea     0x00(%rsp), %r10
+    mov     $233, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* epoll_pwait(epfd, out, 4, 0, NULL, 0): the pipe read end is ready */
+    mov     %r12d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $281, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+    testl   $1, 0x20(%rsp)
+    jz      .Lfail
+    movabs  $0xC1C2C3C4C5C6C7C8, %rax
+    cmp     %rax, 0x24(%rsp)
+    jne     .Lfail
+
+    lea     .Lpipe(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lpipe_end-.Lpipe, %edx
+    mov     $1, %eax
+    syscall
+
+    /* epoll_create1(0) -> a second, outer instance */
+    xor     %edi, %edi
+    mov     $291, %eax
+    syscall
+    test    %rax, %rax
+    js      .Lfail
+    mov     %eax, %r14d
+
+    /* epoll_ctl(outer, ADD, epfd, {EPOLLIN, data}) — a nested epoll */
+    movl    $1, 0x00(%rsp)
+    movabs  $0xB1B2B3B4B5B6B7B8, %rax
+    mov     %rax, 0x04(%rsp)
+    mov     %r14d, %edi
+    mov     $1, %esi
+    mov     %r12d, %edx
+    lea     0x00(%rsp), %r10
+    mov     $233, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+
+    /* write eventfd = 1 so the inner instance has a ready event */
+    movq    $1, 0x10(%rsp)
+    mov     %r13d, %edi
+    lea     0x10(%rsp), %rsi
+    mov     $8, %edx
+    mov     $1, %eax
+    syscall
+    cmp     $8, %rax
+    jne     .Lfail
+
+    /* epoll_pwait(outer, out, 4, 0, NULL, 0): reports the nested epfd */
+    mov     %r14d, %edi
+    lea     0x20(%rsp), %rsi
+    mov     $4, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d
+    mov     $281, %eax
+    syscall
+    cmp     $1, %rax
+    jne     .Lfail
+    testl   $1, 0x20(%rsp)
+    jz      .Lfail
+    movabs  $0xB1B2B3B4B5B6B7B8, %rax
+    cmp     %rax, 0x24(%rsp)
+    jne     .Lfail
+
+    lea     .Lnest(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lnest_end-.Lnest, %edx
     mov     $1, %eax
     syscall
 
@@ -168,6 +329,15 @@ _start:
 .Ltimeout:
     .ascii  "E7EP-TIMEOUT-OK\n"
 .Ltimeout_end:
+.Lsock:
+    .ascii  "E7EP-SOCK-OK\n"
+.Lsock_end:
+.Lpipe:
+    .ascii  "E7EP-PIPE-OK\n"
+.Lpipe_end:
+.Lnest:
+    .ascii  "E7EP-NEST-OK\n"
+.Lnest_end:
 .Lok:
     .ascii  "E7EP-OK\n"
 .Lok_end:

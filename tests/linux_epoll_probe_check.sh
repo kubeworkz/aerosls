@@ -6,6 +6,9 @@
 #   E7EP-START       the probe ran
 #   E7EP-READY-OK    epoll_pwait returned the EPOLLIN event and data word
 #   E7EP-TIMEOUT-OK  a 20 ms empty epoll_pwait returned 0
+#   E7EP-SOCK-OK     the unix socketpair read end was ready in epoll
+#   E7EP-PIPE-OK     the pipe read end was ready in epoll
+#   E7EP-NEST-OK     the nested epoll instance reported the inner readiness
 #   E7EP-OK          the exchange completed
 #   E7EP-FAIL        absent on success
 #
@@ -35,7 +38,7 @@ VFLAT=user/sidecar/fixtures/e7_epoll_probe.flat
 [ -s "$VFLAT" ] \
     && sok "$VFLAT is present and non-empty" \
     || sbad "$VFLAT is missing/empty (run fixtures/build_epoll_probe.sh)"
-for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-OK E7EP-FAIL; do
+for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-OK E7EP-FAIL; do
     grep -qF "$marker" "$VFIX" \
         && sok "the fixture carries $marker" \
         || sbad "the fixture lost $marker"
@@ -46,6 +49,12 @@ grep -qF 'mov     $291, %eax' "$VFIX" \
 grep -qF 'mov     $290, %eax' "$VFIX" \
     && sok "the fixture calls eventfd2 (290)" \
     || sbad "the fixture lost eventfd2 (290)"
+grep -qF 'mov     $53, %eax' "$VFIX" \
+    && sok "the fixture calls socketpair (53)" \
+    || sbad "the fixture lost socketpair (53)"
+grep -qF 'mov     $293, %eax' "$VFIX" \
+    && sok "the fixture calls pipe2 (293)" \
+    || sbad "the fixture lost pipe2 (293)"
 grep -qF 'mov     $233, %eax' "$VFIX" \
     && sok "the fixture calls epoll_ctl (233)" \
     || sbad "the fixture lost epoll_ctl (233)"
@@ -116,7 +125,7 @@ else
     tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
 fi
 
-for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-OK; do
+for marker in E7EP-START E7EP-READY-OK E7EP-TIMEOUT-OK E7EP-SOCK-OK E7EP-PIPE-OK E7EP-NEST-OK E7EP-OK; do
     grep -aqF "$marker" "$LOG" \
         && ok "serial carries $marker" \
         || bad "serial is missing $marker"
@@ -130,6 +139,12 @@ fi
 grep -aqF '[E7] linux: num=00000122 child=e7.epoll.probe.0 ok' "$LOG" \
     && ok "sidecar logged eventfd2 (290/122)" \
     || bad "no eventfd2 line for e7.epoll.probe.0"
+grep -aqF '[E7] linux: num=00000035 child=e7.epoll.probe.0 ok + payload' "$LOG" \
+    && ok "sidecar logged socketpair (53/35) with its 8-byte payload" \
+    || bad "no socketpair line for e7.epoll.probe.0"
+grep -aqF '[E7] linux: num=00000125 child=e7.epoll.probe.0 ok + payload' "$LOG" \
+    && ok "sidecar logged pipe2 (293/125) with its 8-byte payload" \
+    || bad "no pipe2 line for e7.epoll.probe.0"
 grep -aqF '[E7] linux: num=000000E9 child=e7.epoll.probe.0 ok' "$LOG" \
     && ok "sidecar logged epoll_ctl (233/E9) with its 12-byte input" \
     || bad "no epoll_ctl line for e7.epoll.probe.0"

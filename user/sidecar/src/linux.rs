@@ -436,6 +436,8 @@ const EPOLL_CTL_DEL: u64 = 2;
 const EPOLL_CTL_MOD: u64 = 3;
 const EPOLLIN: u32 = 0x1;
 const EPOLLOUT: u32 = 0x4;
+const EPOLLERR: u32 = 0x8;
+const EPOLLHUP: u32 = 0x10;
 const EFD_CLOEXEC: u64 = 0x80000;
 const EFD_NONBLOCK: u64 = 0x800;
 const LINUX_EPOLL_MAX_EVENTS: usize = 16;
@@ -2344,16 +2346,47 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
     }
 }
 
-/// Scan one epoll instance's eventfd members and pack ready events into out.
-/// An eventfd is readable when its counter is nonzero (EPOLLIN) and always
-/// writable (EPOLLOUT); each registration carries the caller's event mask and
-/// data word. Returns the number of records written.
-fn epoll_scan(fds: &[FdSlot], epfd: u64, maxev: usize,
-              out: &mut [u8; LINUX_EPOLL_PAYLOAD_BYTES]) -> usize {
+/// Scan one epoll instance's members and pack ready events into out.
+/// Readiness comes from each member's kind: an eventfd's counter (EPOLLIN)
+/// and write side (EPOLLOUT), the console's buffered input, a SocketOps
+/// socket's poll word, a VFS descriptor's poll word (pipes, unix socketpairs,
+/// PTYs, character devices), and a nested epoll instance when its own scan
+/// finds a ready event. Each registration carries the caller's event mask
+/// and data word. Returns the number of records written.
+fn epoll_scan<F>(fds: &[FdSlot], epfd: u64, maxev: usize,
+                 out: &mut [u8; LINUX_EPOLL_PAYLOAD_BYTES],
+                 net: &mut Option<&mut Box<dyn SocketOps>>,
+                 console: &CharNode,
+                 file_revents: &mut F) -> usize
+where F: FnMut(u32, u16) -> Option<u16>
+{
+    let mut seen = 0u64;
+    epoll_scan_depth(fds, epfd, maxev, out, net, console, file_revents,
+                     0, &mut seen)
+}
+
+/// The recursive half: `seen` marks the epoll instances on this scan path so
+/// a two-epoll registration cycle cannot recurse forever, and `depth` caps
+/// nesting at four levels. A nested epoll member is ready for EPOLLIN when
+/// its own scan finds a ready event; an epoll descriptor is always writable.
+#[allow(clippy::too_many_arguments)]
+fn epoll_scan_depth<F>(fds: &[FdSlot], epfd: u64, maxev: usize,
+                       out: &mut [u8; LINUX_EPOLL_PAYLOAD_BYTES],
+                       net: &mut Option<&mut Box<dyn SocketOps>>,
+                       console: &CharNode,
+                       file_revents: &mut F, depth: u32,
+                       seen: &mut u64) -> usize
+where F: FnMut(u32, u16) -> Option<u16>
+{
     let ep = match fd_slot(fds, epfd) {
         Some(s) if s.kind == FD_KIND_EPOLL => *s,
         _ => return 0,
     };
+    let bit = if (epfd as usize) < LINUX_MAX_FDS { 1u64 << epfd } else { 0 };
+    if *seen & bit != 0 {
+        return 0;
+    }
+    *seen |= bit;
     let mut n = 0usize;
     for j in 0..LINUX_MAX_FDS {
         if n >= maxev {
@@ -2366,17 +2399,56 @@ fn epoll_scan(fds: &[FdSlot], epfd: u64, maxev: usize,
             Some(s) if s.used => s,
             _ => continue,
         };
-        let ready: u32 = if target.kind == FD_KIND_EVENTFD {
-            let mut r = 0u32;
-            if target.ev_count > 0 && ep.reg_events[j] & EPOLLIN != 0 {
-                r |= EPOLLIN;
+        let want = ep.reg_events[j];
+        let ready: u32 = match target.kind {
+            FD_KIND_EVENTFD => {
+                let mut r = 0u32;
+                if target.ev_count > 0 && want & EPOLLIN != 0 { r |= EPOLLIN; }
+                if want & EPOLLOUT != 0 { r |= EPOLLOUT; }
+                r
             }
-            if ep.reg_events[j] & EPOLLOUT != 0 {
-                r |= EPOLLOUT;
+            FD_KIND_CONSOLE => {
+                let mut r = 0u32;
+                if want & EPOLLIN != 0 && console.read_ready() { r |= EPOLLIN; }
+                if want & EPOLLOUT != 0 { r |= EPOLLOUT; }
+                r
             }
-            r
-        } else {
-            0
+            FD_KIND_SOCKET => match net.as_deref_mut() {
+                Some(net) => match net.poll(target.vfs_fd) {
+                    Ok(ev) => {
+                        let mut r = 0u32;
+                        if want & EPOLLIN != 0 && ev & 0x1 != 0 { r |= EPOLLIN; }
+                        if want & EPOLLOUT != 0 && ev & 0x4 != 0 { r |= EPOLLOUT; }
+                        r
+                    }
+                    Err(_) => EPOLLERR,
+                },
+                None => 0,
+            },
+            FD_KIND_EPOLL => {
+                let mut r = 0u32;
+                if want & EPOLLOUT != 0 { r |= EPOLLOUT; }
+                if want & EPOLLIN != 0 && depth < 4 {
+                    let mut inner = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
+                    if epoll_scan_depth(fds, j as u64, 1, &mut inner, net,
+                                        console, file_revents, depth + 1,
+                                        seen) > 0 {
+                        r |= EPOLLIN;
+                    }
+                }
+                r
+            }
+            _ => match file_revents(target.vfs_fd, want as u16) {
+                Some(ev) => {
+                    let mut r = 0u32;
+                    if want & EPOLLIN != 0 && ev & 0x1 != 0 { r |= EPOLLIN; }
+                    if want & EPOLLOUT != 0 && ev & 0x4 != 0 { r |= EPOLLOUT; }
+                    if ev & 0x8 != 0 { r |= EPOLLERR; }
+                    if ev & 0x10 != 0 { r |= EPOLLHUP; }
+                    r
+                }
+                None => 0,
+            },
         };
         if ready != 0 {
             let off = n * LINUX_EPOLL_EVENT_BYTES;
@@ -2385,6 +2457,7 @@ fn epoll_scan(fds: &[FdSlot], epfd: u64, maxev: usize,
             n += 1;
         }
     }
+    *seen &= !bit;
     n
 }
 
@@ -2396,8 +2469,13 @@ fn epoll_scan(fds: &[FdSlot], epfd: u64, maxev: usize,
 /// and epoll_pwait a real event source: a ready event returns its records,
 /// timeout 0 answers 0, and a blocking wait (timeout -1 or ms) parks as
 /// Answer::EpollWait re-scanned by service until readiness or deadline.
-fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
-                payload: &[u8], now_ns: u64) -> Answer {
+fn answer_event<F>(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
+                   payload: &[u8], now_ns: u64,
+                   net: &mut Option<&mut Box<dyn SocketOps>>,
+                   console: &CharNode,
+                   is_pollable: &mut dyn FnMut(u32) -> bool,
+                   file_revents: &mut F) -> Answer
+where F: FnMut(u32, u16) -> Option<u16> {
     fn slot(fds: &[FdSlot], fd: u64) -> Result<FdSlot, i32> {
         fd_slot(fds, fd).copied().ok_or(E_BADF)
     }
@@ -2446,8 +2524,12 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
             };
             let bit = 1u16 << (args[2] as u16);
             let member = ep.members & bit != 0;
-            let pollable = target.kind == FD_KIND_EVENTFD
-                || target.kind == FD_KIND_EPOLL;
+            let watchable = match target.kind {
+                FD_KIND_EVENTFD | FD_KIND_EPOLL | FD_KIND_SOCKET
+                | FD_KIND_CONSOLE => true,
+                FD_KIND_FILE => is_pollable(target.vfs_fd),
+                _ => false,
+            };
             let (ev, data) = if args[1] == EPOLL_CTL_ADD
                                || args[1] == EPOLL_CTL_MOD {
                 if payload.len() != LINUX_EPOLL_EVENT_BYTES {
@@ -2463,7 +2545,7 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
                 EPOLL_CTL_ADD => {
                     if member {
                         Answer::Reply(0, cap_of(Errno::EExist))
-                    } else if pollable {
+                    } else if watchable {
                         fds[args[0] as usize].members |= bit;
                         fds[args[0] as usize].reg_events[ti] = ev;
                         fds[args[0] as usize].reg_data[ti] = data;
@@ -2487,7 +2569,7 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
                 EPOLL_CTL_MOD => {
                     if !member {
                         Answer::Reply(0, cap_of(Errno::ENoent))
-                    } else if pollable {
+                    } else if watchable {
                         fds[args[0] as usize].reg_events[ti] = ev;
                         fds[args[0] as usize].reg_data[ti] = data;
                         Answer::Reply(0, STATUS_OK)
@@ -2515,7 +2597,8 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
                 let maxev = core::cmp::min(args[2] as usize,
                                            LINUX_EPOLL_MAX_EVENTS);
                 let mut out = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
-                let ready = epoll_scan(fds, args[0], maxev, &mut out);
+                let ready = epoll_scan(fds, args[0], maxev, &mut out,
+                                       net, console, file_revents);
                 let timeout_ms = args[3] as i32;
                 if ready > 0 || timeout_ms == 0 {
                     let n = ready * LINUX_EPOLL_EVENT_BYTES;
@@ -3464,7 +3547,16 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * the eventfd, register the eventfd, and answer the zero-timeout
          * probe with 0 events. See answer_event. */
         LINUX_EPOLL_CTL | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2
-        | LINUX_EPOLL_CREATE1 => answer_event(num, args, fds, payload, now_ns),
+        | LINUX_EPOLL_CREATE1 => answer_event(num, args, fds, payload, now_ns,
+            net, console,
+            &mut |vfs_fd| vfs.epoll_pollable(vt, vfs_fd).unwrap_or(false),
+            &mut |vfs_fd, events| {
+                let mut pf = [PollFd { fd: vfs_fd, events, revents: 0 }];
+                match vfs.poll(vt, &mut pf) {
+                    Ok(_) => Some(pf[0].revents),
+                    Err(_) => None,
+                }
+            }),
         /* Unreachable: service routes only the numbers above here.
          * ENOSYS keeps the no-silent-success rule total. */
         _ => Answer::Reply(0, E_NOSYS),
@@ -5530,9 +5622,19 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 let epfd = tasks()[i].fwd[f].pending_arg;
                 let maxev = tasks()[i].fwd[f].pending_len;
                 let deadline = tasks()[i].fwd[f].pending_deadline;
+                let vt = tasks()[i].vfs_task;
                 let fds_copy = tasks()[i].fds;
                 let mut out = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
-                let ready = epoll_scan(&fds_copy, epfd, maxev, &mut out);
+                let ready = epoll_scan(&fds_copy, epfd, maxev, &mut out,
+                    &mut net, console,
+                    &mut |vfs_fd, events| {
+                        let mut pf = [PollFd { fd: vfs_fd, events,
+                                              revents: 0 }];
+                        match vfs.poll(vt, &mut pf) {
+                            Ok(_) => Some(pf[0].revents),
+                            Err(_) => None,
+                        }
+                    });
                 if ready > 0 || poll_expired(deadline, now_ns) {
                     tasks()[i].fwd[f].pending = PENDING_NONE;
                     enosys_log(LINUX_EPOLL_PWAIT as u32, &name_buf[..nlen],
@@ -7788,19 +7890,25 @@ mod tests {
 
     #[test]
     fn eventfd_and_epoll_answer_the_go_netpoll_startup() {
+        fn ev(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
+              payload: &[u8], now_ns: u64) -> Answer {
+            let con = CharNode::console();
+            answer_event(num, args, fds, payload, now_ns, &mut None, &con,
+                         &mut |_| false, &mut |_, _| None)
+        }
         let mut f = console_fds();
         let mut evp = [0u8; LINUX_EPOLL_EVENT_BYTES];
         evp[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
         evp[4..12].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
         /* epoll_create1(EPOLL_CLOEXEC) — the census's first netpoll call:
          * minted at the lowest free fd with the cloexec bit recorded. */
-        let a = answer_event(LINUX_EPOLL_CREATE1,
+        let a = ev(LINUX_EPOLL_CREATE1,
                              &[EPOLL_CLOEXEC, 0, 0, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(3, STATUS_OK)), "epoll: {:?}", a);
         assert_eq!(f[3].kind, FD_KIND_EPOLL);
         assert_eq!(f[3].flags & LO_CLOEXEC, LO_CLOEXEC);
         /* eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK), the measured pair. */
-        let a = answer_event(LINUX_EVENTFD2,
+        let a = ev(LINUX_EVENTFD2,
                              &[0, EFD_CLOEXEC | EFD_NONBLOCK, 0, 0, 0, 0],
                              &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(4, STATUS_OK)), "eventfd: {:?}", a);
@@ -7809,13 +7917,13 @@ mod tests {
         assert_eq!(f[4].flags & LO_CLOEXEC, LO_CLOEXEC,
                    "EFD_CLOEXEC is the bit F_GETFD reads");
         /* epoll_ctl(EPOLL_CTL_ADD) copies the 12-byte event in. */
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "add: {:?}", a);
         assert_eq!(f[3].members & (1 << 4), 1 << 4);
         assert_eq!(f[3].reg_events[4], EPOLLIN);
         assert_eq!(f[3].reg_data[4], 0x1122_3344_5566_7788);
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, x)
                          if x == cap_of(Errno::EExist)),
@@ -7826,27 +7934,27 @@ mod tests {
                         flags: 0, members: 0, off: 0,
                         ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
                         reg_data: [0; LINUX_MAX_FDS] };
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_ADD, 5, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, E_PERM)), "file add: {:?}", a);
         /* epoll_pwait timeout 0 with an empty eventfd: zero ready events. */
         for _ in 0..2 {
-            let a = answer_event(LINUX_EPOLL_PWAIT,
+            let a = ev(LINUX_EPOLL_PWAIT,
                                  &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
             assert!(matches!(a, Answer::ReplyBytes(0, 0, _)), "pwait: {:?}", a);
         }
         /* A blocking wait parks with the clamped event cap and its deadline. */
-        let a = answer_event(LINUX_EPOLL_PWAIT,
+        let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 128, u64::MAX, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::EpollWait(3, 16, 0)), "blocking: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_PWAIT,
+        let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 128, 0, 0x5000, 8], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "sigmask: {:?}", a);
         /* eventfd write makes the member ready; epoll_pwait returns its
          * event+data and read drains the counter. */
         let a = eventfd_write_answer(&mut f, 4, 8, &5u64.to_le_bytes());
         assert!(matches!(a, Answer::Reply(8, STATUS_OK)), "efd write: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_PWAIT,
+        let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
         match a {
             Answer::ReplyBytes(1, 12, out) => {
@@ -7867,17 +7975,17 @@ mod tests {
                                               &u64::MAX.to_le_bytes()),
                          Answer::Reply(0, E_INVAL)));
         /* A finite timeout parks with now_ns + ms as its absolute deadline. */
-        let a = answer_event(LINUX_EPOLL_PWAIT,
+        let a = ev(LINUX_EPOLL_PWAIT,
                              &[3, 0x9000, 4, 20, 0, 0], &mut f, &[], 100);
         assert!(matches!(a, Answer::EpollWait(3, 4, d) if d == 100 + 20_000_000),
                 "finite wait: {:?}", a);
         /* MOD replaces the mask/data; EPOLLOUT is ready on an eventfd. */
         evp[..4].copy_from_slice(&EPOLLOUT.to_le_bytes());
         evp[4..12].copy_from_slice(&0xdead_beef_u64.to_le_bytes());
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_MOD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "mod: {:?}", a);
-        match answer_event(LINUX_EPOLL_PWAIT,
+        match ev(LINUX_EPOLL_PWAIT,
                            &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0) {
             Answer::ReplyBytes(1, 12, out) => {
                 assert_eq!(u32::from_le_bytes([out[0], out[1], out[2], out[3]]), EPOLLOUT);
@@ -7886,32 +7994,158 @@ mod tests {
             other => panic!("mod ready: {:?}", other),
         }
         /* ADD/MOD without the 12-byte payload is malformed. */
-        assert!(matches!(answer_event(LINUX_EPOLL_CTL,
+        assert!(matches!(ev(LINUX_EPOLL_CTL,
                                         &[3, EPOLL_CTL_ADD, 4, 1, 0, 0],
                                         &mut f, &[], 0),
                          Answer::Reply(0, E_INVAL)));
         /* DEL twice: 0 then ENOENT — membership, not a blind success. */
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "del: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, x)
                          if x == cap_of(Errno::ENoent)),
                 "second del: {:?}", a);
         /* shape refusals: an unknown create flag, a non-epoll epfd, a
          * descriptor with no slot, an unknown op. */
-        let a = answer_event(LINUX_EPOLL_CREATE1, &[0x2, 0, 0, 0, 0, 0],
+        let a = ev(LINUX_EPOLL_CREATE1, &[0x2, 0, 0, 0, 0, 0],
                              &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "create flag: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_CTL,
+        let a = ev(LINUX_EPOLL_CTL,
                              &[0, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "console epfd: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_PWAIT, &[15, 0x9000, 128, 0, 0, 0],
+        let a = ev(LINUX_EPOLL_PWAIT, &[15, 0x9000, 128, 0, 0, 0],
                              &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "no slot: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_CTL, &[3, 9, 4, 0, 0, 0], &mut f, &[], 0);
+        let a = ev(LINUX_EPOLL_CTL, &[3, 9, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "op: {:?}", a);
+    }
+
+    #[test]
+    fn epoll_widens_to_vfs_sockets_console_and_nested_instances() {
+        fn ev(events: u32, data: u64) -> [u8; LINUX_EPOLL_EVENT_BYTES] {
+            let mut b = [0u8; LINUX_EPOLL_EVENT_BYTES];
+            b[..4].copy_from_slice(&events.to_le_bytes());
+            b[4..12].copy_from_slice(&data.to_le_bytes());
+            b
+        }
+        fn slot(kind: u8, vfs_fd: u32) -> FdSlot {
+            FdSlot { used: true, kind, vfs_fd, sum: 0xFFFF_FFFF, sum_len: 0,
+                     flags: 0, members: 0, off: 0, ev_count: 0,
+                     reg_events: [0; LINUX_MAX_FDS],
+                     reg_data: [0; LINUX_MAX_FDS] }
+        }
+        let con = CharNode::console();
+        let mut f = console_fds();
+        let ep1 = match answer_event(LINUX_EPOLL_CREATE1, &[0, 0, 0, 0, 0, 0],
+                                     &mut f, &[], 0, &mut None, &con,
+                                     &mut |_| false, &mut |_, _| None) {
+            Answer::Reply(fd, STATUS_OK) => fd,
+            other => panic!("ep1: {:?}", other),
+        };
+        assert_eq!(ep1, 3);
+        f[4] = slot(FD_KIND_FILE, 7);
+        f[5] = slot(FD_KIND_SOCKET, 9);
+        let mut boxed: Box<dyn SocketOps> = Box::new(FakeNet);
+        let mut net = Some(&mut boxed);
+        let add4 = ev(EPOLLIN, 0xA1A2_A3A4_A5A6_A7A8);
+        assert!(matches!(answer_event(LINUX_EPOLL_CTL,
+                                      &[ep1, EPOLL_CTL_ADD, 4, 1, 0, 0],
+                                      &mut f, &add4, 0, &mut net, &con,
+                                      &mut |_| false, &mut |_, _| None),
+                         Answer::Reply(0, E_PERM)), "regular file stays EPERM");
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[ep1, EPOLL_CTL_ADD, 4, 1, 0, 0],
+                             &mut f, &add4, 0, &mut net, &con,
+                             &mut |vfd| vfd == 7,
+                             &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
+                                 Some(POLLIN)
+                             } else { None });
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "vfs add: {:?}", a);
+        let add5 = ev(EPOLLIN, 0x5151_5151_5151_5151);
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[ep1, EPOLL_CTL_ADD, 5, 1, 0, 0],
+                             &mut f, &add5, 0, &mut net, &con,
+                             &mut |_| true, &mut |_, _| None);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "sock add: {:?}", a);
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[ep1, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &mut net, &con, &mut |_| true,
+                             &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
+                                 Some(POLLIN)
+                             } else { None });
+        match a {
+            Answer::ReplyBytes(2, 24, out) => {
+                assert_eq!(read_u64(&out, 4), 0xA1A2_A3A4_A5A6_A7A8);
+                assert_eq!(read_u64(&out, 16), 0x5151_5151_5151_5151);
+            }
+            other => panic!("widened pwait: {:?}", other),
+        }
+        let ep2 = match answer_event(LINUX_EPOLL_CREATE1, &[0, 0, 0, 0, 0, 0],
+                                     &mut f, &[], 0, &mut None, &con,
+                                     &mut |_| false, &mut |_, _| None) {
+            Answer::Reply(fd, STATUS_OK) => fd,
+            other => panic!("ep2: {:?}", other),
+        };
+        let nest = ev(EPOLLIN, 0xB1B2_B3B4_B5B6_B7B8);
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[ep2, EPOLL_CTL_ADD, ep1, 1, 0, 0],
+                             &mut f, &nest, 0, &mut net, &con,
+                             &mut |_| true, &mut |_, _| None);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "nest add: {:?}", a);
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &mut net, &con, &mut |_| true,
+                             &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
+                                 Some(POLLIN)
+                             } else { None });
+        match a {
+            Answer::ReplyBytes(1, 12, out) => {
+                assert_eq!(u32::from_le_bytes([out[0], out[1], out[2], out[3]]),
+                           EPOLLIN);
+                assert_eq!(read_u64(&out, 4), 0xB1B2_B3B4_B5B6_B7B8);
+            }
+            other => panic!("nested pwait: {:?}", other),
+        }
+        f[7] = slot(FD_KIND_CONSOLE, 0);
+        let conev = ev(EPOLLIN, 0xC1C2_C3C4_C5C6_C7C8);
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[ep1, EPOLL_CTL_ADD, 7, 1, 0, 0],
+                             &mut f, &conev, 0, &mut net, &con,
+                             &mut |_| true, &mut |_, _| None);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "con add: {:?}", a);
+        let fr = &mut |vfd: u32, want: u16| if vfd == 7 && want & 1 != 0 {
+            Some(POLLIN)
+        } else { None };
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                              &[ep1, 0x9000, 4, 0, 0, 0], &mut f,
+                              &[], 0, &mut net, &con, &mut |_| true, fr);
+        assert!(matches!(a, Answer::ReplyBytes(2, 24, _)),
+                "console not ready: {:?}", a);
+        con.console_io().push_input(b"x");
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                              &[ep1, 0x9000, 4, 0, 0, 0], &mut f,
+                              &[], 0, &mut net, &con, &mut |_| true,
+                              &mut |vfd: u32, want: u16| if vfd == 7 && want & 1 != 0 {
+                                  Some(POLLIN)
+                              } else { None });
+        assert!(matches!(a, Answer::ReplyBytes(3, 36, _)),
+                "console ready: {:?}", a);
+        let cyc = ev(EPOLLIN, 0xD1D2_D3D4_D5D6_D7D8);
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[ep1, EPOLL_CTL_ADD, ep2, 1, 0, 0],
+                             &mut f, &cyc, 0, &mut net, &con,
+                             &mut |_| true, &mut |_, _| None);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "cycle add: {:?}", a);
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[ep2, 0x9000, 4, 0, 0, 0], &mut f, &[], 0,
+                             &mut net, &con, &mut |_| true,
+                             &mut |vfd, want| if vfd == 7 && want & 1 != 0 {
+                                 Some(POLLIN)
+                             } else { None });
+        assert!(matches!(a, Answer::ReplyBytes(1, 12, _)),
+                "cycle scan terminates with the ready ep1 member: {:?}", a);
     }
 
     #[test]
