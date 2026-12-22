@@ -1,0 +1,1285 @@
+[H[J[1;1H[?25l[m[H[J[1;1H[2;30HGNU GRUB  version 2.12
+
+[m[4;2H+----------------------------------------------------------------------------+[5;2H|[5;79H|[6;2H|[6;79H|[7;2H|[7;79H|[8;2H|[8;79H|[9;2H|[9;79H|[10;2H|[10;79H|[11;2H|[11;79H|[12;2H|[12;79H|[13;2H|[13;79H|[14;2H|[14;79H|[15;2H|[15;79H|[16;2H|[16;79H|[17;2H+----------------------------------------------------------------------------+[m[18;2H[19;2H[m     Use the ^ and v keys to select which entry is highlighted.          
+      Press enter to boot the selected OS, `e' to edit the commands       
+      before booting or `c' for a command-line.                           [5;80H [7m[5;3H*AeroSLS ? Phase 5 self-hosted (initrd sidecars)                            [m[5;78H[m[m[6;3H AeroSLS ? kernel only                                                      [m[6;78H[m[m[7;3H AeroSLS ? unified (control plane + sidecars)                               [m[7;78H[m[m[8;3H GRUB shell                                                                 [m[8;78H[m[m[9;3H                                                                            [m[9;78H[m[m[10;3H                                                                            [m[10;78H[m[m[11;3H                                                                            [m[11;78H[m[m[12;3H                                                                            [m[12;78H[m[m[13;3H                                                                            [m[13;78H[m[m[14;3H                                                                            [m[14;78H[m[m[15;3H                                                                            [m[15;78H[m[m[16;3H                                                                            [m[16;78H[m[16;80H [5;78H[22;1H   The highlighted entry will be executed automatically in 3s.                 [5;78H[22;1H   The highlighted entry will be executed automatically in 2s.                 [5;78H[22;1H   The highlighted entry will be executed automatically in 1s.                 [5;78H[22;1H   The highlighted entry will be executed automatically in 0s.                 [5;78H[?25h[H[J[1;1H[H[J[1;1H[AEROSLS BOOT LOGGER V1.0.0 RUNNING]
+----------------------------------------------------------------------------------
+[BSP] Loading GDT and IDT...
+[FRAME] bootstrap stack [0xe5169a0,0xe6169a0) confirmed inside the reserved region -- frames 58646..58902 are the kernel's own stack and are not allocatable.
+[FRAME] reserved 58903 frames (230 MiB) below the kernel image end 0xe617000 -- allocator now starts above the kernel.
+[SIDECAR] multiboot v1 detected, flags=0x1a6f phys=0x10000
+[SIDECAR] v1 mods_count=1 mods_addr=0x100b8
+[SIDECAR] v1 initrd module at 0xe681000..0xea96e64 (4284004 bytes)
+[HW] Multiboot v1: mem_upper=3144576 KiB, top=0xbffe0000
+[FRAME] reserved 262176 frames above 0xbffe0000 -- that memory does not exist.
+[CAP] shared-memory arena: 64 MiB physically contiguous at 0xe800000 (16384 frames).
+[CAP] Seed kernel capability layer online: 512-slot tables, 1024-object ceiling, holders, channels, arena, message transport, syscalls 289-304.
+[QEMU-SLS MMU] shadow PML4=0x000000000e617000 (kernel PT inherited)
+[TIMER] tick calibrated: tsc=2496233690 Hz, lapic=62543100 Hz, ticr=625431, tick=10000000 ns
+[BSP] LAPIC and IRQ0 timer online.
+[BSP] Round-robin task scheduler initialised.
+[FPU] SSE/SSE2 enabled for ring 3 — CR4.OSFXSR|OSXMMEXCPT, CR0.MP; EM/TS clear, CR0.TS not armed
+[SYSCALL] Gate initialised. STAR=0x0010000800000000  LSTAR=0x0000000000102be0
+[PROC] Ring-3 process manager initialised.
+[BOOT] command line: "nic0=both nic1=none"
+[PARTITION] LPAR groundwork initialised (1 partition: system).
+[SERVICE] service registry initialised (0 registrations).
+[MESH] circuit breakers initialised (all closed).
+[WORKLOAD] declarative workloads initialised (reconciler OFF).
+[WLCTX] context pool initialised (8 slots).
+[FAILOVER] Subsystem initialised.
+[FAILOVER] relaunch grace: this node just came up -- no peer is declared DEAD for 6000 ticks (until tick 6002).
+[LOADER] Service binary store ready. Built-in demo: 26 bytes.
+[WEBAPP] Asset store ready. Built-in Navigator page: 2059 bytes.
+[ENTROPY] seeded.
+[RTC] CMOS clock accepted.
+[TLS] memory pool initialised (512 KiB, fixed).
+[AUTH] Token Registry
+ Email                           UID   Role          Token                             Password
+ -------------------------------  ----  ------------  --------------------------------  --------
+ dave@gridworkz.com  uid=1000  DB_ADMIN  deadbeef01234567cafebabe76543210  demo-dave
+ bob@vance.com  uid=1001  APP_USER  cafebabe7654321089abcdef01234567  demo-bob
+ carol@gridworkz.com  uid=1002  DB_ADMIN  feedf00dabcdef0112345678deadc0de  demo-carol
+ guest@sandbox.com  uid=1003  GUEST  deadc0de9988776655443322aabbccdd  demo-guest
+
+[JOURNAL] Subsystem initialised.
+[LOCK] Row-level lock manager initialised.
+[INDEX] Secondary index manager initialised.
+[CONSTRAINT] Engine initialised.
+[CURSOR] Server-side cursor engine initialised.
+[MQT] Materialized query table engine initialised.
+[ROWSTORE] Row-set storage engine initialised.
+[ROW_INDEX] B-tree row index engine initialised.
+[VECSTORE] Vector store engine initialised.
+[AGENT] Agent engine initialised (max agents=8, max workflows=4)
+[MK] Microkernel booted successfully. Ring-0 primitives online.
+[IPC] Message Passing interface configured (Port bounds 0x1001 - 0x1007).
+[MK] registering services
+[MK] Service ONLINE: VirtualMemoryMgr  PID=101
+[MK] Service ONLINE: ObjectSecurityMgr  PID=102
+[MK] Service ONLINE: NativeDbStoreMgr  PID=103
+[MK] Service ONLINE: StorageTierMgr  PID=104
+[MK] Service ONLINE: RecoveryLogVerifier  PID=105
+[MK] Service ONLINE: AgentRuntimeMgr  PID=106
+[MK] Service ONLINE: CheckpointMgr  PID=107
+[MK] Fault Isolation Daemon active. Poll interval: 100ms.
+[TIER] Storage Tier Manager initialized.
+[TIER] Thresholds: promote=8 accesses/tick  demote=30 idle ticks.
+[CKPT] CheckpointMgr initialised.
+[BSP] Waking Core 1...
+[SMP] AP at APIC id 1 online.
+[BSP] Core 1 online.
+[NET] PCI scanning for e1000...
+[NET] e1000 #0 at PCI slot 4 MMIO 0xfeb80000
+[NET] NIC roles taken from the command line.
+[E1000] nic0 MAC 52:54:00:12:34:01  roles: mgmt cluster
+[NET] Packet buffer pool ready (64 x 2 KB).
+[ARP] Announced 10.0.2.15 -> 52:54:00:12:34:01
+[DHCP] Starting DISCOVER...
+[DHCP] Bound: 10.0.2.15  gw 10.0.2.2  subnet 255.255.255.0
+[NET] 1 e1000 interface(s) online, 0 reserved for user drivers.
+[NVME] Controller at PCI slot 3 MMIO 0xc000000000
+[NVME] MMIO above 4 GiB (0xc000000000) — stream cold start.
+[STREAM] NVMe read failed (rc=-1) — cold start.
+[STREAM] Stream store ready (frame-pool + NVMe persistence).
+[QEMU-SLS TCACHE] NVMe unavailable — cold start
+[QEMU-SLS PGO] hot threshold=1000, scan interval=1000 ticks
+[QEMU-SLS VM] no snapshot -- Phase 4 save/restore has no callers (scaffolding, awaiting a launcher resume path)
+[SECURITY] UID 1000 assigned role DB_ADMIN.
+[AUDIT] #1 uid=1000 action=ROLE_CHANGE detail=DB_ADMIN granted=1
+[SECURITY] UID 1001 assigned role APP_USER.
+[AUDIT] #2 uid=1001 action=ROLE_CHANGE detail=APP_USER granted=1
+[SECURITY] UID 1002 assigned role DB_ADMIN.
+[AUDIT] #3 uid=1002 action=ROLE_CHANGE detail=DB_ADMIN granted=1
+[SECURITY] UID 1003 assigned role GUEST.
+[AUDIT] #4 uid=1003 action=ROLE_CHANGE detail=GUEST granted=1
+[AUTH] Default demo account roles seeded in object-catalog role_table.
+[BUNDLE] bound boot/app.bundle: 11044 bytes @archive+0x412bac
+[SIDECAR] boot image: init @0x20000000 (155664 B) dm @0x21027000 (106512 B) posix @0x21082000 (2761832 B) ramdisk @0x21b25000 (94224 B) net @0x22b7d000 (295056 B) e1000 @0x22c46000 (37272 B) wasm @0x22cd0000 (811424 B) registry @0x22dd7000 (4096 B)
+[SIDECAR] rootfs: 5632 bytes @ 0x21b7d000
+[SIDECAR] device registry: 5 device(s) @0x22dd7000
+[SIDECAR] boot parent planted: slot0 pid=99 active=1 state=4
+[PAGING] New user PML4 at 0x000000000e619000
+[SIDECAR] PID 100 'aerosls.init.0': wired chan 'console' to kernel service 'kernel.debug.console' (slots 10/11, kernel end 0/1)
+[SIDECAR] PID 100 'aerosls.init.0': wired chan 'env' to kernel service 'kernel.env.control' (slots 12/13, kernel end 2/3)
+[ENV] control channel wired: kernel ends rd=2 wr=3
+[SIDECAR] PID 100 'aerosls.init.0' released — runs on next schedule (BIB at 0x0000400000047000, entry 0x0000400000000000)
+[SIDECAR] init sidecar created (PID 100, messenger CHAN_R 0) — entering ring 3
+[PAGING] New user PML4 at 0x000000000e675000
+[SIDECAR] PID 101 'drv.device_manager.0': wired chan 'console' to kernel service 'kernel.debug.console' (slots 3/4, kernel end 4/5)
+[SIDECAR] PID 101 'drv.device_manager.0' released — runs on next schedule (BIB at 0x000040000001f000, entry 0x0000400000000000)
+[INIT] ── AeroSLS init sidecar booting ──[INIT] budget: 16 MiB[INIT] found 5 PCI device(s)[INIT]   [0]  class=06:00 vendor=8086 dev=1237 bar=0x00000000[PROC] PID 100 yielded to PID 101
+[INIT]   [1]  class=06:01 vendor=8086 dev=7000 bar=0x00000000[INIT]   [2]  class=03:00 vendor=1234 dev=1111 bar=0xfd000000[INIT]   [3] drv.nvme.0 class=01:08 vendor=1b36 dev=0010 bar=0xc000000000[INIT]   [4]  class=02:00 vendor=8086 dev=100e bar=0xfeb80000[INIT] spawning Device Manager...[INIT]   (create_sidecar: drv.device_manager.0 image @ 0x21027000, 106512 bytes)[INIT]   messenger: CHAN_R=14 CHAN_W=15[INIT] sending device registry to Device Manager...[INIT] waiting for Device Manager to initialise devices...[CAP] woken PID 100 (channel 3)
+[DM] ── AeroSLS Device Manager booting ──[DM] budget: 256 KiB heap[DM] waiting for the device registry from init...[CAP] woken PID 100 (channel 3)
+[CAP] send handoff: PID 101 -> 100
+[PAGING] New user PML4 at 0x000000000e69e000
+[SIDECAR] PID 102 'drv.ramdisk.0': wired chan 'console' to kernel service 'kernel.debug.console' (slots 4/5, kernel end 6/7)
+[SIDECAR] PID 102 'drv.ramdisk.0' released — runs on next schedule (BIB at 0x000040000001c000, entry 0x0000400000000000)
+[INIT] all devices ready.[INIT] spawning ramdisk driver...[INIT]   ramdisk budget @ 0x21b3d000, storage @ 0x21b7d000 (16 MiB)[PROC] PID 100 yielded to PID 102
+[INIT]   (create_sidecar: drv.ramdisk.0 image @ 0x21b25000, 94224 bytes)[INIT]   ramdisk messenger: CHAN_R=8 CHAN_W=3[INIT] e1000 BAR0 @ 0xfeb80000 → POSIX manifest DEV cap 'nic0.bar0'[INIT] env manager on control channel (CHAN_R=12 CHAN_W=13)[PAGING] New user PML4 at 0x000000000e6cb000
+[INIT] spawning network driver...[INIT]   net.heap computed @ 0x22bc6000[INIT]   (create_sidecar: drv.network.0 image @ 0x22b7d000, 295056 bytes)[DM]   adopt [0]  class=06:00 vendor=8086 dev=1237 bar=0x00000000[SIDECAR] PID 103 'drv.network.0': wired chan 'console' to kernel service 'kernel.debug.console' (slots 3/4, kernel end 8/9)
+[DM]   adopt [1]  class=06:01 vendor=8086 dev=7000 bar=0x00000000[SIDECAR] PID 103 'drv.network.0' released — runs on next schedule (BIB at 0x000040000004d000, entry 0x0000400000000000)
+[DM]   adopt [2]  class=03:00 vendor=1234 dev=1111 bar=0xfd000000[DM]   adopt [3] drv.nvme.0 class=01:08 vendor=1b36 dev=0010 bar=0xc000000000[DM]   adopt [4]  class=02:00 vendor=8086 dev=100e bar=0xfeb80000[NET] rust_entry entered
+[DM] registry: 5 device(s) adopted[PROC] PID 100 yielded to PID 103
+[INIT]   network messenger: CHAN_R=16 CHAN_W=17[PROC] PID 100 yielded to PID 103
+[NET] BIB ptr=41 45 52 53 4c 53 42 31X
+[PROC] PID 100 yielded to PID 103
+[NET] BIB raw:41 45 52 53 4c 53 42 31X
+[PAGING] New user PML4 at 0x000000000e722000
+[SIDECAR] PID 104 'aerosls.posix.0': wired chan 'console' to kernel service 'kernel.debug.console' (slots 3/4, kernel end 10/11)
+[SIDECAR] PID 104 'aerosls.posix.0': wired chan 'ramdisk' to sidecar 'drv.ramdisk.0' (PID 102, slots 5/6 peer_slots 6/7)
+[SIDECAR] PID 104 'aerosls.posix.0': wired chan 'network' to sidecar 'drv.network.0' (PID 103, slots 7/8 peer_slots 5/6)
+[SIDECAR] PID 104 'aerosls.posix.0': irq cap 'irq.timer.0' vector 32 slot 9
+[SIDECAR] PID 104 'aerosls.posix.0': irq cap 'irq.serial.0' vector 36 slot 10
+[SIDECAR] PID 104 'aerosls.posix.0': io cap 'uart' ports 0x3f8+8 slot 11
+[SIDECAR] PID 104 'aerosls.posix.0': dev cap 'nic0.bar0' phys 0xfeb80000+131072 slot 12
+[SIDECAR] PID 104 'aerosls.posix.0' released — runs on next schedule (BIB at 0x00004000002b3000, entry 0x0000400000000000)
+[INIT] spawning POSIX sidecar...[INIT]   posix.heap computed @ 0x21325000[INIT]   (create_sidecar: aerosls.posix.0 image @ 0x21082000, 2761832 bytes)[NET] BIB parsed
+[POSIX] budget_len=00800000 
+[PROC] PID 100 yielded to PID 103
+[NET] n_caps=5
+[INIT]   POSIX messenger: CHAN_R=18 CHAN_W=19[POSIX] boot: rw=06 rr=05 cw=03 nw=08
+[PROC] PID 100 yielded to PID 102
+[CAP] woken PID 104 (channel 11)
+[CAP] send handoff: PID 102 -> 104
+
+[NET] cap0=name='' ty=2
+ slot=0
+0
+[PROC] PID 100 yielded to PID 102
+[CAP] woken PID 104 (channel 11)
+0
+
+[NET] budget cap found
+[PAGING] New user PML4 at 0x00000000129e4000
+[SIDECAR] PID 105 'wasm.wasm.0' released — runs on next schedule (BIB at 0x00004000000e7000, entry 0x0000400000000000)
+[INIT] wasm sidecar: image @0x22cd0000 (811424 bytes) heap @0x22d97000 + 0x40000[CAP] woken PID 104 (channel 11)
+[CAP] send handoff: PID 102 -> 104
+[NET] heap initialized
+[NET] console cap found
+[NET] EndpointSet created
+[NET] MockNetwork created
+[wasm] rust_entry (wasm.wasm.0) — wasmi 0.31 interpreter, no JIT
+[wasm] budget: base=0x22d97000 len=0x40000 (256 KiB)
+[BUNDLE] import refused: AB_REFUSE_CAP (manifest dst 0x1000 not in a caller MEM cap)
+[APP] cap probe: uncovered manifest address refused, as expected
+[INIT]   wasm messenger: CHAN_R=20 CHAN_W=21[NET] entering server loop
+[CAP] woken PID 103 (channel 12)
+[CAP] send handoff: PID 104 -> 103
+[BUNDLE] import refused: AB_REFUSE_CAP (image dst 0x1000 not in a caller MEM cap)
+[APP] cap probe: uncovered image buffer refused, as expected
+[CAP] woken PID 103 (channel 12)
+[PAGING] New user PML4 at 0x0000000012bd4000
+[SIDECAR] PID 106 'e7.linux.probe.0' released — runs on next schedule (BIB at 0x0000400000006000, entry 0x0000400000000000)
+[BUNDLE] import refused: AB_REFUSE_CAP (image dst 0x12bd3e00 not in a caller MEM cap)
+[APP] cap probe: over-quota image dst 0x12bd3e00 refused, as expected
+[E7] probe: spawned ch_r0000000D 
+[PAGING] New user PML4 at 0x0000000012be0000
+[SIDECAR] PID 107 'e7.thread.probe.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[ENV-STORAGE] attach partition=0 index=7 base=313344000 bytes=1048576 slot=-1 durable=0 charged=0 (no NVMe queue — RAM-backed)
+[BUNDLE] staged name=hello v=0.1 digest=da105440f3527dd416aa8c5fbf1d6d4e1d78faf233746d85e4bd78b978657bf2 manifest=236 image=5416 extent=4096 manifest_dst=0x2002987b image_dst=0x2002a87b extent_dst=0x12ad4000 store=0/7
+[E7] thread-probe: spawn0000000F 
+[PAGING] New user PML4 at 0x0000000012beb000
+[SIDECAR] PID 108 'e7.vdso.probe.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[wasm] PASS: add(2,3)=5 from 41 bytes of wasm
+[PROC] PID 105 yielded to PID 108
+[ENV-STORAGE] attach refused: partition=0 index=7 store is 1048576 bytes, this create asked for 524288
+[BUNDLE] import refused: AB_REFUSE_STORE (extent attach partition=0 index=7 bytes=524288 returned ENV_STORAGE_ERR)
+[E7] vdso-probe: spawned00000011 
+[PROC] PID 105 yielded to PID 100
+[APP] store probe: taken index 7 with other bytes refused, as expected
+[PAGING] New user PML4 at 0x0000000012bf6000
+[SIDECAR] PID 109 'e7.futex.probe.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 109
+[APP] extent written through: 4096 bytes @lba 0 (store index 7, region 0x12ad4000)
+[APP] manifest staged: image=5416 B name=aerosls.app.hello.0 (the POSIX sidecar builds the Linux manifest)
+[E7] futex-probe: spawne00000013 
+[PROC] PID 105 yielded to PID 109
+[APP] extent handed to the POSIX sidecar: 4096 bytes (R cap over the store region)
+[PAGING] New user PML4 at 0x0000000012c01000
+[SIDECAR] PID 110 'e7.openat.probe.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[APP] launch sent: 2 chunk(s), 5416 bytes to the POSIX sidecar
+[E7] openat-probe: spawn00000015 
+[PAGING] New user PML4 at 0x0000000012c0c000
+[SIDECAR] PID 111 'e7.exec.probe.0' released — runs on next schedule (BIB at 0x0000400000006000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 111
+[APP] store marker skipped: this is not the proof build (AB_STORE_PROOF=1)
+[E7] exec-probe: spawned00000017 
+[INIT] app bundle: 5416 bytes handed to the POSIX sidecar[INIT] ── Phase 5 init sidecar complete ──[PROC] PID 105 yielded to PID 104
+[INIT] system ready for POSIX sidecar creation.[INIT] entering the event loop (blocking wait + watchdog respawn)...[PROC] PID 105 yielded to PID 104
+[PROC] PID 105 yielded to PID 104
+[PAGING] New user PML4 at 0x0000000012c18000
+[SIDECAR] PID 112 'e7.abi.probe.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 112
+[E7] abi-probe: spawned 00000019 
+[PAGING] New user PML4 at 0x0000000012c23000
+[LOADER] ELF segment: vaddr=0x00000000003ff000  filesz=176  memsz=176  flags=R--
+[LOADER] ELF segment: vaddr=0x0000000000400000  filesz=992  memsz=992  flags=R-X
+[LOADER] ELF64 loaded. Entry: 0x0000000000400000
+[SIDECAR] PID 113 'e7.linux.cand.0' released — runs on next schedule (BIB at 0x0000400000006000, entry 0x0000000000400000)
+[PROC] PID 105 yielded to PID 112
+[E7] candidate: spawned 0000001B 
+[PAGING] New user PML4 at 0x0000000012c33000
+[LOADER] ELF segment: vaddr=0x0000000008000000  filesz=20096  memsz=20096  flags=R--
+[LOADER] ELF segment: vaddr=0x0000000008005000  filesz=370102  memsz=370102  flags=R-X
+[LOADER] ELF segment: vaddr=0x0000000008060000  filesz=90356  memsz=90356  flags=R--
+[LOADER] ELF segment: vaddr=0x0000000008077370  filesz=14320  memsz=20528  flags=RW-
+[LOADER] segment vaddr 0x8077370 is 0x370 into its page; frames anchored at 0x8077000
+[LOADER] ELF64 loaded. Entry: 0x000000000800ab76
+[SIDECAR] PID 114 'e7.linux.user.0' released — runs on next schedule (BIB at 0x00004000000aa000, entry 0x000000000800ab76)
+[PROC] PID 105 yielded to PID 114
+[E7] firstuser: spawned 0000001D 
+[CAP] woken PID 100 (channel 9)
+[PROC] PID 105 yielded to PID 100
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=000000DA child=e7.linux.probe.0 ok
+
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[PROC] PID 105 yielded to PID 107
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=11 |E7TG-START.|
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 108 (channel 16)
+[PROC] PID 105 yielded to PID 108
+[E7] linux: num=00000001 child=e7.vdso.probe.0 write ok len=11 |E7VD-START.|
+[CAP] woken PID 108 (channel 16)
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 109 (channel 17)
+[PROC] PID 105 yielded to PID 109
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=11 |E7FX-START.|
+[CAP] woken PID 109 (channel 17)
+[CAP] send handoff: PID 104 -> 109
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=00000001 child=e7.openat.probe.0 write ok len=11 |E7OA-START.|
+[CAP] send handoff: PID 104 -> 110
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=00000001 child=e7.exec.probe.0 write ok len=11 |E7EX-START.|
+[PROC] PID 105 yielded to PID 111
+[CAP] woken PID 111 (channel 19)
+[CAP] send handoff: PID 104 -> 111
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 112 (channel 20)
+[PROC] PID 105 yielded to PID 112
+[E7] linux: num=00000001 child=e7.abi.probe.0 write ok len=11 |E7AR-START.|
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=000000DA child=e7.linux.cand.0 ok
+
+[PROC] PID 105 yielded to PID 113
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=0000009E child=e7.linux.user.0 ok
+
+[PROC] PID 105 yielded to PID 114
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 104
+[POSIX] loop exit0=0000FEED 
+[PROC] PID 105 yielded to PID 104
+[POSIX] loop tasks=00000001 
+[CAP] woken PID 102 (channel 11)
+[CAP] send handoff: PID 104 -> 102
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 102 (channel 11)
+[CAP] send handoff: PID 104 -> 102
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 102 (channel 11)
+[CAP] send handoff: PID 104 -> 102
+[PROC] PID 105 yielded to PID 102
+[CAP] woken PID 102 (channel 11)
+[CAP] send handoff: PID 104 -> 102
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 102 (channel 11)
+[CAP] send handoff: PID 104 -> 102
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 102 (channel 11)
+[POSIX] rc read=00000080 
+[POSIX] aero state=00000000 
+[PROC] PID 105 yielded to PID 102
+[CAP] woken PID 100 (channel 9)
+[PROC] PID 105 yielded to PID 100
+[APP] launch received00001528 bytes
+[APP] store view bytes=00100000 
+[PROC] PID 105 yielded to PID 104
+[PAGING] New user PML4 at 0x0000000012cca000
+[LOADER] ELF segment: vaddr=0x00000000003ff000  filesz=176  memsz=176  flags=R--
+[LOADER] ELF segment: vaddr=0x0000000000400000  filesz=810  memsz=810  flags=R-X
+[LOADER] ELF64 loaded. Entry: 0x0000000000400000
+[SIDECAR] PID 115 'aerosls.app.hello.0' released — runs on next schedule (BIB at 0x0000400000006000, entry 0x0000000000400000)
+[PROC] PID 105 yielded to PID 115
+[APP] launched 328 ch_r=00000020 
+[PROC] PID 105 yielded to PID 104
+[APP] app running ch_r=00000020 
+[CAP] woken PID 106 (channel 14)
+E7TG-START
+E7VD-START
+E7FX-START
+E7OA-START
+E7EX-START
+E7AR-START
+[PROC] PID 105 yielded to PID 106
+[E7] linux: num=00000188 child=e7.linux.probe.0 -> ENOSYS
+
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[PROC] PID 105 yielded to PID 107
+[E7] linux: num=0000000C child=e7.thread.probe.0 ok
+
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=00000001 child=e7.vdso.probe.0 write ok len=12 |E7VD-AUX-OK.|
+[PROC] PID 105 yielded to PID 108
+[CAP] woken PID 108 (channel 16)
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 109 (channel 17)
+[PROC] PID 105 yielded to PID 109
+[E7] linux: num=0000000C child=e7.futex.probe.0 ok
+
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 109 (channel 17)
+[CAP] send handoff: PID 104 -> 109
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=0000000C child=e7.openat.probe.0 ok
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 110 (channel 18)
+[CAP] send handoff: PID 104 -> 110
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=00000101 child=e7.exec.probe.0 ok
+
+[PROC] PID 105 yielded to PID 111
+[CAP] woken PID 111 (channel 19)
+[CAP] send handoff: PID 104 -> 111
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=0000000C child=e7.abi.probe.0 ok
+
+[PROC] PID 105 yielded to PID 112
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=00000188 child=e7.linux.cand.0 -> ENOSYS
+
+[PROC] PID 105 yielded to PID 113
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 103
+[CAP] woken PID 114 (channel 22)
+[PROC] PID 105 yielded to PID 114
+[E7] linux: num=000000DA child=e7.linux.user.0 ok
+
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000001 child=aerosls.app.hello.0 write ok len=28 |[hello] linux app: start|
+[PROC] PID 105 yielded to PID 115
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 106 (channel 14)
+E7VD-AUX-OK
+[hello] linux app: starting
+[PROC] PID 105 yielded to PID 106
+[E7] linux: num=00000028 child=e7.linux.probe.0 -> ENOSYS
+
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=0000000C child=e7.thread.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[E7] clone flags=0xf0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x20d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=000000E4 child=e7.vdso.probe.0 ok + payload
+
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x40d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 108 (channel 16)
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x80d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=0000000C child=e7.futex.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x100d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 109 (channel 17)
+[CAP] send handoff: PID 104 -> 109
+[E7] clone: TID 116 joins group 109 (leader 109) rip=0x400000000075 stack=0x400000008000 tls=0x400000000000
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x200d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[E7] futex wait: TID 109 group 109 uaddr=0x400000006000 deadline=0 parked
+[E7] futex wake: group 109 uaddr=0x400000006000 woken=1
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=0000000C child=e7.openat.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x400d0f00 stack=0x400000008000 tls=0x0 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 110 (channel 18)
+[CAP] send handoff: PID 104 -> 110
+[E7] clone: TID 117 joins group 110 (leader 110) rip=0x40000000007e stack=0x400000008000 tls=0x400000000000
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=0000000D child=e7.exec.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 111 (channel 19)
+[CAP] send handoff: PID 104 -> 111
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=0000000C child=e7.abi.probe.0 ok
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=00000028 child=e7.linux.cand.0 -> ENOSYS
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=00000007 child=e7.linux.user.0 ok + payload
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000101 child=aerosls.app.hello.0 ok
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=0000009E child=e7.linux.probe.0 ok
+
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=11 |E7TG-NS-OK.|
+[CAP] send handoff: PID 104 -> 107
+[E7] clone3 flags=0x200d0f00 stack=0x400000008000 stack_size=0x0 tls=0x0 refused before any table change: pidfd/exit_signal/set_tid/cgroup or a shape the legacy planner refuses
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=000000E4 child=e7.vdso.probe.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=4C545031 child=e7.futex.probe.0 tid=116 pair registered
+
+[PROC] PID 105 yielded to PID 109
+[E7] linux: num=4C545031 child=e7.openat.probe.0 tid=117 pair registered
+
+[CAP] woken PID 117 (channel 25)
+[E7] linux: num=00000101 child=e7.openat.probe.0 ok
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 117 (channel 25)
+[CAP] send handoff: PID 104 -> 117
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=0000000D child=e7.exec.probe.0 ok
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 111 (channel 19)
+[CAP] send handoff: PID 104 -> 111
+[FORK] address space 0x0000000012c0c000 COW-shared with 0x0000000012ce7000
+[E7] fork: parent 111 -> child 118 'e7.exec.probe.0.118' rip=0x4000000000da rsp=0x400000005e70
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000005 child=e7.abi.probe.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=0000009E child=e7.linux.cand.0 ok
+
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=0000000D child=e7.linux.user.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 115 (channel 23)
+[APP] store read off=00000000 
+[E7] linux: num=00000000 child=aerosls.app.hello.0 ok + payload
+
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 110
+[PAGING] New user PML4 at 0x0000000012ceb000
+[SIDECAR] PID 119 'e7.tdeath.fault.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] death-fault: spawne00000028 
+[PAGING] New user PML4 at 0x0000000012cf6000
+[SIDECAR] PID 120 'e7.tdeath.group.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] death-group: spawne0000002A 
+[PAGING] New user PML4 at 0x0000000012d01000
+[SIDECAR] PID 121 'e7.fault.handler.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] fault-handler: spaw0000002C 
+[PAGING] New user PML4 at 0x0000000012d0c000
+[SIDECAR] PID 122 'e7.fault.return.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] fault-return: spawn0000002E 
+[PAGING] New user PML4 at 0x0000000012d17000
+[SIDECAR] PID 123 'e7.fault.reveal.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] fault-reveal: spawn00000030 
+[PAGING] New user PML4 at 0x0000000012d22000
+[SIDECAR] PID 124 'e7.fault.abandon.0' released — runs on next schedule (BIB at 0x0000400000005000, entry 0x0000400000000000)
+[PROC] PID 105 yielded to PID 110
+[E7] fault-abandon: spaw00000032 
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=000000BB child=e7.linux.probe.0 -> ENOSYS
+
+E7TG-NS-OK
+AeroSLS Phase 5 booting
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=12 |E7TG-NS3-OK.|
+[CAP] send handoff: PID 104 -> 107
+[E7] clone3 flags=0xd0f00 stack=0x400000008000 stack_size=0x0 tls=0x0 refused before any table change: pidfd/exit_signal/set_tid/cgroup or a shape the legacy planner refuses
+[PROC] PID 105 yielded to PID 107
+[E7] clone3 flags=0xd0f00 stack=0x400000008000 stack_size=0x0 tls=0x0 refused before any table change: pidfd/exit_signal/set_tid/cgroup or a shape the legacy planner refuses
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=00000060 child=e7.vdso.probe.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=13 |E7FX-WAIT-OK.|
+[CAP] send handoff: PID 104 -> 109
+[E7] futex wait: TID 109 group 109 uaddr=0x400000006020 deadline=436 parked
+[PROC] PID 105 yielded to PID 110
+[E7] futex timeout: TID 109 resumed with -ETIMEDOUT
+[CAP] woken PID 117 (channel 25)
+[E7] linux: num=00000003 child=e7.openat.probe.0 ok
+
+[PROC] PID 105 yielded to PID 109
+[CAP] woken PID 117 (channel 25)
+[CAP] send handoff: PID 104 -> 117
+[E7] exit(0) from TID 117 group 110: thread-local teardown (no sidecar request)
+[E7] thread exit: TID 117 group 110 code=0
+[E7] thread exit: switching to PID 105 'wasm.wasm.0'
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=4C464B31 child=e7.exec.probe.0 child=118 fork REFUSED (no slot)
+
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000001 child=e7.abi.probe.0 write ok len=19 |5 0000000000000000.|
+[PROC] PID 105 yielded to PID 111
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=000000BB child=e7.linux.cand.0 -> ENOSYS
+
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=0000000D child=e7.linux.user.0 ok + payload
+
+[PROC] PID 105 yielded to PID 114
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000001 child=aerosls.app.hello.0 write ok len=43 |[hello] linux app: exten|
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 119 (channel 27)
+[E7] linux: num=00000001 child=e7.tdeath.fault.0 write ok len=15 |E7TD-FAULT-ARM.|
+[CAP] send handoff: PID 104 -> 119
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=00000001 child=e7.tdeath.group.0 write ok len=15 |E7TD-GROUP-ARM.|
+[CAP] send handoff: PID 104 -> 120
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 121 (channel 29)
+[E7] linux: num=00000001 child=e7.fault.handler.0 write ok len=9 |E7FH-ARM.|
+[CAP] send handoff: PID 104 -> 121
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=00000001 child=e7.fault.return.0 write ok len=9 |E7FR-ARM.|
+[CAP] send handoff: PID 104 -> 122
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=00000001 child=e7.fault.reveal.0 write ok len=9 |E7RV-ARM.|
+[CAP] send handoff: PID 104 -> 123
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=00000001 child=e7.fault.abandon.0 write ok len=9 |E7AB-ARM.|
+[CAP] send handoff: PID 104 -> 124
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=00000001 child=e7.linux.probe.0 write ok len=14 |E7FD-WRITE-OK.|
+[CAP] send handoff: PID 104 -> 106
+E7TG-NS3-OK
+E7FX-WAIT-OK
+5 0000000000000000
+[hello] linux app: extent 112e4b6885a2bfdc
+E7TD-FAULT-ARM
+E7TD-GROUP-ARM
+E7FH-ARM
+E7FR-ARM
+E7RV-ARM
+E7AB-ARM
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=15 |E7TG-SETTID-OK.|
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=00000001 child=e7.vdso.probe.0 write ok len=14 |E7VD-CLOCK-OK.|
+[CAP] send handoff: PID 104 -> 108
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=16 |E7FX-TIMEOUT-OK.|
+[CAP] send handoff: PID 104 -> 109
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=00000001 child=e7.openat.probe.0 write ok len=13 |E7OA-OPEN-OK.|
+[CAP] send handoff: PID 104 -> 110
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=0000003D child=e7.exec.probe.0 ok
+
+[CAP] send handoff: PID 104 -> 111
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000010 child=e7.abi.probe.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=00000001 child=e7.linux.cand.0 write ok len=14 |E7FD-WRITE-OK.|
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=00000083 child=e7.linux.user.0 ok + payload
+
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000008 child=aerosls.app.hello.0 ok
+
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 119 (channel 27)
+[E7] linux: num=0000000C child=e7.tdeath.fault.0 ok
+
+[CAP] send handoff: PID 104 -> 119
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=0000000C child=e7.tdeath.group.0 ok
+
+[CAP] send handoff: PID 104 -> 120
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 121 (channel 29)
+[E7] linux: num=0000000C child=e7.fault.handler.0 ok
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 121 (channel 29)
+[CAP] send handoff: PID 104 -> 121
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=00000009 child=e7.fault.return.0 ok mmap -> 0x0000400000015000 len=4096 prot=3
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 122 (channel 30)
+[CAP] send handoff: PID 104 -> 122
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=000000DA child=e7.fault.reveal.0 ok
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 123 (channel 31)
+[CAP] send handoff: PID 104 -> 123
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=00000009 child=e7.fault.abandon.0 ok mmap -> 0x0000400000015000 len=4096 prot=3
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 124 (channel 32)
+[CAP] send handoff: PID 104 -> 124
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=00000001 child=e7.linux.probe.0 ok
+
+E7FD-WRITE-OK
+E7TG-SETTID-OK
+E7VD-CLOCK-OK
+E7FX-TIMEOUT-OK
+E7OA-OPEN-OK
+E7FD-WRITE-OK
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000101 child=e7.thread.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 108 (channel 16)
+[E7] linux: num=000000E7 child=e7.vdso.probe.0 exit_group status=42
+
+[PROC] PID 105 yielded to PID 108
+[PROC] PID 108 terminated.
+[PROC] group 108 terminated (member 108)
+[E7] group exit: group 108 (leader 108) torn down once
+[TORE] PID 108 teardown: 2 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 10 unbound
+[TORE] address space 0x0000000012beb000 destroyed: 9 frame(s) freed
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=23 |E7FX-BITSET-TIMEOUT-OK.|
+[PROC] PID 105 yielded to PID 109
+[CAP] woken PID 109 (channel 17)
+[CAP] send handoff: PID 104 -> 109
+[E7] futex bitset wait: TID 109 group 109 uaddr=0x400000006054 bitset=0x2 parked
+[E7] futex wait: TID 109 group 109 uaddr=0x400000006054 deadline=0 parked
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=00000001 child=e7.openat.probe.0 write ok len=14 |E7OA-CLOSE-OK.|
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 110 (channel 18)
+[CAP] send handoff: PID 104 -> 110
+[E7] futex wait: TID 110 group 110 uaddr=0x400000006020 deadline=528 parked
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=00000001 child=e7.exec.probe.0 write ok len=10 |E7EX-FAIL.|
+[PROC] PID 105 yielded to PID 111
+[E7] futex wake: group 109 uaddr=0x400000006054 woken=1
+[E7] futex bitset wake: group 109 uaddr=0x400000006054 bitset=0x2 woken=1
+[CAP] woken PID 111 (channel 19)
+[CAP] send handoff: PID 104 -> 111
+[PROC] PID 105 yielded to PID 109
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000001 child=e7.abi.probe.0 write ok len=20 |16 0000000000000000.|
+[PROC] PID 105 yielded to PID 109
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=00000001 child=e7.linux.cand.0 ok
+
+[PROC] PID 105 yielded to PID 113
+[E7] futex timeout: TID 110 resumed with -ETIMEDOUT
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 110
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=00000009 child=e7.linux.user.0 ok mmap -> 0x00004000000e8000 len=12288 prot=3
+
+[PROC] PID 105 yielded to PID 114
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 115 (channel 23)
+[APP] store read off=00001000 
+[CAP] woken PID 100 (channel 9)
+[CAP] send handoff: PID 104 -> 100
+[PROC] PID 105 yielded to PID 115
+[INIT] POSIX sidecar notification[E7] linux: num=00000000 child=aerosls.app.hello.0 ok + payload
+
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 119 (channel 27)
+[E7] linux: num=0000000C child=e7.tdeath.fault.0 ok
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 119 (channel 27)
+[CAP] send handoff: PID 104 -> 119
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=0000000C child=e7.tdeath.group.0 ok
+
+[PROC] PID 105 yielded to PID 116
+[CAP] woken PID 120 (channel 28)
+[CAP] send handoff: PID 104 -> 120
+[E7] clone: TID 125 joins group 120 (leader 120) rip=0x40000000007e stack=0x400000009000 tls=0x400000000000
+[PROC] PID 105 yielded to PID 125
+[E7] set_robust_list: TID 125 head=0x400000006200 len=24 recorded (walked at this thread's exit)
+[E7] clone: TID 126 joins group 120 (leader 120) rip=0x4000000000d1 stack=0x400000008000 tls=0x400000000000
+[CAP] woken PID 121 (channel 29)
+[E7] linux: num=0000000C child=e7.fault.handler.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[E7] futex wait: TID 126 group 120 uaddr=0x400000006058 deadline=0 parked
+[CAP] woken PID 121 (channel 29)
+[CAP] send handoff: PID 104 -> 121
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=00000009 child=e7.fault.return.0 ok mmap -> 0x0000400000014000 len=4096 prot=0
+
+[PROC] PID 105 yielded to PID 125
+[E7] futex wait: TID 120 group 120 uaddr=0x400000006020 deadline=561 parked
+[CAP] woken PID 122 (channel 30)
+[CAP] send handoff: PID 104 -> 122
+[PROC] PID 105 yielded to PID 125
+[E7] futex timeout: TID 120 resumed with -ETIMEDOUT
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=0000000D child=e7.fault.reveal.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 123 (channel 31)
+[CAP] send handoff: PID 104 -> 123
+[E7] rt_sigprocmask: mask 4000 staged for the reply
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=0000000D child=e7.fault.abandon.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 124 (channel 32)
+[CAP] send handoff: PID 104 -> 124
+[E7] rt_sigprocmask: mask 4000 staged for the reply
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=0000000C child=e7.linux.probe.0 ok
+
+E7FX-BITSET-TIMEOUT-OK
+E7OA-CLOSE-OK
+E7EX-FAIL
+16 0000000000000000
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000101 child=e7.thread.probe.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=15 |E7FX-BITSET-OK.|
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 109 (channel 17)
+[CAP] send handoff: PID 104 -> 109
+[PROC] PID 105 yielded to PID 125
+[E7] exit(0) from TID 116 group 109: thread-local teardown (no sidecar request)
+[E7] thread exit: TID 116 group 109 code=0
+[E7] thread exit: switching to PID 103 'drv.network.0'
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=00000001 child=e7.openat.probe.0 write ok len=8 |E7OA-OK.|
+[PROC] PID 105 yielded to PID 125
+[E7] futex wait: TID 109 group 109 uaddr=0x400000006020 deadline=604 parked
+[CAP] woken PID 110 (channel 18)
+[CAP] send handoff: PID 104 -> 110
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 111 (channel 19)
+[E7] linux: num=000000E7 child=e7.exec.probe.0 exit_group status=1
+
+[PROC] PID 105 yielded to PID 125
+[PROC] PID 111 terminated.
+[PROC] group 111 terminated (member 111)
+[E7] group exit: group 111 (leader 111) torn down once
+[TORE] PID 111 teardown: 2 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 13 unbound
+[TORE] address space 0x0000000012c0c000 destroyed: 4 frame(s) freed
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000013 child=e7.abi.probe.0 ok + payload
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 125
+[E7] futex timeout: TID 109 resumed with -ETIMEDOUT
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=0000000C child=e7.linux.cand.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=0000000A child=e7.linux.user.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[E7] mprotect addr=0x4000000e8000 len=4096 prot=0x0: 1 page(s) soft-protected (P=1 U=0)
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 115 (channel 23)
+[PROC] PID 105 yielded to PID 125
+[E7] linux: num=00000001 child=aerosls.app.hello.0 write ok len=43 |[hello] linux app: befor|
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 119 (channel 27)
+[E7] linux: num=00000009 child=e7.tdeath.fault.0 ok mmap -> 0x0000400000015000 len=4096 prot=0
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 119 (channel 27)
+[CAP] send handoff: PID 104 -> 119
+[E7] clone: TID 127 joins group 119 (leader 119) rip=0x4000000000ae stack=0x400000009000 tls=0x400000000000
+[PROC] PID 105 yielded to PID 125
+[E7] set_robust_list: TID 127 head=0x400000006100 len=24 recorded (walked at this thread's exit)
+[E7] clone: TID 128 joins group 119 (leader 119) rip=0x400000000105 stack=0x400000008000 tls=0x400000000000
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=4C545031 child=e7.tdeath.group.0 tid=125 pair registered
+
+[PROC] PID 105 yielded to PID 125
+[E7] futex wait: TID 128 group 119 uaddr=0x400000006078 deadline=0 parked
+[E7] futex wait: TID 119 group 119 uaddr=0x400000006020 deadline=649 parked
+[CAP] woken PID 121 (channel 29)
+[PROC] PID 105 yielded to PID 125
+[E7] linux: num=00000009 child=e7.fault.handler.0 ok mmap -> 0x0000400000015000 len=4096 prot=0
+
+[CAP] woken PID 121 (channel 29)
+[CAP] send handoff: PID 104 -> 121
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=00000009 child=e7.fault.return.0 ok mmap -> 0x0000400000013000 len=4096 prot=3
+
+[CAP] send handoff: PID 104 -> 122
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=0000000E child=e7.fault.reveal.0 ok
+
+[CAP] send handoff: PID 104 -> 123
+[E7] rt_sigprocmask: committed mask 4000
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=0000000E child=e7.fault.abandon.0 ok
+
+[CAP] send handoff: PID 104 -> 124
+[E7] rt_sigprocmask: committed mask 4000
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=0000000C child=e7.linux.probe.0 ok
+
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 125
+E7FX-BITSET-OK
+E7OA-OK
+[hello] linux app: before 0000000000000000
+Root filesystem mounted
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000101 child=e7.thread.probe.0 ok
+
+[CAP] send handoff: PID 104 -> 107
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=00000001 child=e7.futex.probe.0 write ok len=8 |E7FX-OK.|
+[CAP] send handoff: PID 104 -> 109
+[PROC] PID 105 yielded to PID 125
+[E7] futex timeout: TID 119 resumed with -ETIMEDOUT
+[E7] futex wait: TID 119 group 119 uaddr=0x400000006050 deadline=0 parked
+[CAP] woken PID 110 (channel 18)
+[E7] linux: num=000000E7 child=e7.openat.probe.0 exit_group status=0
+
+[PROC] PID 110 terminated.
+[PROC] group 110 terminated (member 110)
+[E7] group exit: group 110 (leader 110) torn down once
+[TORE] PID 110 teardown: 4 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 12 unbound
+[TORE] address space 0x0000000012c01000 destroyed: 11 frame(s) freed
+[PROC] PID 105 yielded to PID 125
+[FAULT] Ring-3 #PF  error=0x4  addr=0x0000400000015000  rip=0x00004000000001f4  rdi=0x0000400000006100 — killing process.
+[FAULT] user rsp=0x0000400000009000 stack: -08:0x0000000000000000 -07:0x0000000000000000 -06:0x0000000000000000 -05:0x0000000000000000 
+-04:0x0000000000000000 -03:0x0000000000000000 -02:0x0000000000000000 -01:0x0000000000000000 
+00:0x0000000000000000 01:0x0000000000000000 02:0x0000000000000000 03:0x0000000000000000 
+04:0x0000000000000000 05:0x0000000000000000 06:0x0000000000000000 07:0x0000000000000000 
+08:0x0000000000000000 09:0x0000000000000000 10:0x0000000000000000 11:0x0000000000000000 
+12:0x0000000000000000 13:0x0000000000000000 14:0x0000000000000000 15:0x0000000000000000 
+16:0x0000000000000000 17:0x0000000000000000 18:0x0000000000000000 19:0x0000000000000000 
+20:0x0000000000000000 21:0x0000000000000000 22:0x0000000000000000 23:0x0000000000000000 
+24:0x0000000000000000 25:0x0000000000000000 26:0x0000000000000000 27:0x0000000000000000 
+28:0x0000000000000000 29:0x0000000000000000 30:0x0000000000000000 31:0x0000000000000000 
+32:0x0000000000000000 33:0x0000000000000000 34:0x0000000000000000 35:0x0000000000000000 
+36:0x0000000000000000 37:0x0000000000000000 38:0x0000000000000000 39:0x0000000000000000 
+40:0x0000000000000000 41:0x0000000000000000 42:0x0000000000000000 43:0x0000000000000000 
+44:0x0000000000000000 45:0x0000000000000000 46:0x0000000000000000 47:0x0000000000000000 
+48:0x0000000000000000 49:0x0000000000000000 50:0x0000000000000000 51:0x0000000000000000 
+52:0x0000000000000000 53:0x0000000000000000 54:0x0000000000000000 55:0x0000000000000000 
+56:0x0000000000000000 57:0x0000000000000000 58:0x0000000000000000 59:0x0000000000000000 
+60:0x0000000000000000 61:0x0000000000000000 62:0x0000000000000000 63:0x0000000000000000 
+[PROC] PID 127 'e7.tdeath.fault.0' exited (code=139).
+[E7] futex wake: group 119 uaddr=0x400000006078 woken=1
+[E7] clear-TID: TID 127 word 0x400000006078 cleared, joiner woken (n=1)
+[E7] robust list: TID 127 walked 1 entries, released 1 (FUTEX_OWNER_DIED|127), pending 0 released 8
+[E7] group exit: group 119 (leader 119) torn down once
+[TORE] PID 119 teardown: 6 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 19 unbound
+[TORE] address space 0x0000000012ceb000 destroyed: 12 frame(s) freed
+[PROC] async exit: handing CPU to PID 104 'aerosls.posix.0'
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000001 child=e7.abi.probe.0 write ok len=20 |19 0000000000000000.|
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=0000000C child=e7.linux.cand.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=00000083 child=e7.linux.user.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[E7] rt_sigprocmask: mask 0 staged for the reply
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000008 child=aerosls.app.hello.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 125
+[E7] linux: num=4C545031 child=e7.tdeath.fault.0 tid=127 pair registered
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=4C545031 child=e7.tdeath.group.0 tid=126 pair registered
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 121 (channel 29)
+[E7] linux: num=0000000D child=e7.fault.handler.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 121 (channel 29)
+[CAP] send handoff: PID 104 -> 121
+[E7] fault sig 11 (code 1) addr 0x400000015000 -> handler 4000000000dd, frame 400000004ac8, mask 400 (not a kill)
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=0000000D child=e7.fault.return.0 ok
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 122 (channel 30)
+[CAP] send handoff: PID 104 -> 122
+[E7] fault sig 11 (code 1) addr 0x400000014000 -> handler 400000000162, frame 400000004ad8, mask 400 (not a kill)
+[PROC] PID 105 yielded to PID 125
+[E7] rt_sigprocmask in a fault handler: oldset 400 -> 400 (the kernel is the mask's authority here)
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=000000C8 child=e7.fault.reveal.0 ok sig=15
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 123 (channel 31)
+[CAP] send handoff: PID 104 -> 123
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=00000009 child=e7.fault.abandon.0 ok mmap -> 0x0000400000014000 len=4096 prot=0
+
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 124 (channel 32)
+[CAP] send handoff: PID 104 -> 124
+[E7] fault sig 11 (code 1) addr 0x400000014000 -> handler 400000000106, frame 400000004ac8, mask 4400 (not a kill)
+[PROC] PID 105 yielded to PID 125
+[E7] rt_sigprocmask in a fault handler: oldset 4400 -> 4600 (the kernel is the mask's authority here)
+[CAP] woken PID 106 (channel 14)
+E7FX-OK
+19 0000000000000000
+[PROC] PID 105 yielded to PID 106
+[E7] linux: num=00000001 child=e7.linux.probe.0 write ok len=13 |E7MEM-BRK-OK.|
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=15 |E7TG-NOPROC-OK.|
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[E7] clone flags=0x2d0e00 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x2d0d00 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 109 (channel 17)
+[E7] linux: num=000000E7 child=e7.futex.probe.0 exit_group status=0
+
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x2d0b00 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[PROC] PID 109 terminated.
+[PROC] group 109 terminated (member 109)
+[E7] group exit: group 109 (leader 109) torn down once
+[TORE] PID 109 teardown: 4 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 11 unbound
+[TORE] address space 0x0000000012bf6000 destroyed: 11 frame(s) freed
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x2d0700 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=0000004F child=e7.abi.probe.0 ok + payload
+
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x2c0f00 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 107
+[E7] clone flags=0x290f00 stack=0x400000008000 tls=0x400000000000 refused before any table change: not the Go thread shape or bad user stack/TLS
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=00000001 child=e7.linux.cand.0 write ok len=13 |E7MEM-BRK-OK.|
+[CAP] send handoff: PID 104 -> 113
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 114 (channel 22)
+[E7] linux: num=0000000E child=e7.linux.user.0 ok
+
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[E7] rt_sigprocmask: committed mask 0
+[PROC] PID 105 yielded to PID 125
+[CAP] woken PID 115 (channel 23)
+[APP] store read off=00001000 
+[PROC] PID 105 yielded to PID 125
+[E7] linux: num=00000000 child=aerosls.app.hello.0 ok + payload
+
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 125
+[E7] linux: num=4C545031 child=e7.tdeath.fault.0 tid=128 pair registered
+
+[CAP] woken PID 120 (channel 28)
+[E7] linux: num=000000E7 child=e7.tdeath.group.0 exit_group status=42
+
+[PROC] PID 105 yielded to PID 125
+[PROC] PID 120 terminated.
+[PROC] group 120 terminated (member 120)
+[E7] futex wake: group 120 uaddr=0x400000006058 woken=1
+[E7] clear-TID: TID 125 word 0x400000006058 cleared, joiner woken (n=1)
+[E7] robust list: TID 125 walked 1 entries, released 1 (FUTEX_OWNER_DIED|125), pending 0 released 8
+[E7] group exit: group 120 (leader 120) torn down once
+[TORE] PID 120 teardown: 6 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 20 unbound
+[TORE] address space 0x0000000012cf6000 destroyed: 12 frame(s) freed
+[PROC] PID 105 yielded to PID 104
+[PROC] PID 105 yielded to PID 104
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 121 (channel 29)
+[PROC] PID 105 yielded to PID 121
+[E7] linux: num=00000001 child=e7.fault.handler.0 write ok len=8 |E7FH-OK.|
+[CAP] woken PID 121 (channel 29)
+[CAP] send handoff: PID 104 -> 121
+[E7] exit(0) from TID 121 group 121: thread-local teardown (no sidecar request)
+[E7] thread exit: TID 121 group 121 code=0 (last thread: group teardown)
+[E7] group exit: group 121 (leader 121) torn down once
+[TORE] PID 121 teardown: 2 cap(s) dropped, 0 object(s) destroyed, 0 arena frame(s) returned, table 21 unbound
+[TORE] address space 0x0000000012d01000 destroyed: 12 frame(s) freed
+[E7] thread exit: switching to PID 105 'wasm.wasm.0'
+[PROC] PID 105 yielded to PID 103
+[CAP] woken PID 122 (channel 30)
+[E7] linux: num=0000000F child=e7.fault.return.0 ok
+
+[PROC] PID 105 yielded to PID 122
+[CAP] woken PID 122 (channel 30)
+[CAP] send handoff: PID 104 -> 122
+[E7] rt_sigreturn: restored rip 400000000127 rsp 400000004ea0 rax 0 mask 0
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 123 (channel 31)
+[E7] linux: num=00000009 child=e7.fault.reveal.0 ok mmap -> 0x0000400000015000 len=4096 prot=0
+
+[PROC] PID 105 yielded to PID 123
+[CAP] woken PID 123 (channel 31)
+[CAP] send handoff: PID 104 -> 123
+[E7] fault sig 11 (code 1) addr 0x400000015000 -> handler 400000000115, frame 400000004ad8, mask 4400 (not a kill)
+[PROC] PID 105 yielded to PID 123
+[CAP] woken PID 124 (channel 32)
+[E7] linux: num=00000001 child=e7.fault.abandon.0 write ok len=10 |E7AB-LEAP.|
+[PROC] PID 105 yielded to PID 123
+[E7] fault handler unmask: forwarding the reveal, mask 400
+[CAP] woken PID 124 (channel 32)
+[CAP] send handoff: PID 104 -> 124
+[E7] fault handler abandoned the frame at 400000004ac8 (rsp 400000004e90): mask window closed at 4000
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 106 (channel 14)
+[E7] linux: num=0000000C child=e7.linux.probe.0 ok
+
+E7MEM-BRK-OK
+E7TG-NOPROC-OK
+E7MEM-BRK-OK
+E7FH-OK
+E7AB-LEAP
+[PROC] PID 105 yielded to PID 106
+[CAP] woken PID 106 (channel 14)
+[CAP] send handoff: PID 104 -> 106
+[E7] linux mprotect addr=0x400000007000 len=4096 prot=0x6 refused before post: write+execute is refused (§5.4)
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 107 (channel 15)
+[E7] linux: num=00000001 child=e7.thread.probe.0 write ok len=16 |E7TG-PARTIAL-OK.|
+[PROC] PID 105 yielded to PID 107
+[CAP] woken PID 107 (channel 15)
+[CAP] send handoff: PID 104 -> 107
+[E7] clone: TID 129 joins group 107 (leader 107) rip=0x400000000289 stack=0x400000008000 tls=0x400000000000
+[PROC] PID 105 yielded to PID 107
+[E7] set_robust_list: TID 129 head=0x400000006100 len=24 recorded (walked at this thread's exit)
+[CAP] woken PID 112 (channel 20)
+[E7] linux: num=00000001 child=e7.abi.probe.0 write ok len=20 |79 0000000000000002.|
+[PROC] PID 105 yielded to PID 107
+[E7] futex wait: TID 107 group 107 uaddr=0x400000006018 deadline=0 parked
+[CAP] woken PID 112 (channel 20)
+[CAP] send handoff: PID 104 -> 112
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 113 (channel 21)
+[E7] linux: num=0000000C child=e7.linux.cand.0 ok
+
+[PROC] PID 105 yielded to PID 113
+[CAP] woken PID 113 (channel 21)
+[CAP] send handoff: PID 104 -> 113
+[E7] linux mprotect addr=0x400000007000 len=4096 prot=0x6 refused before post: write+execute is refused (§5.4)
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 114 (channel 22)
+[PROC] PID 105 yielded to PID 114
+[E7] linux: num=0000000D child=e7.linux.user.0 ok
+
+[CAP] woken PID 114 (channel 22)
+[CAP] send handoff: PID 104 -> 114
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 115 (channel 23)
+[E7] linux: num=00000008 child=aerosls.app.hello.0 ok
+
+[PROC] PID 105 yielded to PID 115
+[CAP] woken PID 115 (channel 23)
+[CAP] send handoff: PID 104 -> 115
+[PROC] PID 105 yielded to PID 104
+[CAP] woken PID 122 (channel 30)

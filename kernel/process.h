@@ -830,9 +830,11 @@ int linux_exec_apply(struct ProcessDescriptor* pd, const uint8_t* blob,
  * (timer ISR, BSP, before schedule_ring3) expires relative-timeout waiters
  * with -ETIMEDOUT. */
 int  linux_futex_block(struct ProcessDescriptor* cur, uint32_t group_id,
-                       uint64_t uaddr, uint64_t deadline);
+                       uint64_t uaddr, uint64_t deadline, uint32_t bitset);
 int  linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                               uint32_t count);
+int  linux_futex_wake_threads_bitset(uint32_t group_id, uint64_t uaddr,
+                                     uint32_t count, uint32_t bitset);
 void linux_futex_deadline_tick(void);
 
 /* E7 TG-1 I4 / P1-A: the group-wide forward lease, declared here, is retired.

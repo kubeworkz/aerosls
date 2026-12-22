@@ -14,6 +14,9 @@
 #   E7FX-START        the program ran
 #   E7FX-WAIT-OK      the wait returned 0 and the child published wake=1
 #   E7FX-TIMEOUT-OK   the relative timeout returned -ETIMEDOUT
+#   E7FX-BITSET-TIMEOUT-OK  WAIT_BITSET refused bitset 0 (EINVAL) and answered
+#                     ETIMEDOUT for monotonic and CLOCK_REALTIME past timespecs
+#   E7FX-BITSET-OK    WAIT_BITSET parked; mismatched wake returned 0, matching woke
 #   E7FX-OK           the exchange completed
 #   E7FX-FAIL         any refusal/mismatch (must be absent)
 # Kernel lines:
@@ -21,6 +24,8 @@
 #   [E7] futex wait: TID <gid> group <gid> uaddr=0x... deadline=0 parked
 #   [E7] futex wake: group <gid> uaddr=0x... woken=1
 #   [E7] futex timeout: TID <gid> resumed with -ETIMEDOUT
+#   [E7] futex bitset wait: TID <gid> group <gid> uaddr=0x... bitset=0x2 parked
+#   [E7] futex bitset wake: group <gid> uaddr=0x... bitset=0x2 woken=1
 #   [E7] thread exit: TID <ctid> group <gid> code=0
 #   [E7] group exit: group <gid> (leader <gid>) torn down once   (exactly 1)
 #
@@ -40,10 +45,23 @@ sbad() { echo "FAIL: $1"; src_fails=$((src_fails + 1)); }
 [ -s user/sidecar/fixtures/e7_futex_probe.flat ] \
     && sok "the futex probe's flat payload is present" \
     || sbad "user/sidecar/fixtures/e7_futex_probe.flat is missing/empty"
-if grep -qF 'E7FX-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S 2>/dev/null; then
-    sok "the fixture carries the timeout marker"
+if grep -qF 'E7FX-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S 2>/dev/null && \
+   grep -qF 'E7FX-BITSET-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S && \
+   grep -qF 'E7FX-BITSET-OK' user/sidecar/fixtures/e7_futex_probe.S; then
+    sok "the fixture carries the timeout and bitset markers"
 else
-    sbad "the fixture no longer carries E7FX-TIMEOUT-OK"
+    sbad "the fixture lost E7FX-TIMEOUT-OK, E7FX-BITSET-TIMEOUT-OK or E7FX-BITSET-OK"
+fi
+if grep -qF 'LINUX_FUTEX_OP_WAIT_BITSET' kernel/linux_futex.h && \
+   grep -qF 'linux_futex_deadline_abs' kernel/linux_futex.c && \
+   grep -qF 'linux_futex_wake_collect_bitset' kernel/linux_futex.c && \
+   grep -qF 'linux_futex_wake_threads_bitset' kernel/syscall_dispatch.c && \
+   grep -qF 'LINUX_FUTEX_OP_WAKE_BITSET' kernel/syscall_dispatch.c && \
+   grep -qF 'linux_futex_deadline_abs' kernel/syscall_dispatch.c && \
+   grep -qF 'linux_futex_wait_enqueue_bitset' kernel/process.c; then
+    sok "the kernel carries the WAIT_BITSET/WAKE_BITSET allowlist, absolute deadline, bitset table and dispatch"
+else
+    sbad "a kernel bitset-futex symbol is missing"
 fi
 grep -qF 'pub mod e7_futex_probe;' user/sidecar/src/lib.rs \
     && sok "the sidecar declares the futex-probe module" \
@@ -159,6 +177,12 @@ grep -aqF 'E7FX-WAIT-OK' "$LOG" \
 grep -aqF 'E7FX-TIMEOUT-OK' "$LOG" \
     && ok "the 20 ms relative FUTEX_WAIT returned ETIMEDOUT" \
     || bad "E7FX-TIMEOUT-OK is missing"
+grep -aqF 'E7FX-BITSET-TIMEOUT-OK' "$LOG" \
+    && ok "WAIT_BITSET refused bitset 0 and returned ETIMEDOUT for past absolute timespecs" \
+    || bad "E7FX-BITSET-TIMEOUT-OK is missing"
+grep -aqF 'E7FX-BITSET-OK' "$LOG" \
+    && ok "WAIT_BITSET parked, ignored a mismatched bitset wake and resumed on the matching one" \
+    || bad "E7FX-BITSET-OK is missing"
 grep -aqF 'E7FX-OK' "$LOG" \
     && ok "the probe completed its whole exchange" \
     || bad "E7FX-OK is missing"
@@ -182,6 +206,13 @@ if [ -n "$gid" ]; then
     grep -aqF "[E7] futex timeout: TID $gid " "$LOG" \
         && ok "the timed waiter was resumed with -ETIMEDOUT" \
         || bad "no futex timeout line for TID $gid"
+    grep -aqF "[E7] futex bitset wait: TID $gid group $gid " "$LOG" \
+        && ok "the parent parked in WAIT_BITSET_PRIVATE under the group's key" \
+        || bad "no bitset futex wait line for TID $gid"
+    grep -aqF "[E7] futex bitset wake: group $gid " "$LOG" && \
+        grep -aqF 'bitset=0x2 woken=1' "$LOG" \
+        && ok "the matching WAKE_BITSET_PRIVATE (0x2) resumed exactly one waiter" \
+        || bad "no bitset=0x2 woken=1 futex bitset wake line for group $gid"
     grep -aqF "[E7] thread exit: TID $ctid " "$LOG" \
         && ok "exit(60) logged the child TID $ctid as a thread-local exit" \
         || bad "no thread-exit line for the cloned TID $ctid"
@@ -195,7 +226,7 @@ fi
 
 echo ""
 echo "linux_futex_probe_check: $fails failure(s)"
-if [ "$fails" -ne 0 ]; then
+if [ "$fails" -ne 0 ] || [ -n "${E7FX_LOG:-}" ]; then
     cp "$LOG" "${E7FX_LOG:-/tmp/linux_futex_probe_boot.log}" 2>/dev/null && \
         echo "boot log kept at ${E7FX_LOG:-/tmp/linux_futex_probe_boot.log}"
 fi

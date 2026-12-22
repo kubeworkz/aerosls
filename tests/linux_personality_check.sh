@@ -135,6 +135,13 @@ ARMMMU=arch/arm64/mmu.c
 ARMUART=arch/arm64/uart_pl011.c
 ARMCL=tests/linux_arm64_scope_check.sh
 ARMCARGO=user/Cargo.toml
+# AL (increment 51, bitset futexes): the kernel table/allowlist, the dispatcher
+# and process half, the host test and the live futex probe/check.
+LFH=kernel/linux_futex.h
+LFC=kernel/linux_futex.c
+LFHUT=tests/linux_futex_host_test.c
+LFP=user/sidecar/fixtures/e7_futex_probe.S
+LFCK=tests/linux_futex_probe_check.sh
 
 # ─── B. The sibling per-CPU block, at the offsets the asm addresses ────────
 # The struct side is pinned by static asserts (a C reorder is a BUILD
@@ -2455,6 +2462,46 @@ if grep -qF 'AR_ASM_SRC  = arch/arm64/boot_arm64.S' "$ARMK" && \
     ok "AK. increment 50 pins the ARM64 out-of-scope-by-decision: make arm64-elf builds only the SIMI smoke kernel (boot_arm64.S, kernel_arm64.c, simi_arm.c, mmu.c, uart_pl011.c, gic.c) with no Linux ABI/ELF-loader/sidecar source, no arm64 ISO or userspace target, CI boots only sls_arm64_kernel.elf, and the scope check requires the smoke banner, EL0 result 42 and PSCI SYSTEM_OFF with no [E7] userspace line"
 else
     bad "AK. an increment-50 ARM64-scope pin is gone: arm64-elf's smoke-only source list, no arm64 userspace target/ISO, or the live scope check's markers"
+fi
+
+# ─── AL. E7 increment 51: futex WAIT_BITSET/WAKE_BITSET ──────────────────
+# The table/allowlist/absolute-deadline half is host-tested by
+# tests/linux_futex_host_test.c; the dispatcher parses the bitset args, the
+# process half logs the bitset path, and the live probe requires the timeout,
+# mismatch-ignored and matching-wake markers plus the kernel's bitset lines.
+if grep -qF '#define LINUX_FUTEX_OP_WAIT_BITSET  9u' "$LFH" && \
+   grep -qF '#define LINUX_FUTEX_OP_WAKE_BITSET  10u' "$LFH" && \
+   grep -qF '#define LINUX_FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFu' "$LFH" && \
+   grep -qF '#define LINUX_FUTEX_GATE_EPOCH_SECS 1767744000ull' "$LFH" && \
+   grep -qF 'uint32_t bitset;' "$LFH" && \
+   grep -qF 'int linux_futex_deadline_abs(' "$LFH" && \
+   grep -qF 'int linux_futex_wait_enqueue_bitset(' "$LFH" && \
+   grep -qF 'int linux_futex_wake_collect_bitset(' "$LFH" && \
+   grep -qF 'case LINUX_FUTEX_OP_WAIT_BITSET | LINUX_FUTEX_CLOCK_REALTIME:' "$LFC" && \
+   grep -qF 'case LINUX_FUTEX_OP_WAKE_BITSET | LINUX_FUTEX_PRIVATE_FLAG:' "$LFC" && \
+   grep -qF 'if ((linux_futex_table[i].bitset & bitset) == 0) continue;' "$LFC" && \
+   grep -qF 'if (group_id == 0 || tid == 0 || bitset == 0) return -LINUX_EINVAL;' "$LFC" && \
+   grep -qF 'fcmd == LINUX_FUTEX_OP_WAKE_BITSET' "$DISP" && \
+   grep -qF 'linux_futex_wake_threads_bitset(' "$DISP" && \
+   grep -qF 'linux_futex_deadline_abs(' "$DISP" && \
+   grep -qF 'if (deadline <= kernel_tick_counter)' "$DISP" && \
+   grep -qF 'linux_futex_wait_enqueue_bitset(group_id, uaddr, cur->tid, deadline,' "$PDC" && \
+   grep -qF '[E7] futex bitset wait: TID %u group %u uaddr=0x%lx bitset=0x%x ' "$PDC" && \
+   grep -qF '[E7] futex bitset wake: group %u uaddr=0x%lx bitset=0x%x ' "$PDC" && \
+   grep -qF 'the v5 payload does not' kernel/env_payload.c && \
+   grep -qF 'linux_futex_deadline_abs(5, 0, 500, TICK_NS, 0, &d)' "$LFHUT" && \
+   grep -qF 'linux_futex_wait_enqueue_bitset(600, A, 621, 0, 0) ==' "$LFHUT" && \
+   grep -qF 'wake bitset 0x1 takes only the waiter whose bitset intersects it' "$LFHUT" && \
+   grep -qF 'E7FX-BITSET-TIMEOUT-OK' "$LFP" && \
+   grep -qF 'E7FX-BITSET-OK' "$LFP" && \
+   grep -qF 'mov     $393, %esi' "$LFP" && \
+   grep -qF 'E7FX-BITSET-TIMEOUT-OK' "$LFCK" && \
+   grep -qF 'E7FX-BITSET-OK' "$LFCK" && \
+   grep -qF '[E7] futex bitset wait: TID $gid group $gid ' "$LFCK" && \
+   grep -qF 'bitset=0x2 woken=1' "$LFCK"; then
+    ok "AL. increment 51 pins the futex bitset row: WAIT_BITSET(9)/WAKE_BITSET(10) allowlist with PRIVATE and WAIT_BITSET+CLOCK_REALTIME, absolute deadline conversion against monotonic/gate-epoch, intersecting-bitset wake collection, dispatcher bitset parsing and EINVAL/ETIMEDOUT arms, process bitset enqueue/log lines, host-test absolute/intersection/zero-bitset clauses, and the live probe's E7FX-BITSET markers with kernel bitset wait/wake lines"
+else
+    bad "AL. an increment-51 futex-bitset pin is gone: an op allowlist arm, absolute deadline helper, intersecting-bitset check, dispatcher/process arm, host-test clause, or live probe/check marker"
 fi
 
 echo

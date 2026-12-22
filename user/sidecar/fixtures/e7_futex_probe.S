@@ -11,6 +11,12 @@
  *     parent's wait returns 0 — a real block, not a busy loop;
  *   - the parent's second wait on a word nobody writes, with a 20 ms relative
  *     timespec, returns -ETIMEDOUT (110) through the timer tick;
+ *   - increment 51: WAIT_BITSET rejects bitset 0 (EINVAL), an absolute
+ *     monotonic past timeout and a CLOCK_REALTIME past timeout both return
+ *     ETIMEDOUT without parking; then a FUTEX_WAIT_BITSET_PRIVATE (bitset
+ *     0x2) parks while the child's mismatched WAKE_BITSET_PRIVATE (bitset
+ *     0x1) returns 0, and the matching WAKE_BITSET_PRIVATE (bitset 0x2)
+ *     returns 1 and wakes the parent with 0;
  *   - the child observes the parent's stop flag and exit(60)s; the parent's
  *     exit_group(231) tears the group down once.
  *
@@ -52,6 +58,8 @@
  *   E7FX-START        the program ran and cloned
  *   E7FX-WAIT-OK      the parent's wait returned 0 with a published wake=1
  *   E7FX-TIMEOUT-OK   the parent's relative timeout returned ETIMEDOUT
+ *   E7FX-BITSET-TIMEOUT-OK  WAIT_BITSET's EINVAL and past-absolute checks passed
+ *   E7FX-BITSET-OK    WAIT_BITSET parked, mismatch wake returned 0, matching woke it
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -74,6 +82,13 @@
  *   0x28 timespec        {sec = 0, nsec = 20000000}: 20 ms = 2 ticks, for
  *                        phase 2; the settle below rewrites nsec to 100 ms
  *   0x38 u64 rounds      child: per-round delay counter
+ *   0x40 u32 bs_start    parent: 1 requests the child's bitset wake phase
+ *   0x44 u32 bs_done     child: 1 after the round that woke (or failed)
+ *   0x48 u32 bs_bad      child: 1 when a wake returned an unexpected value
+ *   0x4c u32 bs_mismatch_ret  child: result of the mismatched-bitset wake
+ *   0x50 u32 bs_woke     child: 1 when the matching bitset wake returned 1
+ *   0x54 u32 bs_word     never-written word the bitset wait parks on
+ *   0x58 timespec        scratch {sec, nsec} for the absolute-past checks
  */
 
     .text
@@ -172,6 +187,92 @@ _start:
     mov     $1, %eax
     syscall
 
+    /* ── Phase 3 (increment 51): WAIT_BITSET/WAKE_BITSET ───────────────
+     * Each check below uses bs_word (0x54), which stays 0. */
+    /* 3a: bitset 0 is EINVAL, even with an already-past timeout. */
+    movq    $0, 0x58(%r12)
+    movq    $1, 0x60(%r12)            /* absolute {0, 1} == past */
+    lea     0x54(%r12), %rdi
+    mov     $137, %esi                /* WAIT_BITSET_PRIVATE */
+    xor     %edx, %edx
+    lea     0x58(%r12), %r10
+    xor     %r8d, %r8d
+    xor     %r9d, %r9d                /* bitset 0 */
+    mov     $202, %eax
+    syscall
+    cmp     $-22, %rax                /* -EINVAL */
+    jne     .Lfail
+
+    /* 3b: absolute CLOCK_MONOTONIC {0, 1} is already past: ETIMEDOUT. */
+    lea     0x54(%r12), %rdi
+    mov     $137, %esi
+    xor     %edx, %edx
+    lea     0x58(%r12), %r10
+    xor     %r8d, %r8d
+    mov     $1, %r9d
+    mov     $202, %eax
+    syscall
+    cmp     $-110, %rax               /* -ETIMEDOUT */
+    jne     .Lfail
+
+    /* 3c: CLOCK_REALTIME before the gate epoch is also already past. */
+    movq    $1767743999, 0x58(%r12)   /* GATE_EPOCH_SECS - 1 */
+    movq    $0, 0x60(%r12)
+    lea     0x54(%r12), %rdi
+    mov     $393, %esi                /* WAIT_BITSET_PRIVATE|CLOCK_REALTIME */
+    xor     %edx, %edx
+    lea     0x58(%r12), %r10
+    xor     %r8d, %r8d
+    mov     $1, %r9d
+    mov     $202, %eax
+    syscall
+    cmp     $-110, %rax
+    jne     .Lfail
+
+    lea     .Lbs_timeout_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lbs_timeout_ok_end-.Lbs_timeout_ok, %edx
+    mov     $1, %eax
+    syscall
+
+    /* 3d: park on WAIT_BITSET_PRIVATE bitset 0x2 with no timeout. The
+     * child's mismatched bitset 0x1 wake must return 0 and leave the parent
+     * parked; its matching bitset 0x2 wake returns 1 and resumes the parent
+     * with 0. The shared handshake records both results before the parent
+     * reads them. */
+    movl    $1, 0x40(%r12)            /* bs_start = 1 */
+.Lbswait_retry:
+    lea     0x54(%r12), %rdi
+    mov     $137, %esi                /* WAIT_BITSET_PRIVATE */
+    xor     %edx, %edx                /* expected 0 */
+    xor     %r10d, %r10d              /* no timeout */
+    xor     %r8d, %r8d
+    mov     $2, %r9d                  /* bitset 0x2 */
+    mov     $202, %eax
+    syscall
+    test    %rax, %rax
+    jz      .Lbs_woke
+    cmp     $-11, %rax                /* EAGAIN: retry */
+    jne     .Lfail
+    jmp     .Lbswait_retry
+.Lbs_woke:
+.Lbs_done_wait:
+    cmpl    $1, 0x44(%r12)            /* bs_done? */
+    jne     .Lbs_done_wait
+    cmpl    $0, 0x48(%r12)            /* no unexpected wake result */
+    jne     .Lfail
+    cmpl    $0, 0x4c(%r12)            /* mismatch wake returned 0 */
+    jne     .Lfail
+    cmpl    $1, 0x50(%r12)            /* matching wake returned 1 */
+    jne     .Lfail
+    movl    $0, 0x40(%r12)            /* release the child */
+
+    lea     .Lbitset_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lbitset_ok_end-.Lbitset_ok, %edx
+    mov     $1, %eax
+    syscall
+
     /* Let the child observe the stop and take its thread-local exit before
      * exit_group reaps the group (so the live log shows both halves). */
     movl    $1, 8(%r12)               /* stop = 1 */
@@ -219,6 +320,8 @@ _start:
 .Lloop:
     cmpl    $1, 8(%r12)               /* stop? */
     je      .Lchild_done
+    cmpl    $1, 0x40(%r12)            /* bitset phase requested? */
+    je      .Lbs_loop
 
     movl    $1, (%r12)                /* gate = 1 */
     mov     %r12, %rdi
@@ -237,6 +340,56 @@ _start:
     incq    0x38(%r12)
     cmpq    $0x100000, 0x38(%r12)
     jb      .Ldelay
+    jmp     .Lloop
+
+    /* ── bitset wake phase (increment 51) ───────────────────────────────
+     * Round: a mismatched bitset 0x1 wake must return 0 (the parent waits
+     * with bitset 0x2); a matching bitset 0x2 wake returns 1 once the parent
+     * is parked. A missed matching wake retries, the same waker-loop shape
+     * as the gate phase. */
+.Lbs_loop:
+    lea     0x54(%r12), %rdi
+    mov     $138, %esi                /* WAKE_BITSET_PRIVATE */
+    mov     $1, %edx                  /* count */
+    xor     %r10d, %r10d              /* timeout (ignored) */
+    xor     %r8d, %r8d                /* uaddr2 (ignored) */
+    mov     $1, %r9d                  /* mismatched bitset 0x1 */
+    mov     $202, %eax
+    syscall
+    movl    %eax, 0x4c(%r12)          /* publish mismatch result */
+    test    %eax, %eax
+    jnz     .Lbs_bad                  /* any non-zero is a mismatch failure */
+
+    lea     0x54(%r12), %rdi
+    mov     $138, %esi
+    mov     $1, %edx
+    xor     %r10d, %r10d
+    xor     %r8d, %r8d
+    mov     $2, %r9d                  /* matching bitset 0x2 */
+    mov     $202, %eax
+    syscall
+    cmpl    $1, %eax
+    jne     .Lbs_delay                /* missed: parent not parked yet, retry */
+    movl    $1, 0x50(%r12)            /* bs_woke = 1 */
+    movl    $1, 0x44(%r12)            /* bs_done = 1 */
+    jmp     .Lbs_hold
+.Lbs_bad:
+    movl    $1, 0x48(%r12)            /* bs_bad = 1 */
+    movl    $1, 0x44(%r12)            /* bs_done = 1 */
+.Lbs_hold:
+    cmpl    $1, 0x40(%r12)            /* wait for the parent to release */
+    je      .Lbs_hold
+    movl    $0, 0x44(%r12)
+    movl    $0, 0x48(%r12)
+    movl    $0, 0x4c(%r12)
+    movl    $0, 0x50(%r12)
+    jmp     .Lloop
+.Lbs_delay:
+    movq    $0, 0x38(%r12)
+.Lbs_delay_loop:
+    incq    0x38(%r12)
+    cmpq    $0x100000, 0x38(%r12)
+    jb      .Lbs_delay_loop
     jmp     .Lloop
 
 .Lchild_done:
@@ -264,6 +417,12 @@ _start:
 .Ltimeout_ok:
     .ascii  "E7FX-TIMEOUT-OK\n"
 .Ltimeout_ok_end:
+.Lbs_timeout_ok:
+    .ascii  "E7FX-BITSET-TIMEOUT-OK\n"
+.Lbs_timeout_ok_end:
+.Lbitset_ok:
+    .ascii  "E7FX-BITSET-OK\n"
+.Lbitset_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

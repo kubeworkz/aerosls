@@ -888,11 +888,13 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                 if (num == LINUX_FUTEX) {
                     uint32_t fop  = (uint32_t)largs[1];
                     uint32_t fcmd = fop & LINUX_FUTEX_OP_MASK;
+                    int frealtime = (fop & LINUX_FUTEX_CLOCK_REALTIME) != 0;
                     struct LinuxThreadGroup* fg = linux_group_of(cur);
                     if (linux_futex_op_supported(fop) != 0) {
                         kernel_serial_printf(
-                            "[E7] futex op=0x%lx refused: v1 serves only "
-                            "WAIT(0)/WAKE(1), private, relative timeout\n",
+                            "[E7] futex op=0x%lx refused: serves only "
+                            "WAIT(0)/WAKE(1)/WAIT_BITSET(9)/WAKE_BITSET(10), "
+                            "private optional, relative or absolute timeout\n",
                             (unsigned long)largs[1]);
                         return (uint64_t)(int64_t)(-LINUX_ENOSYS);
                     }
@@ -902,19 +904,37 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                             "group\n", cur->tid);
                         return (uint64_t)(int64_t)(-LINUX_EINVAL);
                     }
-                    if (fcmd == LINUX_FUTEX_OP_WAKE) {
+                    if (fcmd == LINUX_FUTEX_OP_WAKE ||
+                        fcmd == LINUX_FUTEX_OP_WAKE_BITSET) {
                         /* Linux does not dereference the word on a wake;
-                         * the key match alone is the operation. */
+                         * the key match alone is the operation. WAKE_BITSET
+                         * takes val3 (the sixth argument) as its bitset. */
+                        if (fcmd == LINUX_FUTEX_OP_WAKE_BITSET) {
+                            uint32_t bitset = (uint32_t)largs[5];
+                            if (bitset == 0)
+                                return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                            return (uint64_t)linux_futex_wake_threads_bitset(
+                                fg->group_id, largs[0], (uint32_t)largs[2],
+                                bitset);
+                        }
                         return (uint64_t)linux_futex_wake_threads(
                             fg->group_id, largs[0], (uint32_t)largs[2]);
                     }
-                    /* FUTEX_WAIT: read the word, compare, park. */
+                    /* FUTEX_WAIT / FUTEX_WAIT_BITSET: read the word,
+                     * compare, park. */
                     {
                         uint8_t  wb[4];
                         uint32_t word;
+                        uint32_t bitset = LINUX_FUTEX_BITSET_MATCH_ANY;
+                        int absolute = (fcmd == LINUX_FUTEX_OP_WAIT_BITSET);
                         uint64_t deadline = 0;
                         int frc;
 
+                        if (absolute) {
+                            bitset = (uint32_t)largs[5];
+                            if (bitset == 0)
+                                return (uint64_t)(int64_t)(-LINUX_EINVAL);
+                        }
                         if (!linux_fs_addr_is_user_canonical(largs[0]) ||
                             linux_user_copy_out(wb, cur->cr3, largs[0],
                                                 4) != 0) {
@@ -939,19 +959,32 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                 return (uint64_t)(int64_t)(-LINUX_EFAULT);
                             if ((int64_t)tv[0] < 0 || (int64_t)tv[1] < 0)
                                 return (uint64_t)(int64_t)(-LINUX_EINVAL);
-                            /* A zero timespec is Linux's "do not block":
-                             * the value matched, so the answer is the
-                             * timeout itself, with no park. */
-                            if (tv[0] == 0 && tv[1] == 0)
-                                return (uint64_t)(int64_t)(-LINUX_ETIMEDOUT);
-                            frc = linux_futex_deadline(tv[0], tv[1],
-                                                       kernel_tick_counter,
-                                                       KERNEL_TICK_NS,
-                                                       &deadline);
-                            if (frc != 0) return (uint64_t)(int64_t)frc;
+                            if (!absolute) {
+                                /* A zero relative timespec is Linux's "do
+                                 * not block": the value matched, so the
+                                 * answer is the timeout itself, with no
+                                 * park. */
+                                if (tv[0] == 0 && tv[1] == 0)
+                                    return (uint64_t)(int64_t)(-LINUX_ETIMEDOUT);
+                                frc = linux_futex_deadline(
+                                    tv[0], tv[1], kernel_tick_counter,
+                                    KERNEL_TICK_NS, &deadline);
+                                if (frc != 0) return (uint64_t)(int64_t)frc;
+                            } else {
+                                /* WAIT_BITSET's timespec is absolute. The
+                                 * result is an absolute tick count; if it
+                                 * has already passed, answer ETIMEDOUT
+                                 * without parking. */
+                                frc = linux_futex_deadline_abs(
+                                    tv[0], tv[1], kernel_tick_counter,
+                                    KERNEL_TICK_NS, frealtime, &deadline);
+                                if (frc != 0) return (uint64_t)(int64_t)frc;
+                                if (deadline <= kernel_tick_counter)
+                                    return (uint64_t)(int64_t)(-LINUX_ETIMEDOUT);
+                            }
                         }
                         return (uint64_t)(int64_t)linux_futex_block(
-                            cur, fg->group_id, largs[0], deadline);
+                            cur, fg->group_id, largs[0], deadline, bitset);
                     }
                 }
                 /* E7 TG-1 I2: clone is the kernel-local thread class. It

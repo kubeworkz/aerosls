@@ -2200,6 +2200,10 @@ int env_payload_restore(uint32_t partition, uint32_t index,
                     uint64_t deadline = tk.futex_ticks
                                             ? kernel_tick_counter + tk.futex_ticks
                                             : 0;
+                    /* Named limit (increment 51): the v5 payload does not
+                     * carry a WAIT_BITSET val3, so a restored waiter is
+                     * re-enqueued match-any. A checkpoint taken across a
+                     * bitset wait therefore loses the bitset filter. */
                     if (linux_futex_wait_enqueue(fgid, tk.futex_uaddr, pd->tid,
                                                  deadline) != 0) {
                         for (uint32_t q = 0; q < n_futex_enqueued; q++)

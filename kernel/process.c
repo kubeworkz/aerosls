@@ -3288,14 +3288,14 @@ static int linux_futex_resume_thread(uint32_t tid, int32_t result) {
     return 0;
 }
 
-int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
-                            uint32_t count) {
+int linux_futex_wake_threads_bitset(uint32_t group_id, uint64_t uaddr,
+                                    uint32_t count, uint32_t bitset) {
     uint32_t tids[LINUX_FUTEX_WAITERS];
     int found, woken = 0;
 
     if (count > LINUX_FUTEX_WAITERS) count = LINUX_FUTEX_WAITERS;
-    found = linux_futex_wake_collect(group_id, uaddr, count, tids,
-                                     LINUX_FUTEX_WAITERS);
+    found = linux_futex_wake_collect_bitset(group_id, uaddr, count, bitset,
+                                            tids, LINUX_FUTEX_WAITERS);
     for (int i = 0; i < found; i++) {
         if (linux_futex_resume_thread(tids[i], 0))
             woken++;
@@ -3305,11 +3305,23 @@ int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
                 "parked descriptor\n",
                 group_id, (unsigned long)uaddr, tids[i]);
     }
-    if (woken > 0)
+    if (woken > 0) {
         kernel_serial_printf(
             "[E7] futex wake: group %u uaddr=0x%lx woken=%d\n",
             group_id, (unsigned long)uaddr, woken);
+        if (bitset != LINUX_FUTEX_BITSET_MATCH_ANY)
+            kernel_serial_printf(
+                "[E7] futex bitset wake: group %u uaddr=0x%lx bitset=0x%x "
+                "woken=%d\n",
+                group_id, (unsigned long)uaddr, bitset, woken);
+    }
     return woken;
+}
+
+int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
+                            uint32_t count) {
+    return linux_futex_wake_threads_bitset(group_id, uaddr, count,
+                                           LINUX_FUTEX_BITSET_MATCH_ANY);
 }
 
 /* Block the CALLING thread on a futex. Returns a negative errno only when it
@@ -3323,12 +3335,15 @@ int linux_futex_wake_threads(uint32_t group_id, uint64_t uaddr,
  * changed word and answers EAGAIN itself) or finds this record and resumes a
  * thread that is already committed to parking. */
 int linux_futex_block(struct ProcessDescriptor* cur, uint32_t group_id,
-                      uint64_t uaddr, uint64_t deadline) {
+                      uint64_t uaddr, uint64_t deadline, uint32_t bitset) {
     struct ProcessDescriptor* next;
+    int enq;
 
     if (!cur) return -LINUX_EINVAL;
-    if (linux_futex_wait_enqueue(group_id, uaddr, cur->tid, deadline) != 0)
-        return -LINUX_ENOMEM;
+    enq = linux_futex_wait_enqueue_bitset(group_id, uaddr, cur->tid, deadline,
+                                          bitset);
+    if (enq != 0)
+        return enq == -LINUX_EINVAL ? -LINUX_EINVAL : -LINUX_ENOMEM;
 
     proc_capture_entry_regs(&cur->park_ctx);
     cur->park_req     = 0;
@@ -3376,6 +3391,11 @@ int linux_futex_block(struct ProcessDescriptor* cur, uint32_t group_id,
         }
     }
 
+    if (bitset != LINUX_FUTEX_BITSET_MATCH_ANY)
+        kernel_serial_printf(
+            "[E7] futex bitset wait: TID %u group %u uaddr=0x%lx bitset=0x%x "
+            "parked\n",
+            cur->tid, group_id, (unsigned long)uaddr, bitset);
     kernel_serial_printf(
         "[E7] futex wait: TID %u group %u uaddr=0x%lx deadline=%lu parked\n",
         cur->tid, group_id, (unsigned long)uaddr,

@@ -162,6 +162,13 @@ FILES=(
     user/Cargo.toml
     tests/linux_arm64_scope_check.sh
     .github/workflows/ci.yml
+    # AL (increment 51) reads the futex table/allowlist, its host test and the
+    # live probe/check; they were missing from this seed.
+    kernel/linux_futex.h
+    kernel/linux_futex.c
+    tests/linux_futex_host_test.c
+    user/sidecar/fixtures/e7_futex_probe.S
+    tests/linux_futex_probe_check.sh
 )
 
 for f in "${FILES[@]}" "$GUARD"; do
@@ -1539,6 +1546,12 @@ tooth fault-abandon-unspawned AE "the sidecar stopped spawning the abandoning ar
 seed "$W/t176"
 sed -i 's#^AR_C_SRC    = kernel/kernel_arm64.c#AR_C_SRC    = kernel/linux_abi.c kernel/kernel_arm64.c#' "$W/t176/Makefile"
 tooth arm64-linux-abi AK "the arm64 smoke kernel now compiles the Linux ABI shim" "$W/t176"
+
+# t177: the bitset wake stops intersecting its bitset and takes every waiter,
+# so WAIT_BITSET's filter is lost and a mismatched wake would resume the parent.
+seed "$W/t177"
+sed -i '/if ((linux_futex_table\[i\]\.bitset & bitset) == 0) continue;/d' "$W/t177/kernel/linux_futex.c"
+tooth futex-bitset-ignored AL "the bitset wake no longer filters by intersecting bitset" "$W/t177"
 
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"

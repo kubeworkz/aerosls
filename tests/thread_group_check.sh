@@ -323,7 +323,8 @@ all_fixed "$TFIX" "G1" "the two-thread probe still carries its live markers" \
 all_fixed "$TFIX" "G1d" "the thread probe keeps its increment-47 limit markers" \
     'E7TG-PARTIAL-OK' 'E7TG-LIMIT-OK' '.Lpartial_masks:' 'cmp     $-11, %rax'
 all_fixed "$FFIX" "G1b" "the futex probe still carries its live markers" \
-    'E7FX-START' 'E7FX-WAIT-OK' 'E7FX-TIMEOUT-OK' 'E7FX-OK'
+    'E7FX-START' 'E7FX-WAIT-OK' 'E7FX-TIMEOUT-OK' \
+    'E7FX-BITSET-TIMEOUT-OK' 'E7FX-BITSET-OK' 'E7FX-OK'
 all_fixed "$OFIX" "G1c" "the openat probe still carries its live markers" \
     'E7OA-START' 'E7OA-OPEN-OK' 'E7OA-CLOSE-OK' 'E7OA-OK'
 all_fixed "$LRE" "G2" "the sidecar boot spawns all three native probes" \

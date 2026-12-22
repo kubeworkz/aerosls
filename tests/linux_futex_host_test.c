@@ -2,11 +2,16 @@
  * linux_futex_host_test.c — E7 TG-1 increment I3: private futex wait/wake.
  *
  * What this proves without a boot, a descriptor or a page table:
- *   - the served op set is exactly WAIT/WAKE with the optional PRIVATE bit;
- *     bitset ops, requeue, PI commands and CLOCK_REALTIME are refused ENOSYS
- *     by name rather than degraded to a nearby op;
+ *   - the served op set is WAIT/WAKE and WAIT_BITSET/WAKE_BITSET with the
+ *     optional PRIVATE bit (WAIT_BITSET also accepts CLOCK_REALTIME);
+ *     requeue, PI commands and CLOCK_REALTIME on any other op are refused
+ *     ENOSYS by name rather than degraded to a nearby op;
  *   - a relative timespec becomes an ABSOLUTE tick deadline, rounding UP
- *     (never early), clamping at a day, and refusing a bad nsec;
+ *     (never early), clamping at a day, and refusing a bad nsec; an absolute
+ *     WAIT_BITSET timespec is converted against the monotonic or realtime
+ *     gate-epoch base with the same validation;
+ *   - bitset waiters wake only when the wake bitset intersects their stored
+ *     bitset, while WAIT/WAKE remain match-any;
  *   - a record is keyed by (group_id, uaddr): two processes that map the same
  *     virtual address never wake each other, and a wake takes at most the
  *     requested count;
@@ -57,16 +62,30 @@ int main(void) {
               linux_futex_op_supported(LINUX_FUTEX_OP_WAKE |
                                        LINUX_FUTEX_PRIVATE_FLAG) == 0,
               "WAIT/WAKE, with or without PRIVATE, are the four served words (the census's 128/129 included)");
-        CHECK(linux_futex_op_supported(9) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(10) == -LINUX_ENOSYS &&
-              linux_futex_op_supported(2) == -LINUX_ENOSYS &&
+        CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAIT_BITSET) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAIT_BITSET |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAIT_BITSET |
+                                       LINUX_FUTEX_CLOCK_REALTIME) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAIT_BITSET |
+                                       LINUX_FUTEX_PRIVATE_FLAG |
+                                       LINUX_FUTEX_CLOCK_REALTIME) == 0,
+              "WAIT_BITSET (9), private and/or CLOCK_REALTIME, is served");
+        CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_BITSET) == 0 &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_BITSET |
+                                       LINUX_FUTEX_PRIVATE_FLAG) == 0,
+              "WAKE_BITSET (10), with or without PRIVATE, is served");
+        CHECK(linux_futex_op_supported(2) == -LINUX_ENOSYS &&
               linux_futex_op_supported(3) == -LINUX_ENOSYS &&
               linux_futex_op_supported(6) == -LINUX_ENOSYS,
-              "WAIT_BITSET, WAKE_BITSET, REQUEUE, CMP_REQUEUE and LOCK_PI are refused ENOSYS by name");
+              "REQUEUE, CMP_REQUEUE and LOCK_PI are refused ENOSYS by name");
         CHECK(linux_futex_op_supported(LINUX_FUTEX_OP_WAIT |
                                        LINUX_FUTEX_CLOCK_REALTIME) ==
+              -LINUX_ENOSYS &&
+              linux_futex_op_supported(LINUX_FUTEX_OP_WAKE_BITSET |
+                                       LINUX_FUTEX_CLOCK_REALTIME) ==
               -LINUX_ENOSYS,
-              "CLOCK_REALTIME is refused: v1's timeouts are relative only");
+              "CLOCK_REALTIME is served only on WAIT_BITSET; every other op refuses it by name");
         CHECK(linux_futex_op_supported(0x40000000u) == -LINUX_ENOSYS,
               "an unknown high flag bit is refused, never masked off");
     }
@@ -96,6 +115,39 @@ int main(void) {
               "a zero tick interval is refused");
         CHECK(linux_futex_deadline(0, 0, 500, TICK_NS, 0) == -LINUX_EINVAL,
               "a NULL output is refused");
+    }
+
+    /* ── 2b. Absolute timespec (WAIT_BITSET) -> absolute deadline ────────── */
+    {
+        uint64_t d = 0;
+        const uint64_t E = LINUX_FUTEX_GATE_EPOCH_SECS;
+        CHECK(linux_futex_deadline_abs(5, 0, 500, TICK_NS, 0, &d) == 0 &&
+              d == 500,
+              "monotonic absolute 5 s is absolute tick 500 (not now + 500)");
+        CHECK(linux_futex_deadline_abs(0, 1, 500, TICK_NS, 0, &d) == 0 &&
+              d == 1,
+              "monotonic absolute 1 ns rounds up to tick 1, already past at now=500");
+        CHECK(linux_futex_deadline_abs(5, TICK_NS, 500, TICK_NS, 0, &d) == 0 &&
+              d == 501,
+              "monotonic absolute 5 s + 1 tick rounds up to 501");
+        CHECK(linux_futex_deadline_abs(5, 1000000000ull, 500, TICK_NS, 0, &d) ==
+              -LINUX_EINVAL,
+              "absolute nsec >= 1e9 is refused EINVAL");
+        CHECK(linux_futex_deadline_abs(E + 1, 0, 50, TICK_NS, 1, &d) == 0 &&
+              d == 100,
+              "realtime absolute gate epoch + 1 s is absolute tick 100");
+        CHECK(linux_futex_deadline_abs(E - 1, 0, 50, TICK_NS, 1, &d) == 0 &&
+              d == 0,
+              "realtime absolute before the gate epoch is tick 0 (already past)");
+        CHECK(linux_futex_deadline_abs(E, 0, 50, TICK_NS, 1, &d) == 0 && d == 0,
+              "realtime absolute at the gate epoch is tick 0 (already past)");
+        CHECK(linux_futex_deadline_abs(E + 1000000000000ull, 0, 50, TICK_NS, 1,
+                                       &d) == 0 &&
+              d == LINUX_FUTEX_MAX_SECONDS * 100ull,
+              "an absurd realtime absolute clamps at the day bound");
+        CHECK(linux_futex_deadline_abs(1, 0, 50, 0, 0, &d) == -LINUX_EINVAL &&
+              linux_futex_deadline_abs(1, 0, 50, TICK_NS, 0, 0) == -LINUX_EINVAL,
+              "absolute conversion refuses zero tick_ns and a NULL output");
     }
 
     /* ── 3. The key is (group_id, uaddr) ─────────────────────────────────── */
@@ -143,6 +195,52 @@ int main(void) {
               "cancel removes one tid exactly once (the two at A were already woken)");
         CHECK(linux_futex_pending(200, A) == 1,
               "cancelling a tid leaves another group's waiter on the same address alone");
+    }
+
+    /* ── 3b. Bitset waiters wake only on an intersecting bitset ──────────── */
+    {
+        const uint64_t A = 0x0000700000000800ull;
+        uint32_t tids[8];
+        int got;
+        struct LinuxFutexWaitInfo info;
+
+        linux_futex_init();
+        CHECK(linux_futex_wait_enqueue_bitset(600, A, 601, 0, 0x1) == 0 &&
+              linux_futex_wait_enqueue_bitset(600, A, 602, 0, 0x2) == 0 &&
+              linux_futex_wait_enqueue_bitset(600, A, 603, 0, 0x4) == 0,
+              "three bitset waiters coexist on one key");
+        CHECK(linux_futex_wake_collect_bitset(600, A, 8, 0x1, tids, 8) == 1 &&
+              tids[0] == 601 && linux_futex_pending(600, A) == 2,
+              "wake bitset 0x1 takes only the waiter whose bitset intersects it");
+        CHECK(linux_futex_wake_collect_bitset(600, A, 8, 0x0, tids, 8) == 0 &&
+              linux_futex_pending(600, A) == 2,
+              "a zero wake bitset matches nobody");
+        got = linux_futex_wake_collect_bitset(600, A, 8, 0x6, tids, 8);
+        CHECK(got == 2 && tids[0] == 602 && tids[1] == 603 &&
+              linux_futex_pending(600, A) == 0,
+              "wake bitset 0x6 takes the two intersecting waiters");
+        linux_futex_init();
+        CHECK(linux_futex_wait_enqueue_bitset(600, A, 610, 0, 0x1) == 0 &&
+              linux_futex_wait_enqueue(600, A, 611, 0) == 0 &&
+              linux_futex_wait_enqueue_bitset(600, A, 612, 0, 0x2) == 0,
+              "bitset waiters and a WAIT match-any waiter share one key");
+        CHECK(linux_futex_wake_collect(600, A, 8, tids, 8) == 3 &&
+              tids[0] == 610 && tids[1] == 611 && tids[2] == 612,
+              "normal WAKE is match-any and takes WAIT_BITSET waiters too");
+        linux_futex_init();
+        CHECK(linux_futex_wait_enqueue(600, A, 620, 0) == 0 &&
+              linux_futex_wake_collect_bitset(600, A, 8, 0x2, tids, 8) == 1 &&
+              tids[0] == 620,
+              "a bitset wake also intersects a WAIT match-any waiter");
+        CHECK(linux_futex_wait_enqueue_bitset(600, A, 621, 0, 0) ==
+              -LINUX_EINVAL,
+              "enqueueing a zero bitset is refused EINVAL");
+        CHECK(linux_futex_wait_enqueue_bitset(600, A, 622, 70, 0x10) == 0 &&
+              linux_futex_waiter_info(622, &info) && info.bitset == 0x10,
+              "waiter_info reports the stored bitset");
+        CHECK(linux_futex_wake_collect_bitset(600, A, 1, 0x10, tids, 8) == 1 &&
+              tids[0] == 622,
+              "the stored bitset is the one the wake intersects");
     }
 
     /* ── 4. Duplicate tid replaces, full table refuses ───────────────────── */

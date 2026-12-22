@@ -31,13 +31,13 @@
  * the caller's cr3, and rebuilding the waiter's ring-3 frame), and
  * syscall_dispatch.c owns the ABI parsing.
  *
- * ─── v1's served set ──────────────────────────────────────────────────────
- * FUTEX_WAIT and FUTEX_WAKE, with the PRIVATE flag and nothing else. The
- * census's Go path uses exactly FUTEX_WAIT_PRIVATE (128) and
- * FUTEX_WAKE_PRIVATE (129), and both take a RELATIVE timeout. PI futexes,
- * requeue, robust-list ownership, process-shared futexes, WAIT_BITSET and
- * CLOCK_REALTIME are refused ENOSYS by name rather than silently treated as
- * their nearest relative.
+ * ─── The served set (increment 51) ────────────────────────────────────────
+ * FUTEX_WAIT/FUTEX_WAKE and FUTEX_WAIT_BITSET/FUTEX_WAKE_BITSET, with the
+ * optional PRIVATE flag; WAIT_BITSET also accepts CLOCK_REALTIME. WAIT/WAKE
+ * take a RELATIVE timeout; WAIT_BITSET takes an ABSOLUTE one. WAIT/WAKE are
+ * bitset match-any (0xFFFFFFFF). PI futexes, requeue, robust-list ownership
+ * and process-shared futexes are refused ENOSYS by name rather than silently
+ * treated as their nearest relative.
  */
 
 #include <stdint.h>
@@ -45,12 +45,20 @@
 /* The syscall number (x86-64). */
 #define LINUX_FUTEX           202u
 
-/* futex_op's command word and the two v1 serves. */
-#define LINUX_FUTEX_OP_WAIT   0u
-#define LINUX_FUTEX_OP_WAKE   1u
-#define LINUX_FUTEX_OP_MASK   0x7Fu
-#define LINUX_FUTEX_PRIVATE_FLAG 128u
-#define LINUX_FUTEX_CLOCK_REALTIME 256u
+/* futex_op's command word and the served commands. */
+#define LINUX_FUTEX_OP_WAIT         0u
+#define LINUX_FUTEX_OP_WAKE         1u
+#define LINUX_FUTEX_OP_WAIT_BITSET  9u
+#define LINUX_FUTEX_OP_WAKE_BITSET  10u
+#define LINUX_FUTEX_OP_MASK         0x7Fu
+#define LINUX_FUTEX_PRIVATE_FLAG    128u
+#define LINUX_FUTEX_CLOCK_REALTIME  256u
+#define LINUX_FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFu
+
+/* The pinned realtime gate epoch (the sidecar's GATE_EPOCH_SECS).
+ * CLOCK_REALTIME absolute timeouts are offset from this epoch, the same base
+ * clock_gettime(CLOCK_REALTIME) reports. */
+#define LINUX_FUTEX_GATE_EPOCH_SECS 1767744000ull
 
 /* The waiter table. One blocked descriptor per process-table slot. */
 #define LINUX_FUTEX_WAITERS   16u
@@ -73,7 +81,7 @@ struct LinuxFutexWaiter {
     uint8_t  _pad[3];
     uint32_t group_id;
     uint32_t tid;
-    uint32_t _pad2;
+    uint32_t bitset;     /* WAIT/WAKE use MATCH_ANY; bitset ops store val3 */
     uint64_t uaddr;
     uint64_t deadline;   /* absolute kernel ticks; 0 = wait forever */
 };
@@ -84,10 +92,11 @@ extern struct LinuxFutexWaiter linux_futex_table[LINUX_FUTEX_WAITERS];
  * host test calls it directly. */
 void linux_futex_init(void);
 
-/* 0 for the four words v1 serves (WAIT/WAKE, with or without PRIVATE), else
- * -LINUX_ENOSYS. Total over every uint32_t: an op with any other bit set —
- * including CLOCK_REALTIME, a bitset op, requeue or a PI command — is
- * refused by name, never mapped onto a nearby op. */
+/* 0 for the served words (WAIT/WAKE and WAIT_BITSET/WAKE_BITSET, with or
+ * without PRIVATE; WAIT_BITSET also with CLOCK_REALTIME), else -LINUX_ENOSYS.
+ * Total over every uint32_t: every other word — including CLOCK_REALTIME on
+ * a non-WAIT_BITSET op, requeue or a PI command — is refused by name, never
+ * mapped onto a nearby op. */
 int linux_futex_op_supported(uint32_t op);
 
 /* A relative timespec (sec, nsec) to an ABSOLUTE tick deadline. Pure, with
@@ -102,12 +111,27 @@ int linux_futex_op_supported(uint32_t op);
 int linux_futex_deadline(uint64_t sec, uint64_t nsec, uint64_t now,
                          uint64_t tick_ns, uint64_t* out);
 
+/* An ABSOLUTE timespec (WAIT_BITSET's shape) to an ABSOLUTE tick deadline.
+ * For CLOCK_MONOTONIC the timespec is nanoseconds since boot; for
+ * CLOCK_REALTIME it is folded onto the pinned gate epoch first. Same
+ * validation, rounding UP and day clamp as the relative form. The result is
+ * an absolute tick count: the caller compares it with `now` and returns
+ * ETIMEDOUT when it is already past (never parks on an expired deadline). */
+int linux_futex_deadline_abs(uint64_t sec, uint64_t nsec, uint64_t now,
+                             uint64_t tick_ns, int realtime, uint64_t* out);
+
 /* Enqueue one waiter. A duplicate tid REPLACES its record (a descriptor can
  * have only one parked syscall; the update keeps the table a function of the
  * live state). Returns 0, -LINUX_EINVAL for a zero group or tid, or
  * -LINUX_ENOMEM when every slot is taken. A deadline of 0 means forever. */
 int linux_futex_wait_enqueue(uint32_t group_id, uint64_t uaddr, uint32_t tid,
                              uint64_t deadline);
+
+/* The bitset form: WAIT/WAKE use LINUX_FUTEX_BITSET_MATCH_ANY, a bitset op
+ * stores its val3 and only a wake whose bitset intersects it can take it. */
+int linux_futex_wait_enqueue_bitset(uint32_t group_id, uint64_t uaddr,
+                                    uint32_t tid, uint64_t deadline,
+                                    uint32_t bitset);
 
 /* Remove one tid's record. Returns 1 when it was waiting, 0 otherwise. */
 int linux_futex_wait_cancel(uint32_t tid);
@@ -118,6 +142,12 @@ int linux_futex_wait_cancel(uint32_t tid);
  * live descriptor. */
 int linux_futex_wake_collect(uint32_t group_id, uint64_t uaddr, uint32_t count,
                              uint32_t* out_tids, uint32_t max);
+
+/* The bitset form: take only waiters whose stored bitset intersects `bitset`
+ * (a zero wake bitset matches nobody). */
+int linux_futex_wake_collect_bitset(uint32_t group_id, uint64_t uaddr,
+                                    uint32_t count, uint32_t bitset,
+                                    uint32_t* out_tids, uint32_t max);
 
 /* Take every waiter whose deadline has passed at `now` into out_tids.
  * Forever waiters (deadline 0) are never expired. Returns the count removed
@@ -139,6 +169,7 @@ int linux_futex_pending(uint32_t group_id, uint64_t uaddr);
 struct LinuxFutexWaitInfo {
     uint32_t group_id;
     uint32_t tid;
+    uint32_t bitset;
     uint64_t uaddr;
     uint64_t deadline;
 };

@@ -7,8 +7,11 @@
 //! to end: the parent parks in `FUTEX_WAIT_PRIVATE`, the child's
 //! `FUTEX_WAKE_PRIVATE` returns 1 and the parent's wait returns 0, then a
 //! timed wait on a word nobody writes returns `-ETIMEDOUT` through the timer
-//! tick. The child makes no forwarded syscall; all evidence crosses the
-//! group's shared page.
+//! tick. Increment 51 adds WAIT_BITSET/WAKE_BITSET: the probe also checks
+//! bitset-0 EINVAL, past absolute monotonic and CLOCK_REALTIME ETIMEDOUT, and
+//! a bitset wait that ignores a mismatched wake and resumes on the matching
+//! one. The child makes no forwarded syscall; all evidence crosses the group's
+//! shared page.
 //!
 //! Payload placement is `e7_thread_probe.rs`'s, one 64 KiB slot lower: both
 //! probes are embedded in this binary and copied into the budget region's tail
