@@ -128,6 +128,10 @@ FILES=(
     user/sidecar/fixtures/e7_vdso_probe.S
     tests/linux_vdso_probe_check.sh
     tests/linux_initial_stack_host_test.c
+    # AM (increment 52, epoll event source + blocking wait) reads these.
+    user/sidecar/src/e7_epoll_probe.rs
+    user/sidecar/fixtures/e7_epoll_probe.S
+    tests/linux_epoll_probe_check.sh
     tools/linux_syscall_census_novdso.txt
     # AF/AG (increments 45-46) read the ABI-rows live probe/check and the VFS
     # socket-name/errno sources; they were missing from this seed.
@@ -1552,6 +1556,12 @@ tooth arm64-linux-abi AK "the arm64 smoke kernel now compiles the Linux ABI shim
 seed "$W/t177"
 sed -i '/if ((linux_futex_table\[i\]\.bitset & bitset) == 0) continue;/d' "$W/t177/kernel/linux_futex.c"
 tooth futex-bitset-ignored AL "the bitset wake no longer filters by intersecting bitset" "$W/t177"
+
+# t178: epoll_pwait stops returning the parking EpollWait answer, so a blocking
+# wait is answered immediately (or refused) instead of parking with a deadline.
+seed "$W/t178"
+sed -i '/Answer::EpollWait(args\[0\], maxev,/d' "$W/t178/user/sidecar/src/linux.rs"
+tooth epoll-wait-unparked AM "epoll_pwait no longer parks a blocking wait" "$W/t178"
 
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"

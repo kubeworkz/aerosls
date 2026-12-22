@@ -251,9 +251,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 230, LSC_LOCAL,  0 },   /* clock_nanosleep — increment 46 timing gap */
     { 231, LSC_EXIT,   0 },   /* exit_group — the sidecar reaps, frames return */
     /* The Go gate's netpoll startup (TG-0): all four are required-by-runtime
-     * rows, and the sidecar records the descriptors and epoll membership
-     * with no event source behind them — epoll_pwait's zero-timeout probe
-     * answers 0, a blocking wait is refused by name (linux.rs answer_event). */
+     * rows. Increment 52 gives eventfd a counter and epoll real readiness +
+     * blocking waits with deadlines (linux.rs answer_event). */
     { 233, LSC_FD,     0 },   /* epoll_ctl */
     { 234, LSC_SIG,    0 },   /* tgkill — self-target thread signal delivery (increment 38) */
     { 247, LSC_TASK,   0 },   /* waitid — P1-E: child exit status + siginfo */
@@ -380,6 +379,24 @@ struct LinuxFdWritePlan linux_fd_write_plan(uint64_t num,
     p.len = 0;
     p.refuse = 0;
     if (!args) return p;                         /* nothing to attach */
+
+    /* epoll_ctl(epfd, op, fd, event): ADD(1)/MOD(3) copy one packed 12-byte
+     * epoll_event in; DEL(2)/other ops carry no payload. */
+    if (num == LINUX_EPOLL_CTL) {
+        if (args[1] != 1 && args[1] != 3) return p;
+        if (args[3] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.src = args[3];
+        p.len = LINUX_EPOLL_EVENT_BYTES;
+        span_end = p.src + (uint64_t)p.len;
+        if (!linux_fs_addr_is_user_canonical(p.src) || span_end < p.src ||
+            (span_end - 1) > LINUX_USER_ADDR_MAX) {
+            p.refuse = -LINUX_EFAULT;
+        }
+        return p;
+    }
 
     /* poll(2): the array is the IN direction's byte crossing. The sidecar
      * holds the request pending until an fd is ready or the timeout fires,
@@ -1330,6 +1347,25 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = LINUX_PIPE_FD_BYTES;
         p.aux  = LINUX_PIPE_FD_BYTES;
         p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_EPOLL_PWAIT) {
+        /* epoll_pwait(epfd, events, maxevents, timeout, sigmask, sigsetsize):
+         * at most LINUX_EPOLL_MAX_EVENTS packed 12-byte epoll_event records
+         * land at args[1]; maxevents 0 or a NULL buffer is a first-trap
+         * refusal, and the clamp is the same at both ends. */
+        if (args[2] == 0) {
+            p.refuse = -LINUX_EINVAL;
+            return p;
+        }
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[1];
+        p.len  = (uint32_t)((args[2] > LINUX_EPOLL_MAX_EVENTS
+                             ? LINUX_EPOLL_MAX_EVENTS : args[2]) *
+                            LINUX_EPOLL_EVENT_BYTES);
+        p.aux  = p.len;
+        p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_POLL) {
         /* poll(2): the reply is the same array with revents rewritten. */
         if (args[1] > LINUX_POLL_MAX_FDS) {
@@ -1806,6 +1842,9 @@ int linux_reply_zero_ok(uint64_t num)
     /* readv over a zero-length iovec is read(…, 0): a success that owes no
      * bytes, and the probe's own measured shape. */
     if (num == LINUX_READV) return 1;
+    /* epoll_pwait with no ready event (timeout 0 or an expired wait) is
+     * the Linux zero-count success; a ready answer carries 12-byte events. */
+    if (num == LINUX_EPOLL_PWAIT) return 1;
     /* sigaltstack(&new, NULL) is a legal install with no old-stack
      * out-pointer: the reply owes no struct and is STATUS_OK with zero
      * payload. When args[1] is non-NULL the sidecar returns the 24-byte
@@ -1854,6 +1893,11 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     /* poll: n is the full pollfd array, ret is the ready count. */
     if (num == LINUX_POLL)
         return n % LINUX_POLLFD_BYTES == 0 && ret <= (uint64_t)(n / LINUX_POLLFD_BYTES);
+    /* epoll_pwait: n is ready*12, ret is the ready count, capped at 16. */
+    if (num == LINUX_EPOLL_PWAIT)
+        return n % LINUX_EPOLL_EVENT_BYTES == 0 &&
+               ret == (uint64_t)(n / LINUX_EPOLL_EVENT_BYTES) &&
+               ret <= LINUX_EPOLL_MAX_EVENTS;
     /* stat/lstat: success with EXACTLY the compact Stat — a payload the
      * serializer cannot parse is a protocol break, refused before any
      * byte is written (the twin of service()'s own bound). */

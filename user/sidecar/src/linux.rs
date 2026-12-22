@@ -434,8 +434,13 @@ const EPOLL_CLOEXEC: u64 = 0x80000;
 const EPOLL_CTL_ADD: u64 = 1;
 const EPOLL_CTL_DEL: u64 = 2;
 const EPOLL_CTL_MOD: u64 = 3;
+const EPOLLIN: u32 = 0x1;
+const EPOLLOUT: u32 = 0x4;
 const EFD_CLOEXEC: u64 = 0x80000;
 const EFD_NONBLOCK: u64 = 0x800;
+const LINUX_EPOLL_MAX_EVENTS: usize = 16;
+const LINUX_EPOLL_EVENT_BYTES: usize = 12;
+const LINUX_EPOLL_PAYLOAD_BYTES: usize = LINUX_EPOLL_MAX_EVENTS * LINUX_EPOLL_EVENT_BYTES;
 
 /// poll (7) — E7 increment 24: the array's shape is the kernel's too
 /// (kernel/linux_abi.h's LINUX_POLL_MAX_FDS / LINUX_POLLFD_BYTES). The
@@ -501,6 +506,7 @@ const PENDING_READ: u8 = 1;
 const PENDING_POLL: u8 = 2;
 const PENDING_WAIT: u8 = 3;
 const PENDING_SLEEP: u8 = 4;
+const PENDING_EPOLL: u8 = 5;
 
 /// The path cap — the twin of kernel/linux_abi.h's LINUX_PATH_CAP and
 /// the shim's NAMED divergence from PATH_MAX 4096 (the kernel refuses a
@@ -665,6 +671,8 @@ enum Answer {
     /// nanoseconds (0 = POSIX's -1, wait forever). `service` re-scans the
     /// array on every pass; readiness or the deadline answers it.
     PollWait([u8; LINUX_POLL_PAYLOAD_BYTES], usize, u64),
+    /// epoll_pwait parked with no ready event yet: epfd, maxevents, deadline.
+    EpollWait(u64, usize, u64),
     /// nanosleep/clock_nanosleep with a future absolute deadline in ns.
     SleepWait(u64),
     /// exit_group: reap the task, reply nothing.
@@ -1973,6 +1981,12 @@ struct FdSlot {
     /// where the first stopped while every byte still comes from the region
     /// at read time.
     off: u64,
+    /// E7 increment 52: eventfd counter (other kinds leave it 0).
+    ev_count: u64,
+    /// E7 increment 52: per-member epoll registration (events u32, data u64),
+    /// indexed by the watched fd number; only EPOLL slots use them.
+    reg_events: [u32; LINUX_MAX_FDS],
+    reg_data: [u64; LINUX_MAX_FDS],
 }
 
 const FD_KIND_CONSOLE: u8 = 0;
@@ -2103,7 +2117,9 @@ fn alloc_fd(fds: &mut [FdSlot], kind: u8, vfs_fd: u32, flags: u32) -> Result<u64
     for (i, s) in fds.iter_mut().enumerate() {
         if !s.used {
             *s = FdSlot { used: true, kind, vfs_fd, flags, members: 0,
-                          sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
+                          sum: 0xFFFF_FFFF, sum_len: 0, off: 0,
+                          ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                          reg_data: [0; LINUX_MAX_FDS] };
             return Ok(i as u64);
         }
     }
@@ -2137,6 +2153,8 @@ fn dup_backing<K: Kernel, A: BufferAlloc>(
     ns.sum = 0xFFFF_FFFF;
     ns.sum_len = 0;
     ns.off = 0;
+    ns.reg_events = [0; LINUX_MAX_FDS];
+    ns.reg_data = [0; LINUX_MAX_FDS];
     match old.kind {
         FD_KIND_FILE => {
             ns.vfs_fd = vfs.dup(vt, old.vfs_fd).map_err(cap_of)?;
@@ -2145,6 +2163,42 @@ fn dup_backing<K: Kernel, A: BufferAlloc>(
         _ => return Err(E_NOSYS),
     }
     Ok(ns)
+}
+
+/// eventfd write: exactly one LE u64 adds to the counter; u64::MAX is
+/// EINVAL and overflow is EAGAIN (the nonblocking overflow answer).
+fn eventfd_write_answer(fds: &mut [FdSlot], idx: usize, len: usize,
+                        payload: &[u8]) -> Answer {
+    if len != 8 || payload.len() != 8 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    let add = read_u64(payload, 0);
+    if add == u64::MAX {
+        return Answer::Reply(0, E_INVAL);
+    }
+    match fds[idx].ev_count.checked_add(add) {
+        Some(v) => {
+            fds[idx].ev_count = v;
+            Answer::Reply(8, STATUS_OK)
+        }
+        None => Answer::Reply(0, E_AGAIN),
+    }
+}
+
+/// eventfd read: count must hold one u64; a zero counter answers EAGAIN
+/// (v1 never parks an eventfd read) and a nonzero counter drains whole.
+fn eventfd_read_answer(fds: &mut [FdSlot], idx: usize, count: usize) -> Answer {
+    if count < 8 {
+        return Answer::Reply(0, E_INVAL);
+    }
+    if fds[idx].ev_count == 0 {
+        return Answer::Reply(0, E_AGAIN);
+    }
+    let v = fds[idx].ev_count;
+    fds[idx].ev_count = 0;
+    let mut b = [0u8; FD_PAYLOAD_CAP];
+    b[..8].copy_from_slice(&v.to_le_bytes());
+    Answer::ReplyBytes(8, 8, b)
 }
 
 /// The message length one request must arrive with — pure over (num,
@@ -2176,6 +2230,8 @@ fn expected_req_len(num: u64, args: &[u64; 6]) -> usize {
          * did not expect). */
         LINUX_POLL if args[1] <= LINUX_POLL_MAX_FDS as u64 =>
             LINUX_SYSCALL_REQ_BYTES + args[1] as usize * LINUX_POLLFD_BYTES,
+        LINUX_EPOLL_CTL if args[1] == EPOLL_CTL_ADD || args[1] == EPOLL_CTL_MOD =>
+            LINUX_SYSCALL_REQ_BYTES + LINUX_EPOLL_EVENT_BYTES,
         LINUX_RT_SIGACTION if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGACT_BYTES,
         LINUX_RT_SIGPROCMASK if args[1] != 0 => LINUX_SYSCALL_REQ_BYTES + SIGSET_BYTES as usize,
         LINUX_RT_SIGQUEUEINFO if args[2] != 0 =>
@@ -2273,6 +2329,9 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * carrying pre-call garbage. */
         LINUX_POLL => args[1] != 0 && args[1] <= LINUX_POLL_MAX_FDS as u64
             && len == args[1] as usize * LINUX_POLLFD_BYTES,
+        LINUX_EPOLL_PWAIT => args[1] != 0 && len % LINUX_EPOLL_EVENT_BYTES == 0
+            && len / LINUX_EPOLL_EVENT_BYTES <= LINUX_EPOLL_MAX_EVENTS
+            && len / LINUX_EPOLL_EVENT_BYTES <= args[2] as usize,
         LINUX_NANOSLEEP | LINUX_CLOCK_NANOSLEEP => len == 0,
         LINUX_SETSOCKOPT => len == 0,
         LINUX_SENDMSG => len == 0,
@@ -2285,17 +2344,60 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
     }
 }
 
+/// Scan one epoll instance's eventfd members and pack ready events into out.
+/// An eventfd is readable when its counter is nonzero (EPOLLIN) and always
+/// writable (EPOLLOUT); each registration carries the caller's event mask and
+/// data word. Returns the number of records written.
+fn epoll_scan(fds: &[FdSlot], epfd: u64, maxev: usize,
+              out: &mut [u8; LINUX_EPOLL_PAYLOAD_BYTES]) -> usize {
+    let ep = match fd_slot(fds, epfd) {
+        Some(s) if s.kind == FD_KIND_EPOLL => *s,
+        _ => return 0,
+    };
+    let mut n = 0usize;
+    for j in 0..LINUX_MAX_FDS {
+        if n >= maxev {
+            break;
+        }
+        if ep.members & (1u16 << j) == 0 {
+            continue;
+        }
+        let target = match fds.get(j) {
+            Some(s) if s.used => s,
+            _ => continue,
+        };
+        let ready: u32 = if target.kind == FD_KIND_EVENTFD {
+            let mut r = 0u32;
+            if target.ev_count > 0 && ep.reg_events[j] & EPOLLIN != 0 {
+                r |= EPOLLIN;
+            }
+            if ep.reg_events[j] & EPOLLOUT != 0 {
+                r |= EPOLLOUT;
+            }
+            r
+        } else {
+            0
+        };
+        if ready != 0 {
+            let off = n * LINUX_EPOLL_EVENT_BYTES;
+            out[off..off + 4].copy_from_slice(&ready.to_le_bytes());
+            out[off + 4..off + 12].copy_from_slice(&ep.reg_data[j].to_le_bytes());
+            n += 1;
+        }
+    }
+    n
+}
+
 /// The event substrate's four measured numbers (TG-0) — pure over the
 /// task's fd table, the way answer() is pure over the signal state. The
 /// shape is Go's netpoll startup exactly: epoll_create1(EPOLL_CLOEXEC),
 /// eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK), epoll_ctl(epfd, ADD, efd), then
-/// epoll_pwait(epfd, ..., timeout 0) twice. Nothing here reports an
-/// event: this shim has no readiness source behind either descriptor, so
-/// the zero-timeout wait answers 0 (the census's measured answer) and a
-/// wait that would BLOCK is refused by name — answering 0 to a blocking
-/// wait would spin the caller on a lie, and parking it needs an event
-/// source that does not exist.
-fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
+/// epoll_pwait. Increment 52 gives eventfd a real counter and read/write,
+/// and epoll_pwait a real event source: a ready event returns its records,
+/// timeout 0 answers 0, and a blocking wait (timeout -1 or ms) parks as
+/// Answer::EpollWait re-scanned by service until readiness or deadline.
+fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot],
+                payload: &[u8], now_ns: u64) -> Answer {
     fn slot(fds: &[FdSlot], fd: u64) -> Result<FdSlot, i32> {
         fd_slot(fds, fd).copied().ok_or(E_BADF)
     }
@@ -2316,7 +2418,10 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
                 Answer::Reply(0, E_INVAL)
             } else {
                 match alloc_fd(fds, FD_KIND_EVENTFD, 0, args[1] as u32) {
-                    Ok(fd) => Answer::Reply(fd, STATUS_OK),
+                    Ok(fd) => {
+                        fds[fd as usize].ev_count = args[0] as u32 as u64;
+                        Answer::Reply(fd, STATUS_OK)
+                    }
                     Err(x) => Answer::Reply(0, x),
                 }
             }
@@ -2343,12 +2448,25 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
             let member = ep.members & bit != 0;
             let pollable = target.kind == FD_KIND_EVENTFD
                 || target.kind == FD_KIND_EPOLL;
+            let (ev, data) = if args[1] == EPOLL_CTL_ADD
+                               || args[1] == EPOLL_CTL_MOD {
+                if payload.len() != LINUX_EPOLL_EVENT_BYTES {
+                    return Answer::Reply(0, E_INVAL);
+                }
+                (u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]),
+                 read_u64(payload, 4))
+            } else {
+                (0u32, 0u64)
+            };
+            let ti = args[2] as usize;
             match args[1] {
                 EPOLL_CTL_ADD => {
                     if member {
                         Answer::Reply(0, cap_of(Errno::EExist))
                     } else if pollable {
                         fds[args[0] as usize].members |= bit;
+                        fds[args[0] as usize].reg_events[ti] = ev;
+                        fds[args[0] as usize].reg_data[ti] = data;
                         Answer::Reply(0, STATUS_OK)
                     } else {
                         /* A regular file (the census's EPERM line: fd 4
@@ -2359,6 +2477,8 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
                 EPOLL_CTL_DEL => {
                     if member {
                         fds[args[0] as usize].members &= !bit;
+                        fds[args[0] as usize].reg_events[ti] = 0;
+                        fds[args[0] as usize].reg_data[ti] = 0;
                         Answer::Reply(0, STATUS_OK)
                     } else {
                         Answer::Reply(0, cap_of(Errno::ENoent))
@@ -2368,6 +2488,8 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
                     if !member {
                         Answer::Reply(0, cap_of(Errno::ENoent))
                     } else if pollable {
+                        fds[args[0] as usize].reg_events[ti] = ev;
+                        fds[args[0] as usize].reg_data[ti] = data;
                         Answer::Reply(0, STATUS_OK)
                     } else {
                         Answer::Reply(0, E_PERM)
@@ -2389,16 +2511,21 @@ fn answer_event(num: u64, args: &[u64; 6], fds: &mut [FdSlot]) -> Answer {
                 /* A sigmask would need its own copy-IN and semantics this
                  * substrate does not carry; the census passes NULL. */
                 Answer::Reply(0, E_NOSYS)
-            } else if args[3] as i32 != 0 {
-                /* A timeout that would BLOCK (or wait ms): with no event
-                 * source nothing can ever wake it, so answering 0 would
-                 * make the caller spin and parking would wait forever.
-                 * Refused by name; both measured calls are timeout 0. */
-                Answer::Reply(0, E_NOSYS)
             } else {
-                /* The zero-timeout probe: no events ready is the whole
-                 * measured truth (two calls, each answered 0). */
-                Answer::Reply(0, STATUS_OK)
+                let maxev = core::cmp::min(args[2] as usize,
+                                           LINUX_EPOLL_MAX_EVENTS);
+                let mut out = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
+                let ready = epoll_scan(fds, args[0], maxev, &mut out);
+                let timeout_ms = args[3] as i32;
+                if ready > 0 || timeout_ms == 0 {
+                    let n = ready * LINUX_EPOLL_EVENT_BYTES;
+                    let mut b = [0u8; FD_PAYLOAD_CAP];
+                    b[..n].copy_from_slice(&out[..n]);
+                    Answer::ReplyBytes(ready as u64, n, b)
+                } else {
+                    Answer::EpollWait(args[0], maxev,
+                                      poll_deadline(now_ns, timeout_ms))
+                }
             }
         }
         _ => Answer::Reply(0, E_NOSYS),
@@ -2834,6 +2961,12 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                 },
                 None => Answer::Reply(0, E_NOSYS),
             },
+            /* eventfd write: exactly one LE u64 adds to the counter. */
+            Ok(s) if s.kind == FD_KIND_EVENTFD => {
+                let _ = s;
+                eventfd_write_answer(fds, args[0] as usize,
+                                     args[2] as usize, payload)
+            }
             Ok(_) => Answer::Reply(0, E_NOSYS),
             Err(x) => Answer::Reply(0, x),
         },
@@ -2857,6 +2990,13 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                 store_read_answer(fds, args[0] as usize, args[2] as usize),
             /* M1: read on a socket is recv; data crosses back as the
              * reply's payload, count-truth like the file arm. */
+            /* eventfd read: drains the whole counter as one LE u64; an
+             * empty counter answers EAGAIN (v1 never parks an eventfd read). */
+            Ok(s) if s.kind == FD_KIND_EVENTFD => {
+                let _ = s;
+                eventfd_read_answer(fds, args[0] as usize,
+                                    args[2] as usize)
+            }
             Ok(s) if s.kind == FD_KIND_SOCKET => {
                 let want = (args[2] as usize).min(FD_PAYLOAD_CAP);
                 if want == 0 {
@@ -3324,7 +3464,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * the eventfd, register the eventfd, and answer the zero-timeout
          * probe with 0 events. See answer_event. */
         LINUX_EPOLL_CTL | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2
-        | LINUX_EPOLL_CREATE1 => answer_event(num, args, fds),
+        | LINUX_EPOLL_CREATE1 => answer_event(num, args, fds, payload, now_ns),
         /* Unreachable: service routes only the numbers above here.
          * ENOSYS keeps the no-silent-success rule total. */
         _ => Answer::Reply(0, E_NOSYS),
@@ -3693,12 +3833,16 @@ where
                         None => POLLNVAL,
                     }
                 }
-                /* The event substrate carries no readiness this shim can
-                 * observe: report nothing (never POLLNVAL — the slot IS
-                 * valid, and never the VFS's answer for an unrelated
-                 * vfs_fd 0). */
-                Some(s) if s.kind == FD_KIND_EVENTFD
-                        || s.kind == FD_KIND_EPOLL => 0,
+                /* E7 increment 52: an eventfd is readable when its counter
+                 * is nonzero and always writable; an epoll instance has no
+                 * poll readiness of its own here. */
+                Some(s) if s.kind == FD_KIND_EVENTFD => {
+                    let mut r = 0u16;
+                    if events & POLLIN != 0 && s.ev_count > 0 { r |= POLLIN; }
+                    if events & POLLOUT != 0 { r |= POLLOUT; }
+                    r
+                }
+                Some(s) if s.kind == FD_KIND_EPOLL => 0,
                 Some(s) => match file_revents(s.vfs_fd, events) {
                     Some(r) => r,
                     None => POLLNVAL,
@@ -4332,7 +4476,9 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         partition: 0,
         vfs_task: 0,
         fds: [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0,
+                       ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                       reg_data: [0; LINUX_MAX_FDS] };
               LINUX_MAX_FDS],
         brk_base: 0,
         brk_limit: 0,
@@ -4418,7 +4564,9 @@ pub fn track(
          * on Linux), and the slots are what later increments grow by
          * open()'s hand. */
                 t.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,
-                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
+                       members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0,
+                       ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                       reg_data: [0; LINUX_MAX_FDS] };
                   LINUX_MAX_FDS];
         for slot in t.fds.iter_mut().take(3) {
             slot.used = true;
@@ -4543,6 +4691,7 @@ pub fn next_wait_ns<K: Kernel>(k: &K) -> u64 {
         }
         for f in t.fwd.iter() {
             if f.used && (f.pending == PENDING_POLL && f.pending_deadline != 0
+                          || f.pending == PENDING_EPOLL && f.pending_deadline != 0
                           || f.pending == PENDING_SLEEP && f.pending_deadline != 0) {
                 let rem = f.pending_deadline.saturating_sub(now);
                 if rem < best {
@@ -4963,8 +5112,12 @@ fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64,
             continue;
         }
         let p = tasks()[target].fwd[tf].pending;
-        if p == PENDING_READ || p == PENDING_POLL {
-            let num = if p == PENDING_READ { LINUX_READ } else { LINUX_POLL };
+        if p == PENDING_READ || p == PENDING_POLL || p == PENDING_EPOLL {
+            let num = match p {
+                PENDING_READ => LINUX_READ,
+                PENDING_POLL => LINUX_POLL,
+                _ => LINUX_EPOLL_PWAIT,
+            };
             parked = Some((tasks()[target].fwd[tf].ch_w,
                            tasks()[target].fwd[tf].pending_tag, num));
             tasks()[target].fwd[tf].pending = PENDING_NONE;
@@ -5264,15 +5417,16 @@ pub fn service<K: Kernel, A: BufferAlloc>(
              * not answered -EINTR. Only shared-fd waits (read/poll) take this
              * path; wait4 keeps its child-status answer. */
             let pending = tasks()[i].fwd[f].pending;
-            if pending == PENDING_READ || pending == PENDING_POLL {
+            if pending == PENDING_READ || pending == PENDING_POLL
+                || pending == PENDING_EPOLL {
                 if let Some(no) = pending_handler_next(&tasks()[i].sig) {
                     if let Some(frame) = pending_handler_frame(&mut tasks()[i].sig,
                                                                 no) {
                         let tag = tasks()[i].fwd[f].pending_tag;
-                        let num = if pending == PENDING_READ {
-                            LINUX_READ
-                        } else {
-                            LINUX_POLL
+                        let num = match pending {
+                            PENDING_READ => LINUX_READ,
+                            PENDING_POLL => LINUX_POLL,
+                            _ => LINUX_EPOLL_PWAIT,
                         };
                         tasks()[i].fwd[f].pending = PENDING_NONE;
                         let mut ex = [0u8; 64];
@@ -5290,6 +5444,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 let num = match tasks()[i].fwd[f].pending {
                     PENDING_READ => LINUX_READ,
                     PENDING_POLL => LINUX_POLL,
+                    PENDING_EPOLL => LINUX_EPOLL_PWAIT,
                     _ => tasks()[i].fwd[f].pending_arg,
                 };
                 sig_consume_pending(&mut tasks()[i].sig, no);
@@ -5366,6 +5521,26 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     }
                 }
                 if tasks()[i].fwd[f].pending != PENDING_NONE {
+                    reap_pending_if_closed(k, i, f, vfs);
+                    continue;
+                }
+            }
+            PENDING_EPOLL => {
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let epfd = tasks()[i].fwd[f].pending_arg;
+                let maxev = tasks()[i].fwd[f].pending_len;
+                let deadline = tasks()[i].fwd[f].pending_deadline;
+                let fds_copy = tasks()[i].fds;
+                let mut out = [0u8; LINUX_EPOLL_PAYLOAD_BYTES];
+                let ready = epoll_scan(&fds_copy, epfd, maxev, &mut out);
+                if ready > 0 || poll_expired(deadline, now_ns) {
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
+                    enosys_log(LINUX_EPOLL_PWAIT as u32, &name_buf[..nlen],
+                               b" epoll wake\n");
+                    reply_bytes(k, ch_w, tag, LINUX_EPOLL_PWAIT,
+                                ready as u64,
+                                &out[..ready * LINUX_EPOLL_EVENT_BYTES]);
+                } else {
                     reap_pending_if_closed(k, i, f, vfs);
                     continue;
                 }
@@ -6031,6 +6206,15 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                 enosys_log(num as u32, &name_buf[..nlen],
                            b" wait (poll)\n");
             }
+            Answer::EpollWait(epfd, maxev, deadline) => {
+                tasks()[i].fwd[f].pending = PENDING_EPOLL;
+                tasks()[i].fwd[f].pending_tag = rr.tag;
+                tasks()[i].fwd[f].pending_arg = epfd;
+                tasks()[i].fwd[f].pending_len = maxev;
+                tasks()[i].fwd[f].pending_deadline = deadline;
+                enosys_log(num as u32, &name_buf[..nlen],
+                           b" wait (epoll)\n");
+            }
             Answer::SleepWait(deadline) => {
                 tasks()[i].fwd[f].pending = PENDING_SLEEP;
                 tasks()[i].fwd[f].pending_tag = rr.tag;
@@ -6344,7 +6528,9 @@ mod tests {
         let console = CharNode::console();
         let mut fds = fds();
         fds[3] = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 9, flags: 0,
-                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };
+                          members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0,
+                          ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                          reg_data: [0; LINUX_MAX_FDS] };
         let mut boxed: Box<dyn SocketOps> = Box::new(FakeNet);
         let mut net = Some(&mut boxed);
         let mut payload = [0u8; LINUX_POLL_PAYLOAD_BYTES];
@@ -6387,7 +6573,9 @@ mod tests {
 
     fn fds() -> [FdSlot; LINUX_MAX_FDS] {
                 [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0, members: 0,
-                  sum: 0xFFFF_FFFF, sum_len: 0, off: 0 }; LINUX_MAX_FDS]
+                  sum: 0xFFFF_FFFF, sum_len: 0, off: 0,
+                  ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                  reg_data: [0; LINUX_MAX_FDS] }; LINUX_MAX_FDS]
     }
 
     /* E7 increment 27 (P1-C): the park's wake. Six cases, one per branch of
@@ -7563,7 +7751,9 @@ mod tests {
         let mut file_fds = console_fds();
         file_fds[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                                sum: 0xFFFF_FFFF, sum_len: 0,
-                               flags: 0, members: 0, off: 0 };
+                               flags: 0, members: 0, off: 0,
+                               ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                               reg_data: [0; LINUX_MAX_FDS] };
         payload[..8].copy_from_slice(&pollfd(3, POLLIN));
         match poll_answer(&file_fds, &mut None, &console, &payload[..8], &timed, 0,
                           |vfd, ev| {
@@ -7599,71 +7789,128 @@ mod tests {
     #[test]
     fn eventfd_and_epoll_answer_the_go_netpoll_startup() {
         let mut f = console_fds();
+        let mut evp = [0u8; LINUX_EPOLL_EVENT_BYTES];
+        evp[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
+        evp[4..12].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
         /* epoll_create1(EPOLL_CLOEXEC) — the census's first netpoll call:
          * minted at the lowest free fd with the cloexec bit recorded. */
         let a = answer_event(LINUX_EPOLL_CREATE1,
-                             &[EPOLL_CLOEXEC, 0, 0, 0, 0, 0], &mut f);
+                             &[EPOLL_CLOEXEC, 0, 0, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(3, STATUS_OK)), "epoll: {:?}", a);
         assert_eq!(f[3].kind, FD_KIND_EPOLL);
         assert_eq!(f[3].flags & LO_CLOEXEC, LO_CLOEXEC);
         /* eventfd2(0, EFD_CLOEXEC|EFD_NONBLOCK), the measured pair. */
         let a = answer_event(LINUX_EVENTFD2,
-                             &[0, EFD_CLOEXEC | EFD_NONBLOCK, 0, 0, 0, 0], &mut f);
+                             &[0, EFD_CLOEXEC | EFD_NONBLOCK, 0, 0, 0, 0],
+                             &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(4, STATUS_OK)), "eventfd: {:?}", a);
         assert_eq!(f[4].kind, FD_KIND_EVENTFD);
+        assert_eq!(f[4].ev_count, 0);
         assert_eq!(f[4].flags & LO_CLOEXEC, LO_CLOEXEC,
                    "EFD_CLOEXEC is the bit F_GETFD reads");
-        /* epoll_ctl(5, ADD, 6, EPOLLIN) in the trace: the eventfd becomes
-         * a member, and the membership is what a duplicate ADD sees. */
+        /* epoll_ctl(EPOLL_CTL_ADD) copies the 12-byte event in. */
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f);
+                             &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "add: {:?}", a);
         assert_eq!(f[3].members & (1 << 4), 1 << 4);
+        assert_eq!(f[3].reg_events[4], EPOLLIN);
+        assert_eq!(f[3].reg_data[4], 0x1122_3344_5566_7788);
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f);
+                             &[3, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, x)
                          if x == cap_of(Errno::EExist)),
                 "duplicate add: {:?}", a);
         /* the census's EPERM line: adding a regular file */
         f[5] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
                         sum: 0xFFFF_FFFF, sum_len: 0,
-                        flags: 0, members: 0, off: 0 };
+                        flags: 0, members: 0, off: 0,
+                        ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                        reg_data: [0; LINUX_MAX_FDS] };
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[3, EPOLL_CTL_ADD, 5, 1, 0, 0], &mut f);
+                             &[3, EPOLL_CTL_ADD, 5, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, E_PERM)), "file add: {:?}", a);
-        /* epoll_pwait(5, [], 128, 0, NULL, 0) = 0, twice — the measured
-         * startup pair. A blocking wait is refused BY NAME, never
-         * answered 0 (that would spin the caller on a lie). */
+        /* epoll_pwait timeout 0 with an empty eventfd: zero ready events. */
         for _ in 0..2 {
             let a = answer_event(LINUX_EPOLL_PWAIT,
-                                 &[3, 0x9000, 128, 0, 0, 0], &mut f);
-            assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "pwait: {:?}", a);
+                                 &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
+            assert!(matches!(a, Answer::ReplyBytes(0, 0, _)), "pwait: {:?}", a);
         }
+        /* A blocking wait parks with the clamped event cap and its deadline. */
         let a = answer_event(LINUX_EPOLL_PWAIT,
-                             &[3, 0x9000, 128, u64::MAX, 0, 0], &mut f);
-        assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "blocking: {:?}", a);
+                             &[3, 0x9000, 128, u64::MAX, 0, 0], &mut f, &[], 0);
+        assert!(matches!(a, Answer::EpollWait(3, 16, 0)), "blocking: {:?}", a);
         let a = answer_event(LINUX_EPOLL_PWAIT,
-                             &[3, 0x9000, 128, 0, 0x5000, 8], &mut f);
+                             &[3, 0x9000, 128, 0, 0x5000, 8], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_NOSYS)), "sigmask: {:?}", a);
+        /* eventfd write makes the member ready; epoll_pwait returns its
+         * event+data and read drains the counter. */
+        let a = eventfd_write_answer(&mut f, 4, 8, &5u64.to_le_bytes());
+        assert!(matches!(a, Answer::Reply(8, STATUS_OK)), "efd write: {:?}", a);
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0);
+        match a {
+            Answer::ReplyBytes(1, 12, out) => {
+                assert_eq!(u32::from_le_bytes([out[0], out[1], out[2], out[3]]), EPOLLIN);
+                assert_eq!(read_u64(&out, 4), 0x1122_3344_5566_7788);
+            }
+            other => panic!("ready pwait: {:?}", other),
+        }
+        let a = eventfd_read_answer(&mut f, 4, 8);
+        match a {
+            Answer::ReplyBytes(8, 8, b) => assert_eq!(read_u64(&b, 0), 5),
+            other => panic!("efd read: {:?}", other),
+        }
+        assert_eq!(f[4].ev_count, 0);
+        assert!(matches!(eventfd_read_answer(&mut f, 4, 8),
+                         Answer::Reply(0, E_AGAIN)));
+        assert!(matches!(eventfd_write_answer(&mut f, 4, 8,
+                                              &u64::MAX.to_le_bytes()),
+                         Answer::Reply(0, E_INVAL)));
+        /* A finite timeout parks with now_ns + ms as its absolute deadline. */
+        let a = answer_event(LINUX_EPOLL_PWAIT,
+                             &[3, 0x9000, 4, 20, 0, 0], &mut f, &[], 100);
+        assert!(matches!(a, Answer::EpollWait(3, 4, d) if d == 100 + 20_000_000),
+                "finite wait: {:?}", a);
+        /* MOD replaces the mask/data; EPOLLOUT is ready on an eventfd. */
+        evp[..4].copy_from_slice(&EPOLLOUT.to_le_bytes());
+        evp[4..12].copy_from_slice(&0xdead_beef_u64.to_le_bytes());
+        let a = answer_event(LINUX_EPOLL_CTL,
+                             &[3, EPOLL_CTL_MOD, 4, 1, 0, 0], &mut f, &evp, 0);
+        assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "mod: {:?}", a);
+        match answer_event(LINUX_EPOLL_PWAIT,
+                           &[3, 0x9000, 128, 0, 0, 0], &mut f, &[], 0) {
+            Answer::ReplyBytes(1, 12, out) => {
+                assert_eq!(u32::from_le_bytes([out[0], out[1], out[2], out[3]]), EPOLLOUT);
+                assert_eq!(read_u64(&out, 4), 0xdead_beef);
+            }
+            other => panic!("mod ready: {:?}", other),
+        }
+        /* ADD/MOD without the 12-byte payload is malformed. */
+        assert!(matches!(answer_event(LINUX_EPOLL_CTL,
+                                        &[3, EPOLL_CTL_ADD, 4, 1, 0, 0],
+                                        &mut f, &[], 0),
+                         Answer::Reply(0, E_INVAL)));
         /* DEL twice: 0 then ENOENT — membership, not a blind success. */
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f);
+                             &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "del: {:?}", a);
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f);
+                             &[3, EPOLL_CTL_DEL, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, x)
                          if x == cap_of(Errno::ENoent)),
                 "second del: {:?}", a);
         /* shape refusals: an unknown create flag, a non-epoll epfd, a
          * descriptor with no slot, an unknown op. */
-        let a = answer_event(LINUX_EPOLL_CREATE1, &[0x2, 0, 0, 0, 0, 0], &mut f);
+        let a = answer_event(LINUX_EPOLL_CREATE1, &[0x2, 0, 0, 0, 0, 0],
+                             &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "create flag: {:?}", a);
         let a = answer_event(LINUX_EPOLL_CTL,
-                             &[0, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f);
+                             &[0, EPOLL_CTL_ADD, 4, 1, 0, 0], &mut f, &evp, 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "console epfd: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_PWAIT, &[15, 0x9000, 128, 0, 0, 0], &mut f);
+        let a = answer_event(LINUX_EPOLL_PWAIT, &[15, 0x9000, 128, 0, 0, 0],
+                             &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "no slot: {:?}", a);
-        let a = answer_event(LINUX_EPOLL_CTL, &[3, 9, 4, 0, 0, 0], &mut f);
+        let a = answer_event(LINUX_EPOLL_CTL, &[3, 9, 4, 0, 0, 0], &mut f, &[], 0);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "op: {:?}", a);
     }
 
@@ -7807,7 +8054,9 @@ mod tests {
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "file console: {:?}", a);
         let mut ff = fds();
         ff[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
-                         flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+                         flags: 0, members: 0, sum: 0, sum_len: 0, off: 0,
+                         ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                         reg_data: [0; LINUX_MAX_FDS] };
         let a = answer(9, &[0, 0x1000, 3, 0x02, 3, 0x123],
                        &ff, &mut b, &mut fresh(), &[]);
         assert!(matches!(a, Answer::Reply(0, E_INVAL)), "file offset: {:?}", a);
@@ -8213,12 +8462,18 @@ mod tests {
     fn exec_cloexec_plan_closes_only_cloexec_and_clears_epoll_members() {
         let mut f = fds();
         f[3] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
-                        flags: LO_CLOEXEC, members: 0, sum: 0, sum_len: 0, off: 0 };
+                        flags: LO_CLOEXEC, members: 0, sum: 0, sum_len: 0, off: 0,
+                        ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                        reg_data: [0; LINUX_MAX_FDS] };
         f[4] = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 8,
-                        flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+                        flags: 0, members: 0, sum: 0, sum_len: 0, off: 0,
+                        ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                        reg_data: [0; LINUX_MAX_FDS] };
         f[5] = FdSlot { used: true, kind: FD_KIND_EPOLL, vfs_fd: 0,
                         flags: 0, members: (1u16 << 3) | (1u16 << 4),
-                        sum: 0, sum_len: 0, off: 0 };
+                        sum: 0, sum_len: 0, off: 0,
+                        ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                        reg_data: [0; LINUX_MAX_FDS] };
         let mut closed = [0u32; LINUX_MAX_FDS];
         let n = exec_cloexec_plan(&mut f, &mut closed);
         assert_eq!(n, 1);
@@ -8553,7 +8808,9 @@ mod tests {
     fn fstat_answers_a_character_device_for_the_console() {
         let console = FdSlot { used: true, kind: FD_KIND_CONSOLE, vfs_fd: 0,
                                flags: 0, members: 0, sum: 0, sum_len: 0,
-                               off: 0 };
+                               off: 0, ev_count: 0,
+                               reg_events: [0; LINUX_MAX_FDS],
+                               reg_data: [0; LINUX_MAX_FDS] };
         match fstat_answer(console, |_| panic!("the console has no VFS fd")) {
             Answer::ReplyBytes(ret, len, b) => {
                 assert_eq!((ret, len), (0, STAT_PAYLOAD_BYTES));
@@ -8571,7 +8828,9 @@ mod tests {
         /* A file slot is the VFS's answer, byte for byte through
          * stat_payload — including a size the console can never have. */
         let file = FdSlot { used: true, kind: FD_KIND_FILE, vfs_fd: 7,
-                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0,
+                            ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                            reg_data: [0; LINUX_MAX_FDS] };
         let st = Stat { mode: 0o100644, uid: 0, gid: 0, size: 1234,
                         mtime: 77, ty: FileType::File };
         match fstat_answer(file, |fd| {
@@ -8588,7 +8847,9 @@ mod tests {
         }
         /* A socket is not a file and has no mode this seam may invent. */
         let sock = FdSlot { used: true, kind: FD_KIND_SOCKET, vfs_fd: 3,
-                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0 };
+                            flags: 0, members: 0, sum: 0, sum_len: 0, off: 0,
+                            ev_count: 0, reg_events: [0; LINUX_MAX_FDS],
+                            reg_data: [0; LINUX_MAX_FDS] };
         let a = fstat_answer(sock, |_| panic!("a socket must not reach the VFS"));
         assert!(matches!(a, Answer::Reply(0, x) if x == E_INVAL),
                 "fstat(socket): {:?}", a);

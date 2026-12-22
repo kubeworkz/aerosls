@@ -790,6 +790,35 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 Err(rc) => klog(b"[E7] futex-probe: spawn FAILED rc=", rc as u32, b""),
             }
 
+            // E7 increment 52: the eventfd/epoll live probe. Same create
+            // path; the child proves an eventfd write makes epoll_pwait
+            // return the registered event+data and a 20 ms empty wait parks
+            // and returns 0. Logged, never fatal.
+            match crate::e7_epoll_probe::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
+                Ok(sp) => {
+                    match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r,
+                                sp.ch_w,
+                                crate::e7_epoll_probe::PROBE_NAME,
+                                0,
+                                sp.heap_base,
+                                sp.heap_limit,
+                                vt,
+                                false,
+                            ) {
+                                klog(b"[E7] epoll-probe: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] epoll-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] epoll-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
+                    }
+                }
+                Err(rc) => klog(b"[E7] epoll-probe: spawn FAILED rc=", rc as u32, b""),
+            }
+
             // E7 TG-1 I4: the native openat probe. Same create path, its own
             // payload slot; the LEADER never forwards — its cloned sibling
             // openat(257)s "/" and close(3)s the result across the group's

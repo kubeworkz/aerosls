@@ -1272,6 +1272,58 @@ int main(void)
           "a ready count above nfds, or an array whose length is not a "
           "      whole pollfd, is refused before any revents is written");
 
+    /* E7 increment 52: epoll_ctl copies one packed 12-byte epoll_event in
+     * for ADD/MOD; epoll_pwait writes at most 16 events out, with ret ==
+     * n/12 and zero-byte success allowed for timeout/no-ready. */
+    CHECK(LINUX_EPOLL_CTL == 233 && LINUX_EPOLL_PWAIT == 281 &&
+          LINUX_EVENTFD2 == 290 && LINUX_EPOLL_CREATE1 == 291 &&
+          LINUX_EPOLL_EVENT_BYTES == 12 && LINUX_EPOLL_MAX_EVENTS == 16,
+          "epoll/eventfd numbers and the 12-byte/16-event cap are pinned");
+    {
+        uint64_t a[6];
+        struct LinuxFdWritePlan in;
+        struct LinuxFdReplyPlan out;
+        memset(a, 0, sizeof a);
+        a[0] = 3; a[1] = 1; a[2] = 4; a[3] = 0x00007FFFFFFFE000ULL;
+        in = linux_fd_write_plan(LINUX_EPOLL_CTL, a);
+        CHECK(in.refuse == 0 && in.src == a[3] && in.len == 12,
+              "epoll_ctl ADD copies one 12-byte packed epoll_event in");
+        a[1] = 2; a[3] = 0;
+        in = linux_fd_write_plan(LINUX_EPOLL_CTL, a);
+        CHECK(in.refuse == 0 && in.len == 0,
+              "epoll_ctl DEL carries no payload and ignores args[3]");
+        a[1] = 1; a[3] = 0;
+        CHECK(linux_fd_write_plan(LINUX_EPOLL_CTL, a).refuse == -LINUX_EFAULT,
+              "epoll_ctl ADD with a NULL event pointer is EFAULT");
+        a[1] = 3; a[3] = 0x00007FFFFFFFFFF8ULL;
+        CHECK(linux_fd_write_plan(LINUX_EPOLL_CTL, a).refuse == -LINUX_EFAULT,
+              "epoll_ctl MOD event span past the user max is EFAULT");
+
+        a[0] = 3; a[1] = 0x00007FFFFFFFE800ULL; a[2] = 4;
+        out = linux_fd_reply_plan(LINUX_EPOLL_PWAIT, a);
+        CHECK(out.refuse == 0 && out.dst == a[1] && out.len == 4 * 12 &&
+              out.aux == 4 * 12 && out.kind == LINUX_STAGE_RAW,
+              "epoll_pwait stages maxevents*12 output bytes verbatim");
+        a[2] = 128;
+        out = linux_fd_reply_plan(LINUX_EPOLL_PWAIT, a);
+        CHECK(out.refuse == 0 && out.len == 16 * 12,
+              "epoll_pwait clamps maxevents to 16 at the first trap");
+        a[2] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_EPOLL_PWAIT, a).refuse == -LINUX_EINVAL,
+              "epoll_pwait maxevents 0 is EINVAL");
+        a[2] = 4; a[1] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_EPOLL_PWAIT, a).refuse == -LINUX_EFAULT,
+              "epoll_pwait with a NULL events buffer is EFAULT");
+    }
+    CHECK(linux_reply_shape_ok(LINUX_EPOLL_PWAIT, 2, 2 * 12) &&
+          linux_reply_shape_ok(LINUX_EPOLL_PWAIT, 0, 0) &&
+          linux_reply_zero_ok(LINUX_EPOLL_PWAIT),
+          "epoll_pwait accepts ret == n/12 and a zero-event success");
+    CHECK(!linux_reply_shape_ok(LINUX_EPOLL_PWAIT, 2, 3) &&
+          !linux_reply_shape_ok(LINUX_EPOLL_PWAIT, 3, 2 * 12) &&
+          !linux_reply_shape_ok(LINUX_EPOLL_PWAIT, 17, 17 * 12),
+          "epoll_pwait refuses a non-12-byte payload, ret mismatch or >16 events");
+
     /* ═══ E7 increment 12 (the reply payload, §10.13's step 3): the copy-IN ═
      * The reply half of the fd class's byte crossing — §10.10's named
      * gap closing. Three pure pieces, each with the branches a boot can

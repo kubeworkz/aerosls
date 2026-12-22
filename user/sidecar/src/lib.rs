@@ -70,6 +70,7 @@ pub mod e7_firstuser;
 pub mod e7_go_gate;
 pub mod e7_group_ckpt;
 pub mod e7_futex_probe;
+pub mod e7_epoll_probe;
 pub mod e7_openat_probe;
 pub mod e7_probe;
 pub mod e7_thread_probe;

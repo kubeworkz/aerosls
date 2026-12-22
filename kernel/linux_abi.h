@@ -386,6 +386,17 @@ int linux_user_copy_out(uint8_t *dst, uint64_t root, uint64_t va, uint32_t n);
 #define LINUX_POLLFD_BYTES 8u       /* struct pollfd: fd, events, revents  */
 #define LINUX_POLL_PAYLOAD_BYTES (LINUX_POLL_MAX_FDS * LINUX_POLLFD_BYTES)
 
+/* E7 increment 52 — epoll/eventfd event source and blocking wait. epoll_ctl
+ * ADD/MOD copies one packed 12-byte struct epoll_event { u32 events; u64 data }
+ * in; epoll_pwait writes up to 16 such events out. */
+#define LINUX_EPOLL_CTL 233u
+#define LINUX_EPOLL_PWAIT 281u
+#define LINUX_EVENTFD2 290u
+#define LINUX_EPOLL_CREATE1 291u
+#define LINUX_EPOLL_EVENT_BYTES 12u
+#define LINUX_EPOLL_MAX_EVENTS 16u
+#define LINUX_EPOLL_PAYLOAD_BYTES (LINUX_EPOLL_MAX_EVENTS * LINUX_EPOLL_EVENT_BYTES)
+
 /* ─── M1 — the Linux network bridge ───────────────────────────────────────
  * The eight x86-64 numbers the M1 gate names. Their semantics are NOT
  * re-implemented here: the sidecar owns the fd table and the SocketOps

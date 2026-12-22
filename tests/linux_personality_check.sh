@@ -142,6 +142,11 @@ LFC=kernel/linux_futex.c
 LFHUT=tests/linux_futex_host_test.c
 LFP=user/sidecar/fixtures/e7_futex_probe.S
 LFCK=tests/linux_futex_probe_check.sh
+# AM (increment 52, epoll event source and blocking wait): the Linux ABI plans,
+# the sidecar eventfd/epoll implementation, the host test, and the live probe.
+E52P=user/sidecar/fixtures/e7_epoll_probe.S
+E52R=user/sidecar/src/e7_epoll_probe.rs
+E52CK=tests/linux_epoll_probe_check.sh
 
 # ─── B. The sibling per-CPU block, at the offsets the asm addresses ────────
 # The struct side is pinned by static asserts (a C reorder is a BUILD
@@ -526,7 +531,7 @@ if grep -qF 'const E_BADF: i32 = -2;' "$LRS" && \
    grep -qF 'None => Answer::Reply(0, E_BADF),' "$LRS" && \
    grep -qF 'fds: [FdSlot; LINUX_MAX_FDS],' "$LRS" && \
    grep -qF 't.fds = [FdSlot { used: false, kind: 0, vfs_fd: 0, flags: 0,' "$LRS" && \
-   grep -qF 'members: 0, sum: 0xFFFF_FFFF, sum_len: 0, off: 0 };' "$LRS" && \
+   grep -qF 'ev_count: 0, reg_events: [0; LINUX_MAX_FDS],' "$LRS" && \
    grep -qF 't.fds.iter_mut().take(3)' "$LRS"; then
     ok "M5. the sidecar's fd table exists per task (console slots plus step 4's File kind carrying the VFS fd and flags), is born with console stdio (0/1/2), and an unknown descriptor is EBADF — CAP_EBADF pinned at -2 so §5.7 delivers 9"
 else
@@ -2502,6 +2507,41 @@ if grep -qF '#define LINUX_FUTEX_OP_WAIT_BITSET  9u' "$LFH" && \
     ok "AL. increment 51 pins the futex bitset row: WAIT_BITSET(9)/WAKE_BITSET(10) allowlist with PRIVATE and WAIT_BITSET+CLOCK_REALTIME, absolute deadline conversion against monotonic/gate-epoch, intersecting-bitset wake collection, dispatcher bitset parsing and EINVAL/ETIMEDOUT arms, process bitset enqueue/log lines, host-test absolute/intersection/zero-bitset clauses, and the live probe's E7FX-BITSET markers with kernel bitset wait/wake lines"
 else
     bad "AL. an increment-51 futex-bitset pin is gone: an op allowlist arm, absolute deadline helper, intersecting-bitset check, dispatcher/process arm, host-test clause, or live probe/check marker"
+fi
+
+# ─── AM. E7 increment 52: epoll eventfd source and blocking wait ──────────
+# The kernel plans epoll_ctl's 12-byte event input and epoll_pwait's capped
+# 12-byte event output; the sidecar owns the eventfd counter, event readiness,
+# blocking wait parking and timeout wake; the live probe proves both halves.
+if grep -qF '#define LINUX_EPOLL_EVENT_BYTES 12u' kernel/linux_abi.h && \
+   grep -qF '#define LINUX_EPOLL_MAX_EVENTS 16u' kernel/linux_abi.h && \
+   grep -qF 'if (num == LINUX_EPOLL_CTL) {' kernel/linux_abi.c && \
+   grep -qF 'if (args[1] != 1 && args[1] != 3) return p;' kernel/linux_abi.c && \
+   grep -qF 'if (num == LINUX_EPOLL_PWAIT) return 1;' kernel/linux_abi.c && \
+   grep -qF 'ret == (uint64_t)(n / LINUX_EPOLL_EVENT_BYTES)' kernel/linux_abi.c && \
+   grep -qF 'ret <= LINUX_EPOLL_MAX_EVENTS' kernel/linux_abi.c && \
+   grep -qF 'fn epoll_scan(' "$LINUXRS" && \
+   grep -qF 'fn eventfd_write_answer(' "$LINUXRS" && \
+   grep -qF 'fn eventfd_read_answer(' "$LINUXRS" && \
+   grep -qF 'const PENDING_EPOLL: u8 = 5;' "$LINUXRS" && \
+   grep -qF 'Answer::EpollWait(args[0], maxev,' "$LINUXRS" && \
+   grep -qF 'b" wait (epoll)\n"' "$LINUXRS" && \
+   grep -qF 'b" epoll wake\n"' "$LINUXRS" && \
+   grep -qF 'epoll_ctl ADD copies one 12-byte packed epoll_event in' "$PHUT" && \
+   grep -qF 'epoll_pwait stages maxevents*12 output bytes verbatim' "$PHUT" && \
+   grep -qF 'epoll_pwait accepts ret == n/12 and a zero-event success' "$PHUT" && \
+   grep -qF 'E7EP-READY-OK' "$E52P" && \
+   grep -qF 'E7EP-TIMEOUT-OK' "$E52P" && \
+   grep -qF 'mov     $290, %eax' "$E52P" && \
+   grep -qF 'mov     $281, %eax' "$E52P" && \
+   grep -qF 'E7EP-READY-OK' "$E52CK" && \
+   grep -qF 'E7EP-TIMEOUT-OK' "$E52CK" && \
+   grep -qF 'wait (epoll)' "$E52CK" && \
+   grep -qF 'pub mod e7_epoll_probe;' user/sidecar/src/lib.rs && \
+   grep -qF 'crate::e7_epoll_probe::spawn' user/sidecar/src/entry.rs; then
+    ok "AM. increment 52 pins the epoll event source and blocking wait: kernel epoll_ctl 12-byte input and epoll_pwait capped event output plans/shape/zero rule, sidecar eventfd counter read/write, eventfd readiness scan, parked PENDING_EPOLL wait and timeout wake, host-test plan/shape clauses, and the live probe's E7EP-READY/E7EP-TIMEOUT markers with wait/epoll wake lines"
+else
+    bad "AM. an increment-52 epoll pin is gone: a plan/shape/zero rule, eventfd read/write, epoll scan, parked wait/wake, host-test clause, or live probe/check marker"
 fi
 
 echo
