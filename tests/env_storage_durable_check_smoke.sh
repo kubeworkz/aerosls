@@ -275,16 +275,16 @@ fi
 
 # ── The S10 ceiling (always runs) ─────────────────────────────────────────
 # S10 is the clause that keeps the SYS_SLS_ numbers honest: the highest number
-# must stay 332, so a new verb cannot take a number without claiming it. It
+# must stay 333, so a new verb cannot take a number without claiming it. It
 # now prints an ok line when it holds, and this tooth proves that line cannot
 # turn green over a real change — one define past the ceiling must redden S10
 # by its own name, and the ok line must be gone (not printed beside the FAIL).
 seed "$W/c1"
-printf '#define SYS_SLS_OVERSHOOT 333\n' >> "$W/c1/kernel/syscall_dispatch.h"
+printf '#define SYS_SLS_OVERSHOOT 334\n' >> "$W/c1/kernel/syscall_dispatch.h"
 out="$(bash "$GUARD" "$W/c1" 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL: S10\." && \
    ! printf '%s\n' "$out" | grep -q "^ok:   S10\."; then
-    echo "ok:   S10. a define past the ceiling (SYS_SLS_OVERSHOOT 333) reddens S10 by name — the ok line cannot turn green over it"
+    echo "ok:   S10. a define past the ceiling (SYS_SLS_OVERSHOOT 334) reddens S10 by name — the ok line cannot turn green over it"
     passed=$((passed + 1))
 else
     echo "FAIL: S10. a define past the ceiling did NOT bite narrowly — exit $rc (want 1 with 'FAIL: S10.' and no 'ok:   S10.')"
