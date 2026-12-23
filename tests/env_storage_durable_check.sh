@@ -448,13 +448,19 @@ source_clauses() {
     # define, the rtc_get_unix() case, and kabi's SYS_WALL_SECS are present
     # (S10o-S10q assert the wiring). It moved from 330 when the App-Bundles
     # numbers merged so the two numbers would not collide.
+    #
+    # 333 = P1-E's async SIGCHLD wake (SYS_SLS_LINUX_SIG_FUTEX): process.h's
+    # define and syscall_dispatch.c's case are present (S10r asserts the
+    # dispatch half). It landed without this ceiling moving, so the guard
+    # went red against correct code — the same late bump earlier numbers
+    # each cost once.
     local highest
     highest=$(grep -rhoE '#define SYS_SLS_[A-Z_]+ +[0-9]+' "$ROOT/kernel"/*.h "$ROOT/net"/*.h 2>/dev/null \
               | awk '{print $3}' | sort -n | tail -1)
-    if [ "${highest:-0}" -eq 332 ]; then
-        ok "S10. the highest SYS_SLS_ number is 332 and every number up to it is claimed once (P1B's four 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331, wall clock 332) — the dispatch cases S10b-S10q below prove they are wired, not just defined"
+    if [ "${highest:-0}" -eq 333 ]; then
+        ok "S10. the highest SYS_SLS_ number is 333 and every number up to it is claimed once (P1B's four 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331, wall clock 332, P1-E async SIGCHLD 333) — the dispatch cases S10b-S10r below prove they are wired, not just defined"
     else
-        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 332 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331, wall clock 332) — a collision or an unwired define"
+        bad "S10. the highest SYS_SLS_ number is ${highest:-none}, expected 333 (P1B's four: 323-326, P3 inc.1's 327, E7 inc.2's 328, E7 inc.24's 329, A1b/A1c's 330, A2's 331, wall clock 332, P1-E async SIGCHLD 333) — a collision or an unwired define"
     fi
     has "$DISP" "case SYS_SLS_ENV_STORAGE_WRITE:" || \
         bad "S10b. syscall_dispatch has no SYS_SLS_ENV_STORAGE_WRITE case — the server's write-through would never reach the kernel"
@@ -488,6 +494,10 @@ source_clauses() {
         bad "S10p. syscall_dispatch has no SYS_SLS_WALL_SECS case — 332 would fall into default and the shell's date would have no wall clock"
     has "$K" "const SYS_WALL_SECS: u64 = 332;" || \
         bad "S10q. kabi's SYS_WALL_SECS is not 332 — the Rust side would call a different number than the kernel dispatches"
+    has "$ROOT/kernel/process.h" "#define SYS_SLS_LINUX_SIG_FUTEX    333" \
+        bad "S10r. process.h does not define SYS_SLS_LINUX_SIG_FUTEX as 333 — the ceiling above names a number the kernel no longer publishes"
+    has "$DISP" "case SYS_SLS_LINUX_SIG_FUTEX:" \
+        bad "S10r. syscall_dispatch has no SYS_SLS_LINUX_SIG_FUTEX case — 333 would fall into default and async SIGCHLD could never wake a futex-blocked parent"
 
     # ── S11. the real kernel module, executed here ─────────────────────────
     local HT="$ROOT/tests/env_storage_host_test.c"
