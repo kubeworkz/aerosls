@@ -780,6 +780,35 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                  * (linux_fork_process stamps parent_pid = parent->tgid). */
                 if (num == LINUX_GETPPID)
                     return (uint64_t)cur->parent_pid;
+                /* Increment 59: arch_prctl(ARCH_GET_FS) reads this task's
+                 * own fs_base and writes it little-endian to args[1]. The
+                 * value lives in the descriptor, so no sidecar round trip
+                 * can answer it; a NULL or non-writable pointer is EFAULT
+                 * before any byte is written. SET_GS/GET_GS stay ENOSYS
+                 * (no GSR in this kernel) on the sidecar's default arm. */
+                if (linux_arch_prctl_is_get_fs(num, largs[0])) {
+                    uint8_t fb[8];
+                    uint64_t base = cur->fs_base;
+                    if (largs[1] == 0) {
+                        kernel_serial_printf(
+                            "[E7] arch_prctl GET_FS: TID %u NULL pointer refused "
+                            "(EFAULT)\n", cur->tid);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    for (int bi = 0; bi < 8; bi++)
+                        fb[bi] = (uint8_t)((base >> (8 * bi)) & 0xFFu);
+                    if (linux_user_copy_in(fb, cur->cr3, largs[1], 8) != 0) {
+                        kernel_serial_printf(
+                            "[E7] arch_prctl GET_FS at 0x%lx refused: unmapped "
+                            "or non-user span (EFAULT)\n",
+                            (unsigned long)largs[1]);
+                        return (uint64_t)(int64_t)(-LINUX_EFAULT);
+                    }
+                    kernel_serial_printf(
+                        "[E7] arch_prctl GET_FS: TID %u base=0x%lx\n",
+                        cur->tid, (unsigned long)base);
+                    return 0;
+                }
                 /* P1-E: fork/vfork are kernel-local process creation. The
                  * child is born with a copied address space and returns 0
                  * from this same RIP; the parent receives the child pid in

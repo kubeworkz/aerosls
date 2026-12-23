@@ -280,6 +280,12 @@ int main(void)
               linux_arch_prctl_is_set_fs(LINUX_ARCH_PRCTL, 0xDEAD) == 0,
           "a cmd-shaped argument under another number, or a cmd word under no\n"
           "      real cmd, never stages a write — the predicate needs BOTH words");
+    CHECK(linux_arch_prctl_is_get_fs(LINUX_ARCH_PRCTL, LINUX_ARCH_GET_FS) == 1 &&
+              linux_arch_prctl_is_get_fs(LINUX_ARCH_PRCTL, LINUX_ARCH_SET_FS) == 0 &&
+              linux_arch_prctl_is_get_fs(LINUX_ARCH_PRCTL, LINUX_ARCH_SET_GS) == 0 &&
+              linux_arch_prctl_is_get_fs(218, LINUX_ARCH_GET_FS) == 0,
+          "ARCH_GET_FS is answered by the kernel-local predicate (158+0x1003 only):\n"
+          "      SET_FS stays on the sidecar grant pair and SET_GS/other numbers miss");
 
     /* ═══ E7 increment 5 (the fd class): the kernel copy ═════════════════
      * The byte crossing §5.6's read/write row names — "the copy's bulk

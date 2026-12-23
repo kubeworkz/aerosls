@@ -342,6 +342,11 @@ int linux_arch_prctl_is_set_fs(uint64_t num, uint64_t cmd)
     return num == LINUX_ARCH_PRCTL && cmd == LINUX_ARCH_SET_FS;
 }
 
+int linux_arch_prctl_is_get_fs(uint64_t num, uint64_t cmd)
+{
+    return num == LINUX_ARCH_PRCTL && cmd == LINUX_ARCH_GET_FS;
+}
+
 /* M1 sendto destination: the first trap copies the caller's 16 bytes here;
  * this pure decoder owns the byte-order transform. The family is host order
  * (Linux's sockaddr_in contract), while the port and address are network

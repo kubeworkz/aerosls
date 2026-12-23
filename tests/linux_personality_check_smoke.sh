@@ -1601,6 +1601,12 @@ seed "$W/t184"
 sed -i '/^    linux_futex_pi_owner_died(pd);$/d' "$W/t184/kernel/process.c"
 tooth futex-pi-owner-death-unhandled AS "exit glue no longer calls linux_futex_pi_owner_died" "$W/t184"
 
+# t185: ARCH_GET_FS's kernel-local predicate stops matching, so the syscall
+# falls through to the sidecar's ENOSYS and the probe never gets its base back.
+seed "$W/t185"
+sed -i 's/cmd == LINUX_ARCH_GET_FS;/cmd == 0xDEAD;/' "$W/t185/kernel/linux_abi.c"
+tooth arch-prctl-get-fs-refused AT "GET_FS predicate no longer matches 0x1003" "$W/t185"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

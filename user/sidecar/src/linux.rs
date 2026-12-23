@@ -1506,8 +1506,9 @@ fn answer(
          * commented as twins): GRANT `SET_FS` (0x1002) only for a
          * user-canonical address; a bad address is E_INVAL (a bad VALUE,
          * not an unimplemented command); SET_GS has no GSR in this kernel,
-         * GET_FS/GET_GS return a value only the kernel's field holds (and
-         * are not in the census), any other cmd word is ENOSYS. The kernel
+         * GET_GS returns a value only the kernel's field holds (and is not
+         * in the census), GET_FS is intercepted kernel-local since increment
+         * 59 (this arm is only its fallback), any other cmd word is ENOSYS. The kernel
          * re-checks canonicality at the wrmsr — the grant says WHETHER, the
          * mechanism still refuses a value it cannot write. */
         158 => match (args[0], args[1]) {

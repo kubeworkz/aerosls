@@ -202,10 +202,8 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
 #define LINUX_ARCH_SET_GS     0x1001u        /* no GSR in this kernel:
                                                 the sidecar always
                                                 answers it ENOSYS       */
-#define LINUX_ARCH_GET_FS     0x1003u        /* the value lives in the
-                                                kernel's field — this
-                                                sidecar cannot answer
-                                                (not in the census)    */
+#define LINUX_ARCH_GET_FS     0x1003u        /* reads fs_base kernel-local
+                                                into the user pointer   */
 #define LINUX_USER_ADDR_MAX   0x00007FFFFFFFFFFFULL
 
 /* ─── E7 increment 19: the time source across the seam ────────────────────
@@ -299,6 +297,9 @@ int linux_fs_addr_is_user_canonical(uint64_t addr);
  * BOTH ends of the stage/apply seam (first trap stages, resume arm
  * applies), so the two ends can never disagree about what got staged. */
 int linux_arch_prctl_is_set_fs(uint64_t num, uint64_t cmd);
+/* Increment 59: ARCH_GET_FS is answered kernel-local from the descriptor's
+ * fs_base (the sidecar has no GSR and cannot see the field). */
+int linux_arch_prctl_is_get_fs(uint64_t num, uint64_t cmd);
 
 /* ─── E7 increment 5 (the fd class) — the kernel copy ─────────────────────
  * The one fd-class byte crossing §5.6's row names: write(2)'s buffer lives

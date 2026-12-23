@@ -64,6 +64,7 @@
  *   E7FX-WAKE-OP-OK   WAKE_OP woke a parked waiter and updated the second word
  *   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
  *   E7FX-OWNER-DIED-OK  a dying PI owner handed the word to its waiter with OWNER_DIED
+ *   E7FX-GETFS-OK     arch_prctl(ARCH_GET_FS) returned the set base and refused NULL
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -534,6 +535,41 @@ _start:
     mov     $.Lownerdied_ok_end-.Lownerdied_ok, %edx
     mov     $1, %eax
     syscall
+    /* ── Phase 8 (increment 59): arch_prctl(ARCH_GET_FS) ─────────────── */
+    mov     %r12, %rsi                /* set FS to this task's data base */
+    mov     $0x1002, %edi             /* ARCH_SET_FS */
+    mov     $158, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lfail
+    sub     $16, %rsp
+    movq    $0, (%rsp)
+    lea     (%rsp), %rsi
+    mov     $0x1003, %edi             /* ARCH_GET_FS */
+    mov     $158, %eax
+    syscall
+    test    %rax, %rax
+    jnz     .Lgetfs_bad
+    mov     (%rsp), %rax
+    cmp     %r12, %rax
+    jne     .Lgetfs_bad
+    xor     %esi, %esi                /* NULL pointer must be -EFAULT */
+    mov     $0x1003, %edi
+    mov     $158, %eax
+    syscall
+    cmp     $-14, %rax
+    jne     .Lgetfs_bad
+    add     $16, %rsp
+    lea     .Lgetfs_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lgetfs_ok_end-.Lgetfs_ok, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lgetfs_done
+.Lgetfs_bad:
+    add     $16, %rsp
+    jmp     .Lfail
+.Lgetfs_done:
     /* The child already exited: print the final marker and leave. */
     lea     .Lok(%rip), %rsi
     mov     $1, %edi
@@ -820,6 +856,9 @@ _start:
 .Lownerdied_ok:
     .ascii  "E7FX-OWNER-DIED-OK\n"
 .Lownerdied_ok_end:
+.Lgetfs_ok:
+    .ascii  "E7FX-GETFS-OK\n"
+.Lgetfs_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

@@ -2688,6 +2688,24 @@ else
     bad "AS. an increment-58 PI owner-death pin is gone: the exit-glue call, dead-owner recovery, scan/handoff line, process.h declaration, host check, or live marker/line"
 fi
 
+# --- AT. E7 increment 59: arch_prctl ARCH_GET_FS ------------------------
+if grep -qF 'int linux_arch_prctl_is_get_fs(uint64_t num, uint64_t cmd);' "$LABH" &&\
+   grep -qF 'return num == LINUX_ARCH_PRCTL && cmd == LINUX_ARCH_GET_FS;' "$LABC" &&\
+   grep -qF 'if (linux_arch_prctl_is_get_fs(num, largs[0])) {' "$DISP" &&\
+   grep -qF '[E7] arch_prctl GET_FS: TID %u base=0x%lx\n' "$DISP" &&\
+   grep -qF '[E7] arch_prctl GET_FS at 0x%lx refused: unmapped ' "$DISP" &&\
+   grep -qF 'ARCH_GET_FS is answered by the kernel-local predicate' "$PHUT" &&\
+   grep -qF 'E7FX-GETFS-OK' "$LFP" &&\
+   grep -qF 'mov     $0x1003, %edi' "$LFP" &&\
+   grep -qF 'cmp     $-14, %rax' "$LFP" &&\
+   grep -qF 'E7FX-GETFS-OK' "$LFCK" &&\
+   grep -qF 'arch_prctl GET_FS: TID [0-9]+ base=0x[0-9a-f]+' "$LFCK" &&\
+   grep -qF 'NULL pointer refused' "$LFCK"; then
+    ok "AT. increment 59 pins kernel-local ARCH_GET_FS: predicate declaration/definition, dispatcher GET_FS arm with base and EFAULT refusal logs, host predicate check, fixture E7FX-GETFS-OK with -EFAULT check, and the live check lines"
+else
+    bad "AT. an increment-59 ARCH_GET_FS pin is gone: predicate, dispatcher arm/log, host check, fixture marker or live check line"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"
