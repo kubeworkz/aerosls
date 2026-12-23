@@ -30,23 +30,25 @@ BAK="$(mktemp)"
 fails=0
 
 cleanup() {
-    [ -f "$BAK" ] && cp "$BAK" "$HDR"
+    [ -f "$BAK" ] && cp -p "$BAK" "$HDR"
     rm -f "$BAK" "$TOOTH"
 }
 trap cleanup EXIT
 
-cp "$HDR" "$BAK"
+# Preserve the header mtime across backup and restore: the stale-binary guard
+# treats a tracked source newer than my_sls_kernel.bin as a stale build.
+cp -p "$HDR" "$BAK"
 
 # ─── Tooth 1: lower the shared floor below 4 frames ────────────────────────
 sed -i 's/^#define KERNEL_STACK_PAGES 4u/#define KERNEL_STACK_PAGES 2u/' "$HDR"
 if cmp -s "$HDR" "$BAK"; then
     echo "TOOTH FAIL header-shrink — the mutation did not apply (header text changed?)"
-    cp "$BAK" "$HDR"
+    cp -p "$BAK" "$HDR"
     fails=$((fails + 1))
 else
     out="$(bash "$guard" 2>&1)"
     rc=$?
-    cp "$BAK" "$HDR"
+    cp -p "$BAK" "$HDR"
     if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -qF "KERNEL_STACK_PAGES is '2'"; then
         echo "TOOTH OK   header-shrink — guard failed on KERNEL_STACK_PAGES=2"
     else
