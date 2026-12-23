@@ -397,7 +397,8 @@ static void nested_ring3_prep(struct ProcessDescriptor* spawner,
 
 // ─── process_create ───────────────────────────────────────────────────────────
 // ─── alloc_proc_syscall_stack ─────────────────────────────────────────────────
-// The per-process 8 KiB kernel syscall stack: TWO CONTIGUOUS frames. Historical
+// The per-process kernel syscall stack: PROC_SYSCALL_STACK_PAGES contiguous
+// frames (16 KiB). Historical
 // bug (fixed live, Phase 1.5 immediate wake): the per-process stack replaced
 // the fixed 8 KiB boot stack but was allocated as a SINGLE frame while still
 // addressed as 8192 bytes — syscall_stack_top = frame + 8192 - 8 — so the top
@@ -428,9 +429,10 @@ static void nested_ring3_prep(struct ProcessDescriptor* spawner,
 // charges the whole run in one step, and cannot half-allocate. Returns the
 // stack TOP, or 0.
 uint64_t alloc_proc_syscall_stack(uint32_t partition_id) {
-    uint64_t base = allocate_contiguous_frames_for_partition(partition_id, 2, 1);
+    uint64_t base = allocate_contiguous_frames_for_partition(
+        partition_id, PROC_SYSCALL_STACK_PAGES, 1);
     if (!base) return 0;
-    return base + 8192 - 8;
+    return base + PROC_SYSCALL_STACK_BYTES - 8;
 }
 
 uint32_t process_create(struct ProcCreateRequest* req) {
@@ -554,8 +556,8 @@ uint32_t process_create(struct ProcCreateRequest* req) {
                                 // sidecar creator; a reused slot must not inherit it
     pd->waiting_chan    = CAP_NONE;  // Phase 1.5: not parked on any channel
 
-    // Seed Kernel Phase 1 (two-party): a DEDICATED 8 KiB kernel syscall stack
-    // (TWO contiguous frames — see alloc_proc_syscall_stack; a single frame
+    // Seed Kernel Phase 1 (two-party): a DEDICATED 16 KiB kernel syscall stack
+    // (PROC_SYSCALL_STACK_PAGES contiguous frames — see alloc_proc_syscall_stack; a single frame
     // addressed as 8 KiB left the top half in an unallocated frame the pool
     // handed out, corrupting live syscall stacks). The shared fixed stack
     // sits directly above proc_table in .bss, so a nested spawn's child
@@ -721,8 +723,8 @@ static uint32_t program_spawn_common(const char* object_name, uint32_t owner_uid
                                    // previous occupant's resume/teardown state
                                    // (has_ring3_ctx is re-set below for async)
 
-    // Seed Kernel Phase 1 (two-party): a DEDICATED 8 KiB kernel syscall stack
-    // (TWO contiguous frames — see alloc_proc_syscall_stack) — see
+    // Seed Kernel Phase 1 (two-party): a DEDICATED 16 KiB kernel syscall stack
+    // (PROC_SYSCALL_STACK_PAGES contiguous frames — see alloc_proc_syscall_stack) — see
     // process_create() for why the shared fixed stack is unsafe for nesting.
     uint64_t sstop = alloc_proc_syscall_stack(spawn_partition_id);
     if (!sstop) {
@@ -833,21 +835,21 @@ uint32_t program_spawn_nb_held(const char* object_name, uint32_t owner_uid) {
 }
 
 // ─── proc_free_syscall_stack (Phase 2 teardown) ──────────────────────────────
-// Returns the process's two contiguous syscall-stack frames to the frame
-// pool. Called AFTER the process has stopped using the stack: process_exit()
-// invokes it inside the exit syscall, with execution about to switch to the
-// kernel's / the parent's / the next process's stack — the freed frames are
-// physically intact until that switch and nothing can reallocate them in
-// between (single CPU, IF=0 inside the syscall), so this is safe even
-// though the exit path itself is still running on them. The lower frame is
-// recovered from syscall_stack_top (top = lower + 8192 - 8, the
+// Returns the process's contiguous syscall-stack frames to the frame pool.
+// Called AFTER the process has stopped using the stack: process_exit() invokes
+// it inside the exit syscall, with execution about to switch to the kernel's /
+// the parent's / the next process's stack — the freed frames are physically
+// intact until that switch and nothing can reallocate them in between (single
+// CPU, IF=0 inside the syscall), so this is safe even though the exit path
+// itself is still running on them. The lower frame is recovered from
+// syscall_stack_top (top = lower + PROC_SYSCALL_STACK_BYTES - 8, the
 // alloc_proc_syscall_stack convention). Freeing uses frame_pool_frame_owner()
 // so the partition that was charged at allocation is the one decremented. */
 static void proc_free_syscall_stack(struct ProcessDescriptor* pd) {
     uint64_t top = pd->syscall_stack_top;
     if (top == 0) return;
-    uint64_t lower = top - 8192 + 8;
-    for (int f = 0; f < 2; f++) {
+    uint64_t lower = top - PROC_SYSCALL_STACK_BYTES + 8;
+    for (uint64_t f = 0; f < PROC_SYSCALL_STACK_PAGES; f++) {
         uint64_t addr = lower + (uint64_t)f * 4096;
         /* No machine-owned guard here, deliberately: these frames came
          * from alloc_proc_syscall_stack(), i.e. from the pool allocator,
@@ -867,7 +869,7 @@ static void proc_free_syscall_stack(struct ProcessDescriptor* pd) {
  * Go's newosproc expects clone to create a schedulable peer in the SAME
  * address space, not a process: no page-table clone, no sidecar request, no
  * new LinuxTask row. The child is born SUSPENDED with a synthetic ring-3
- * context and a fresh 8 KiB syscall stack, joins the caller's group, and
+ * context and a fresh 16 KiB syscall stack, joins the caller's group, and
  * returns the child's TID to the caller. Everything shared stays the
  * group's; only fs_base, the context, the stack and the trap state are the
  * child's own. Called with the caller's trap frame captured and interrupts

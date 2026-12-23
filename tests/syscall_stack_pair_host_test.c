@@ -5,8 +5,9 @@
  * reimplementation of either.
  *
  * ─── The bug this exists to prevent from returning ─────────────────────────
- * Every process needs an 8 KiB kernel syscall stack, which is TWO CONTIGUOUS
- * frames. The function obtained them by calling the single-frame allocator
+ * Every process needs a contiguous kernel syscall stack (now 4 frames / 16 KiB;
+ * this test originally guarded the 2-frame / 8 KiB pair). The function obtained
+ * them by calling the single-frame allocator
  * twice and trusting the result to be adjacent, on the stated reasoning that
  * "the frame pool is first-fit ASCENDING and the kernel is single-threaded, so
  * two consecutive allocs return adjacent frames; if they don't (defensive),
@@ -236,38 +237,39 @@ int main(void) {
     uint64_t top = alloc_proc_syscall_stack(PART_TENANT);
     CHECK(top != 0,
           "scenario 2: alloc_proc_syscall_stack() SUCCEEDS in the wedge geometry");
-    uint64_t lower = top - 8192ULL + 8ULL;
-    CHECK(((top + 8ULL) % 8192ULL) == 0ULL && (lower % 4096ULL) == 0ULL,
-          "scenario 2: the returned top is one 8-byte slot below an 8 KiB boundary and the pair's lower frame is page-aligned "
+    uint64_t lower = top - PROC_SYSCALL_STACK_BYTES + 8ULL;
+    CHECK(((top + 8ULL) % PROC_SYSCALL_STACK_BYTES) == 0ULL && (lower % 4096ULL) == 0ULL,
+          "scenario 2: the returned top is one 8-byte slot below a stack-size boundary and the run's lower frame is page-aligned "
           "(the alloc_proc_syscall_stack convention)");
     CHECK((lower / 4096ULL) >= B_ABOVE,
           "scenario 2: the pair sits OUTSIDE the reserved block (nothing reserved was handed out)");
-    CHECK(frame_pool_frame_owner(lower / 4096ULL) == PART_TENANT,
-          "scenario 2: the lower frame is owner-tagged to the partition that asked");
-    CHECK(frame_pool_frame_owner(lower / 4096ULL + 1ULL) == PART_TENANT,
-          "scenario 2: the upper frame is owner-tagged too — both halves, not just the first");
-    CHECK(partition_get_frame_usage(PART_TENANT) == 2ULL,
-          "scenario 2: exactly TWO frames were charged for an 8 KiB stack");
+    for (uint64_t q = 0; q < PROC_SYSCALL_STACK_PAGES; q++)
+        CHECK(frame_pool_frame_owner(lower / 4096ULL + q) == PART_TENANT,
+              "scenario 2: every stack frame is owner-tagged to the partition that asked");
+    CHECK(partition_get_frame_usage(PART_TENANT) == PROC_SYSCALL_STACK_PAGES,
+          "scenario 2: exactly PROC_SYSCALL_STACK_PAGES frames were charged for the stack");
 
     /* Contiguity is the whole point, so prove it from the pool's side as well:
      * the two frames must be one run. If the upper half had never been marked
      * allocated, the next single-frame allocation would return it. */
     void* probe = allocate_physical_ram_frame_for_partition(PART_TENANT);
-    CHECK(probe != (void*)(uintptr_t)(lower + 4096ULL),
-          "scenario 2: the upper frame is genuinely allocated — the next single allocation does not reuse it "
+    CHECK(probe != (void*)(uintptr_t)(lower + 4096ULL) &&
+          probe != (void*)(uintptr_t)(lower + (PROC_SYSCALL_STACK_PAGES - 1ULL) * 4096ULL),
+          "scenario 2: the upper frames are genuinely allocated — the next single allocation does not reuse one "
           "(the historical half-a-stack bug)");
     free_physical_ram_frame_for_partition(probe, PART_TENANT);
 
     /* ── Scenario 3: a second stack is a disjoint pair ────────────────────── */
     uint64_t top2 = alloc_proc_syscall_stack(PART_TENANT);
     CHECK(top2 != 0 && top2 != top,
-          "scenario 3: a second syscall stack gets a different pair (the first was not handed out twice)");
-    uint64_t lower2 = top2 - 8192ULL + 8ULL;
+          "scenario 3: a second syscall stack gets a different run (the first was not handed out twice)");
+    uint64_t lower2 = top2 - PROC_SYSCALL_STACK_BYTES + 8ULL;
     uint64_t lo1 = lower / 4096ULL, lo2 = lower2 / 4096ULL;
-    CHECK(lo2 + 1 < lo1 || lo2 > lo1 + 1,
+    CHECK(lo2 + PROC_SYSCALL_STACK_PAGES <= lo1 ||
+          lo2 >= lo1 + PROC_SYSCALL_STACK_PAGES,
           "scenario 3: the two stacks' frame ranges are disjoint");
-    CHECK(partition_get_frame_usage(PART_TENANT) == 4ULL,
-          "scenario 3: two stacks, four frames charged");
+    CHECK(partition_get_frame_usage(PART_TENANT) == 2ULL * PROC_SYSCALL_STACK_PAGES,
+          "scenario 3: two stacks, twice the stack frame count charged");
 
     /* ── Scenario 4: the teardown release path balances the books ──────────
      * proc_free_syscall_stack() frees each half with frame_pool_frame_owner()
@@ -276,8 +278,8 @@ int main(void) {
      * frames) would leak while looking correct. */
     struct { uint64_t lo; } pairs[2] = { { lo1 }, { lo2 } };
     for (int p = 0; p < 2; p++) {
-        for (int f = 0; f < 2; f++) {
-            uint64_t addr = (pairs[p].lo + (uint64_t)f) * 4096ULL;
+        for (uint64_t f = 0; f < PROC_SYSCALL_STACK_PAGES; f++) {
+            uint64_t addr = (pairs[p].lo + f) * 4096ULL;
             free_physical_ram_frame_for_partition((void*)(uintptr_t)addr,
                                                  frame_pool_frame_owner(addr / 4096ULL));
         }

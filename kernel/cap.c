@@ -4258,8 +4258,8 @@ int cap_create_sidecar_in_personality(uint32_t parent_pid,
     /* The async child runs through the scheduler, which iretq's from the
      * synthetic ring3_ctx frame and repoints [gs:8] (per_cpu_data.kernel_rsp)
      * at the child's OWN syscall stack on every switch — the child must
-     * have BOTH before it can be scheduled. Allocate the dedicated 8 KiB
-     * syscall stack (two contiguous frames, same as process_create) and
+     * have BOTH before it can be scheduled. Allocate the dedicated 16 KiB
+     * syscall stack (PROC_SYSCALL_STACK_PAGES contiguous frames, same as process_create) and
      * fill the synthetic context exactly like the async spawn path in
      * process.c. Without either, the child's first schedule would iretq
      * from a zeroed frame and its first syscall would push onto the
