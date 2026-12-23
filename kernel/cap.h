@@ -111,12 +111,12 @@
 #define CAP_NONE 0xFFFF   /* "no capability" sentinel (slot index / syscall result) */
 
 /* ─── Limits ──────────────────────────────────────────────────────────────── */
-#define CAP_TABLE_MAX        33    /* == PROC_MAX + kernel ctx table (index 0) */
+#define CAP_TABLE_MAX        65    /* == PROC_MAX + kernel ctx table (index 0) */
 #define CAP_TABLE_ENTRIES    512   /* fd-like index space per process */
 #define CAP_MAP_MAX          64    /* map records per process */
 #define CAP_OBJECT_MAX       1024  /* object table; monotonic, never recycled (Phase 1) */
 #define CAP_HOLDER_MAX       8192  /* holder-pool nodes (slots + queued caps) */
-#define CAP_CHAN_MAX         64    /* channel objects */
+#define CAP_CHAN_MAX         128   /* channel objects */
 #define CHAN_QUEUE_DEPTH     16    /* messages per directional queue */
 #define CHAN_WAIT_MAX_CHANS  8     /* endpoints one k_chan_wait may poll/park on */
 

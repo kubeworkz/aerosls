@@ -4628,9 +4628,9 @@ impl Forward {
     };
 }
 
-/* 16: the boot spawns more than eight Linux probes now, and a forked child
+/* 32: the boot spawns more than sixteen Linux probes now, and a forked child
  * needs a free row for its own registration and wait state. */
-const MAX_LINUX_TASKS: usize = 16;
+const MAX_LINUX_TASKS: usize = 32;
 
 #[allow(static_mut_refs)]   /* single-threaded sidecar, entry-loop confined */
 fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {

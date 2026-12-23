@@ -195,7 +195,7 @@ static uint32_t   cap_chan_recycled[CAP_CHAN_MAX];
 static uint32_t   cap_chan_recycled_n;
 #define CAP_CHAN_NONE 0xFFFFFFFFu
 /* A CapObject's chan_id when it is not a channel yet (or no longer one). The
- * field is uint16_t and CAP_CHAN_MAX is 64, so 0xFFFF cannot collide with a
+ * field is uint16_t and CAP_CHAN_MAX fits well below 0xFFFF, so it cannot collide with a
  * real channel — and it must not default to 0, because channel 0 is a real
  * channel id that a recycled slot can legitimately hand out. */
 #define CAP_OBJ_CHAN_NONE 0xFFFFu

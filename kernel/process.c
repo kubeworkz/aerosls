@@ -1230,7 +1230,12 @@ int linux_fork_process(struct ProcessDescriptor* parent,
     child->ring3_ctx.rflags = 0x202;
     child->ring3_ctx.rsp = child_rsp;
     child->ring3_ctx.ss = 0x1B;
-    child->has_ring3_ctx = 1;
+    /* Not runnable until the group and channel pair exist and the sidecar
+     * has been told: proc_runnable() treats SUSPENDED+has_ring3_ctx as
+     * runnable, so publishing that bit here lets an SMP vCPU schedule the
+     * child out of linux_fork_process before cap_chan_create() has minted
+     * its pair (measured live: syscall forward answered CAP_ERR_REVOKED). */
+    child->has_ring3_ctx = 0;
     child->state = PROC_SUSPENDED;
     child->active = 1;
     proc_count++;
@@ -1278,6 +1283,8 @@ int linux_fork_process(struct ProcessDescriptor* parent,
             parent->tgid, child->pid, child->name,
             (unsigned long)parent_rip, (unsigned long)child_rsp);
     }
+    /* Setup is complete: the child may now be scheduled. */
+    child->has_ring3_ctx = 1;
     *out_pid = child->pid;
     return child->pid ? 0 : -LINUX_EAGAIN;
 }
@@ -1384,7 +1391,10 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
      * CAP_ETABLEFULL — the measured gate-tenant degradation. The slot is
      * SUSPENDED, so publishing it here schedules nothing: it is findable by
      * pid and by the group, exactly as the restore's siblings already are. */
-    child->has_ring3_ctx = 1;
+    /* Hold has_ring3_ctx=0 while the group join and pair mint run: it is
+     * what makes SUSPENDED runnable, and an SMP vCPU must not run the new
+     * thread before its pair exists. Set to 1 at the end of this function. */
+    child->has_ring3_ctx = 0;
     child->state         = PROC_SUSPENDED;
     child->active        = 1;
     proc_count++;
@@ -1471,7 +1481,9 @@ int linux_clone_thread(struct ProcessDescriptor* parent,
     }
 
     /* Active and SUSPENDED since just after the join (above); the resume
-     * shape it returns with is complete by now. */
+     * shape it returns with is complete and the pair exists, so it is
+     * runnable from here. */
+    child->has_ring3_ctx = 1;
     *out_tid = child->tid;
     kernel_serial_printf(
         "[E7] clone: TID %u joins group %u (leader %u) "

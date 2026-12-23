@@ -355,7 +355,7 @@ if grep -aqF 'XSIB-POLL-RET' "$LOG" 2>/dev/null; then
 else
     ok "XSIB-POLL-RET absent, as success requires"
 fi
-xgrp_n="$(grep -acE '^XGRP-TG-OK?$' "$LOG" 2>/dev/null)"
+xgrp_n="$(grep -acE '^XGRP-TG-OK\r?$' "$LOG" 2>/dev/null)"
 xgrp_n="${xgrp_n:-0}"
 if [ "$xgrp_n" -ge 2 ]; then
     ok "XGRP-TG-OK appeared $xgrp_n times — both process-group children entered their SIGALRM handler"
@@ -372,7 +372,7 @@ if grep -aqF 'XGRP-POLL-RET' "$LOG" 2>/dev/null; then
 else
     ok "XGRP-POLL-RET absent, as success requires"
 fi
-xrtq_n="$(grep -acE '^XRTQ-HAND-OK?$' "$LOG" 2>/dev/null)"
+xrtq_n="$(grep -acE '^XRTQ-HAND-OK\r?$' "$LOG" 2>/dev/null)"
 xrtq_n="${xrtq_n:-0}"
 if [ "$xrtq_n" -ge 3 ]; then
     ok "XRTQ-HAND-OK appeared $xrtq_n times — three queued SIGRT 32 instances each entered the handler"
@@ -404,9 +404,9 @@ if grep -aqF 'XRTQ-WAIT-OK' "$LOG" 2>/dev/null; then
 else
     bad "no XRTQ-WAIT-OK: the parent did not reap the real-time queue child cleanly"
 fi
-xstdq_n="$(grep -acE '^XSTDQ-HAND-OK?$' "$LOG" 2>/dev/null)"
+xstdq_n="$(grep -acE '^XSTDQ-HAND-OK\r?$' "$LOG" 2>/dev/null)"
 xstdq_n="${xstdq_n:-0}"
-xstdq_p1="$(grep -acE '^XSTDQ-P1-OK?$' "$LOG" 2>/dev/null)"
+xstdq_p1="$(grep -acE '^XSTDQ-P1-OK\r?$' "$LOG" 2>/dev/null)"
 xstdq_p1="${xstdq_p1:-0}"
 if [ "$xstdq_n" -eq 1 ] && [ "$xstdq_p1" -eq 1 ]    && ! grep -aqF 'XSTDQ-PAYLOAD-BAD' "$LOG" 2>/dev/null; then
     ok "XSTDQ-HAND-OK and XSTDQ-P1-OK each appeared once and XSTDQ-PAYLOAD-BAD absent: two blocked standard sends collapsed to one pending instance and delivered the first si_value"
@@ -460,7 +460,7 @@ sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$LOG" 2>/dev/null)"
 fr_ok="$(grep -acE '^E7FR-OK\r?$' "$LOG" 2>/dev/null)"
 chld_ok="$(grep -acE '^E7CHLD-HANDLER\r?$' "$LOG" 2>/dev/null)"
 chld_futex_ok="$(grep -acE '^E7CHLD-FUTEX-HANDLER\r?$' "$LOG" 2>/dev/null)"
-stdq_done="$(grep -acE '^XSTDQ-DONE-OK?$' "$LOG" 2>/dev/null)"
+stdq_done="$(grep -acE '^XSTDQ-DONE-OK\r?$' "$LOG" 2>/dev/null)"
 nrest="${nrest:-0}"; sigret_ok="${sigret_ok:-0}"; fr_ok="${fr_ok:-0}"
 chld_ok="${chld_ok:-0}"; chld_futex_ok="${chld_futex_ok:-0}"
 expected=$((sigret_ok + fr_ok + chld_ok + chld_futex_ok + stdq_done))

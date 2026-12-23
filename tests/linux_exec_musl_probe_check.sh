@@ -32,8 +32,52 @@ command -v cargo >/dev/null 2>&1 || {
     exit 2
 }
 
+# Every path the temporary build writes: the edited source, the tracked
+# archive + its three stamps, the ISO, the flattened sidecar outputs, and
+# the build marker. Snapshot each one BEFORE the edit (present or absent) so
+# restore() puts the tree back exactly as it was found -- restoring only the
+# source leaves the archive/stamps built from the temporary edit behind, and
+# sidecar_stamp_check.sh then reports stale stamps.
+RESTORE_PATHS=(
+    "$SRC"
+    sidecars.cpio
+    sidecars.cpio.digest
+    sidecars.cpio.sha256
+    sidecars.cpio.stamps
+    sls_operating_system.iso
+    build/selfhost-bootimage.built
+    user/target/x86_64-unknown-none/release/init.bin
+    user/target/x86_64-unknown-none/release/dm.bin
+    user/target/x86_64-unknown-none/release/posix.bin
+    user/target/x86_64-unknown-none/release/ramdisk.bin
+    user/target/x86_64-unknown-none/release/network.bin
+    user/target/x86_64-unknown-none/release/e1000_driver.bin
+    user/target/x86_64-unknown-none/release/wasm.bin
+)
+backup_paths() {
+    local p
+    : > "$WORK/backup.present"
+    for p in "${RESTORE_PATHS[@]}"; do
+        if [ -e "$p" ]; then
+            mkdir -p "$WORK/backup/$(dirname "$p")"
+            cp -p "$p" "$WORK/backup/$p"
+            printf '%s\n' "$p" >> "$WORK/backup.present"
+        fi
+    done
+}
 restore() {
-    if [ -f "$WORK/e7_exec_probe.rs.orig" ]; then
+    set +e
+    local p
+    if [ -f "$WORK/backup.present" ]; then
+        for p in "${RESTORE_PATHS[@]}"; do
+            if grep -qxF "$p" "$WORK/backup.present" && [ -e "$WORK/backup/$p" ]; then
+                mkdir -p "$(dirname "$p")"
+                cp -p "$WORK/backup/$p" "$p"
+            else
+                rm -f "$p"
+            fi
+        done
+    elif [ -f "$WORK/e7_exec_probe.rs.orig" ]; then
         cp "$WORK/e7_exec_probe.rs.orig" "$SRC"
     fi
     rm -f "$LDSO_BIN" "$HELLO_BIN" "$KEEP_PROBE"
@@ -71,6 +115,7 @@ fi
 cp "$WORK/real_ld.so" "$LDSO_BIN"
 cp "$WORK/std_hello" "$HELLO_BIN"
 cp "$SRC" "$WORK/e7_exec_probe.rs.orig"
+backup_paths
 
 python3 - "$SRC" <<'PY'
 import sys

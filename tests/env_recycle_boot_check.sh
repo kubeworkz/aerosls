@@ -32,7 +32,7 @@
 #   3. N cycles of POST /api/partition/{id}/env {index:i} followed by
 #      POST /api/partition/{id}/env/destroy {env_id} all succeed, with the
 #      environment's two sidecars live in the target partition after each
-#      create. N exceeds PROC_MAX (32) and SIDECAR_REGISTRY_MAX (16), and the
+#      create. N exceeds PROC_MAX (64) and SIDECAR_REGISTRY_MAX (16), and the
 #      environment table holds ONE environment at a time, so every cycle after
 #      the first succeeds ONLY if the previous destroy really released the
 #      slots it took: the environment table (MAX_ENVIRONMENTS 8 in init), the
@@ -108,8 +108,8 @@
 #   E5_ISO          path to the ISO to boot             (default sls_operating_system.iso)
 #   E5_BOOT_ENTRY   1-based grub MENU POSITION          (default 3 = the unified entry)
 #   E5_WINDOW_S     seconds to wait for the boot markers (default 180)
-#   E5_CYCLES       create->destroy cycles              (default 34; must exceed
-#                   PROC_MAX 32 and SIDECAR_REGISTRY_MAX 16)
+#   E5_CYCLES       create->destroy cycles              (default 66; must exceed
+#                   PROC_MAX 64 and SIDECAR_REGISTRY_MAX 16)
 #   E5_TOOTH        smokes only: `skip-destroy` withholds every destroy, so the
 #                   loop cannot recycle and its stability assertions MUST fail
 #
@@ -126,7 +126,7 @@ ENTRY="${E5_BOOT_ENTRY:-3}"     # 1 = Phase-5 initrd boot, 2 = kernel-only,
                                 # tests/grub_select_kernel_only.sh boots by
                                 # sending ENTRY-1 Down keys)
 WINDOW_S="${E5_WINDOW_S:-180}"
-CYCLES="${E5_CYCLES:-34}"
+CYCLES="${E5_CYCLES:-66}"
 TOOTH="${E5_TOOTH:-}"
 
 # The API's own token/role model: DB_ADMIN, which is what partition create,
