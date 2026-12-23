@@ -2,6 +2,7 @@
 #include "../../kernel/kernel_io.h"
 #include "../../kernel/cap.h"   /* cap_arch_* hook prototypes (strong defs below) */
 #include "../../kernel/frame_pool.h"   /* Phase 2 teardown: free + owner queries */
+#include "../../kernel/kernel_stack.h"   /* shared kernel stack geometry */
 #include <stddef.h>
 
 /* Declared in kernel/qemu_sls_mmu.h; forward-declared here so the strong
@@ -35,7 +36,12 @@ static inline uint64_t rdmsr(uint32_t msr) {
 }
 
 // ─── Kernel syscall stack (used by the swapgs RSP swap) ──────────────────────
-static uint8_t kernel_syscall_stack[8192] __attribute__((aligned(16)));
+// 16 KiB (KERNEL_STACK_PAGES frames), the same geometry as every
+// per-process syscall stack. The old 8 KiB static stack matched the pair
+// that overflowed on the signal-delivery path; keep it on the shared floor.
+static uint8_t kernel_syscall_stack[KERNEL_STACK_BYTES] __attribute__((aligned(16)));
+_Static_assert(sizeof(kernel_syscall_stack) >= KERNEL_STACK_BYTES,
+               "static kernel syscall stack must hold KERNEL_STACK_PAGES frames");
 
 // ─── syscall_gate_init ────────────────────────────────────────────────────────
 // Must be called once by the BSP during kernel_main before entering Ring-3.

@@ -204,6 +204,11 @@ int main(void) {
      * it would be withheld — a skip this test did not ask for. */
     frame_pool_test_sp_override = 0x100000000ULL;
 
+    CHECK(KERNEL_STACK_PAGES >= 4u &&
+          PROC_SYSCALL_STACK_PAGES >= KERNEL_STACK_PAGES &&
+          PROC_SYSCALL_STACK_BYTES >= 16384ULL,
+          "stack geometry: every kernel stack is at least 4 frames (16 KiB) — the old 8 KiB syscall stack overflowed on the signal path");
+
     CHECK(B_ABOVE == 75584ULL,
           "geometry: the block ends at frame 75584 (0x12740000) — the address the boot measured");
 

@@ -20,6 +20,7 @@
 #include "../arch/riscv/plic.h"
 #include "../arch/riscv/sbi.h"   /* sbi_arm_timer — Phase 9k periodic tick */
 #include "../arch/riscv/context_riscv.h"   /* RvTask + perform_riscv_context_switch — Design B part 3 */
+#include "kernel_stack.h"   /* shared kernel stack geometry */
 #include "rv64_boot_smoke_tmo.h"
 #include "rv64_float_smoke_a_tmo.h"
 #include "rv64_float_smoke_b_tmo.h"
@@ -58,9 +59,12 @@ static void rv_boot_print_udec64(uint64_t v) {
 /* Dedicated trap-handling stack for hart 0 — deliberately separate from
  * bsp_stack_top (arch/riscv/boot_riscv.S), per trap_riscv.h's own
  * requirement that riscv_trap_init()'s kernel_stack_top not alias
- * whatever stack the caller is already running on. 8 KiB, matching the
- * x86 side's kernel_syscall_stack sizing (arch/x86/user_paging.c). */
-static uint8_t g_hart0_trap_stack[8192] __attribute__((aligned(16)));
+ * whatever stack the caller is already running on. 16 KiB
+ * (KERNEL_STACK_PAGES frames), the shared kernel stack geometry; the old
+ * 8 KiB size matched the per-process stack that overflowed on x86. */
+static uint8_t g_hart0_trap_stack[KERNEL_STACK_BYTES] __attribute__((aligned(16)));
+_Static_assert(sizeof(g_hart0_trap_stack) >= KERNEL_STACK_BYTES,
+               "RISC-V trap stack must hold KERNEL_STACK_PAGES frames");
 static struct RvPerHartData g_hart0_data;
 
 /* Output buffer for the smoke-test translation. The embedded program is

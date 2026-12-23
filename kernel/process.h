@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "kernel_stack.h"   /* shared kernel stack geometry */
 #include "scheduler.h"   /* struct TaskContext */
 #include "linux_abi.h"   /* E7 increment 31: struct LinuxFaultAct, the four
                           * fault signals' acts the #PF path decides from.
@@ -632,11 +633,13 @@ extern uint32_t                 proc_count;
 void     process_init(void);
 uint32_t alloc_pid(void);  // returns a fresh PID (no collision with existing active procs)
 
-// Per-process kernel syscall stack geometry: 16 KiB of contiguous frames. The
-// signal-delivery path (952-byte frame plus FXSAVE staging) needs more than
-// the old 8 KiB pair; see alloc_proc_syscall_stack's comment in process.c.
-#define PROC_SYSCALL_STACK_PAGES 4u
-#define PROC_SYSCALL_STACK_BYTES ((uint64_t)PROC_SYSCALL_STACK_PAGES * 4096ULL)
+// Per-process kernel syscall stack geometry: 16 KiB of contiguous frames.
+// The signal-delivery path (952-byte frame plus FXSAVE staging) needs more
+// than the old 8 KiB pair; the shared geometry lives in kernel_stack.h so
+// every kernel stack keeps the same floor. See alloc_proc_syscall_stack's
+// comment in process.c.
+#define PROC_SYSCALL_STACK_PAGES KERNEL_STACK_PAGES
+#define PROC_SYSCALL_STACK_BYTES ((uint64_t)KERNEL_STACK_BYTES)
 
 // Allocates a process's dedicated kernel syscall stack (PROC_SYSCALL_STACK_PAGES
 // contiguous frames — see alloc_proc_syscall_stack's comment in process.c).

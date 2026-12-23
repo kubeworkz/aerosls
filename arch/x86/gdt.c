@@ -1,5 +1,6 @@
 #include "gdt.h"
 #include "user_paging.h"
+#include "../../kernel/kernel_stack.h"   /* shared kernel stack geometry */
 
 // Define a 7-entry GDT (Null, KCode, KData, UData, UCode, and 2 slots for the 16-byte TSS)
 static struct GDTEntry gdt[7];
@@ -10,7 +11,11 @@ static struct TaskStateSegment tss;
 // Retained as the pre-relocation TSS stack; after kernel_tables_map() every
 // switch into a user task points TSS.RSP0 at that task's own kernel syscall
 // stack (a low .bss stack would be shadowed by a low-linked ET_EXEC image).
-static uint8_t interruption_stack[4096];
+// 16 KiB (KERNEL_STACK_PAGES frames): the old 4 KiB stack was smaller than
+// the 8 KiB task stack that overflowed on the signal-delivery path.
+static uint8_t interruption_stack[KERNEL_STACK_BYTES];
+_Static_assert(sizeof(interruption_stack) >= KERNEL_STACK_BYTES,
+               "TSS interruption stack must hold KERNEL_STACK_PAGES frames");
 
 /* A low-linked ET_EXEC (0x400000 + segments) shadows every low kernel .bss
  * page its segments cover -- including the GDT, IDT and TSS at 0x440000.
@@ -100,7 +105,7 @@ void init_gdt(void) {
 
     // Set up the Task State Segment
     for (int i = 0; i < sizeof(struct TaskStateSegment); i++) ((uint8_t*)&tss)[i] = 0;
-    tss.rsp0 = (uint64_t)&interruption_stack[4095]; // Top of stack
+    tss.rsp0 = (uint64_t)&interruption_stack[sizeof(interruption_stack) - 8]; // Top of stack
     tss.iomap_base = sizeof(struct TaskStateSegment);
 
     // Entry 5 & 6: TSS Descriptor (Takes 16 bytes, occupying two standard slots). Access: 0x89

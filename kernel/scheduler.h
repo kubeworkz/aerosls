@@ -19,12 +19,15 @@ struct TaskContext {
     uint64_t rip, cs, rflags, rsp, ss; 
 };
 
+/* Kernel threads registered in task_table have no stack of their own:
+ * spawn_kernel_thread() stores the registration but the service loop
+ * invokes the entry point directly. The old unused 4 KiB stack[] field
+ * was removed so it cannot be mistaken for a usable kernel stack. */
 struct Task {
     uint32_t id;
     enum TaskState state;
     uint64_t blocked_on_vaddr; // The SLS address this thread is waiting for
     uint64_t rsp;               // Saved stack pointer value
-    uint8_t  stack[4096];       // Dedicated 4KB kernel stack space
 };
 
 void init_scheduler(void);

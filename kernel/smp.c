@@ -7,8 +7,10 @@
 #include "smp.h"
 #include "console_service.h"  /* deferred uniprocessor console drain */
 #include "cap.h"             /* cap_irq_drain_pending (ISR → process-context) */
+#include "frame_pool.h"      /* contiguous frame allocation for the AP stack */
+#include "partition.h"       /* PARTITION_SYSTEM */
+#include "kernel_stack.h"    /* shared kernel stack geometry */
 
-extern void* allocate_physical_ram_frame(void);
 extern void ap_kernel_main(void);
 extern void flush_daemon_tick(void);
 extern void qemu_sls_pgo_scan_tick(void);
@@ -62,9 +64,19 @@ int boot_application_processors(uint8_t target_apic_id) {
 
     *(volatile uint64_t*)(0x07020) = (uint64_t)ap_kernel_main;
 
-    // Allocate an isolated 4KB stack space for the incoming AP thread
-    void* ap_stack = allocate_physical_ram_frame();
-    *(volatile uint64_t*)(0x07030) = (uint64_t)ap_stack + 4096; // Stack grows downwards
+    /* Allocate an isolated 16 KiB (KERNEL_STACK_PAGES contiguous frames)
+     * stack for the incoming AP thread. The old single 4 KiB frame was
+     * smaller than the 8 KiB task stack that overflowed on the
+     * signal-delivery path, and ap_kernel_main() calls real service
+     * routines on this stack. */
+    uint64_t ap_stack = allocate_contiguous_frames_for_partition(
+        PARTITION_SYSTEM, KERNEL_STACK_PAGES, 1);
+    if (!ap_stack) {
+        kernel_serial_print(
+            "[SMP] AP stack allocation failed -- running UNIPROCESSOR.\n");
+        return 0;
+    }
+    *(volatile uint64_t*)(0x07030) = ap_stack + KERNEL_STACK_BYTES; // Stack grows downwards
 
     // Set lock token to intercept the incoming core bootup completion loop
     ap_bootstrap_lock = 0;

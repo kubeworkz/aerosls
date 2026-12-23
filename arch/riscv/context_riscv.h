@@ -34,6 +34,7 @@
 #define CONTEXT_RISCV_H
 
 #include <stdint.h>
+#include "../../kernel/kernel_stack.h"   /* KERNEL_STACK_BYTES: shared kernel stack geometry */
 
 /* The task descriptor. The stack is per-task and dedicated; both switch
  * mechanisms never allocate on it. preemptions/done are read by the
@@ -85,8 +86,10 @@ struct RvTask {
                               at rv_task_init (sepc=entry, sp=stack top,
                               gp/tp = kernel's); rewritten by the scheduler
                               from trap_frame at every preemption. */
-    uint8_t  stack[4096];  /* dedicated kernel stack */
+    uint8_t  stack[KERNEL_STACK_BYTES];  /* dedicated kernel stack (16 KiB, KERNEL_STACK_PAGES frames) */
 };
+_Static_assert(sizeof(((struct RvTask*)0)->stack) >= KERNEL_STACK_BYTES,
+               "RISC-V task stack must hold KERNEL_STACK_PAGES frames");
 
 /* The coroutine switch (arch/riscv/context_riscv.S): saves the current
  * task's callee-saved registers onto its stack, stores the sp at

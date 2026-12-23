@@ -1066,7 +1066,7 @@ demonstrated by the host test.
       sls_puts). `nested_ring3_prep()` now `swapgs`es before sysret so the
       child always enters Ring-3 with GS_BASE = 0 (the user view).
     - **Per-process syscall stack.** `syscall_entry_stub` pushes onto
-      [gs:8]; the boot value is a fixed 8 KiB stack in .bss that sits
+      [gs:8]; the boot value is a fixed 16 KiB stack in .bss that sits
       DIRECTLY ABOVE proc_table (0x386ea80 vs 0x386cda0 in the shipped
       link). A nested child's frames growing past its bottom smashed kernel
       state (proc_table[0].pid became 0x63000000). Each process now gets a
@@ -1302,9 +1302,10 @@ demonstrated by the host test.
       quota counter is decremented for both accounted (loader/stack) and
       unaccounted (page-table/SIMI-scratch) frames.
 
-    - `proc_free_syscall_stack(pd)` (kernel/process.c) — the two
-      contiguous syscall-stack frames, recovered from
-      `syscall_stack_top` (top = lower + 8192 − 8).
+    - `proc_free_syscall_stack(pd)` (kernel/process.c) — the
+      `PROC_SYSCALL_STACK_PAGES` (4) contiguous syscall-stack frames,
+      recovered from `syscall_stack_top` (top = lower +
+      `PROC_SYSCALL_STACK_BYTES` − 8).
 
     **Ordering is load-bearing and runs at the TOP of process_exit, while
     the exiting process's own CR3 is still loaded**: cap teardown first
