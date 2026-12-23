@@ -1607,6 +1607,12 @@ seed "$W/t185"
 sed -i 's/cmd == LINUX_ARCH_GET_FS;/cmd == 0xDEAD;/' "$W/t185/kernel/linux_abi.c"
 tooth arch-prctl-get-fs-refused AT "GET_FS predicate no longer matches 0x1003" "$W/t185"
 
+# t186: the sidecar's TIOCGWINSZ number is wrong, so ioctl's request stops
+# matching the served winsize shape and the probe's ioctl call gets EINVAL.
+seed "$W/t186"
+sed -i 's/const LINUX_TIOCGWINSZ: u64 = 0x5413;/const LINUX_TIOCGWINSZ: u64 = 0xDEAD;/' "$W/t186/user/sidecar/src/linux.rs"
+tooth ioctl-tiocgwinsz-number AU "the sidecar TIOCGWINSZ number no longer matches 0x5413" "$W/t186"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -352,6 +352,10 @@ const LINUX_PIPE_FD_BYTES: usize = 8;
 const LINUX_FSTAT: u64 = 5;
 const LINUX_IOCTL: u64 = 16;
 const LINUX_TCGETS: u64 = 0x5401;
+const LINUX_TIOCGWINSZ: u64 = 0x5413;
+/// Linux x86-64 struct winsize: four u16 fields (rows, cols, xpixel, ypixel).
+/// The kernel's LINUX_WINSIZE_BYTES is the same number.
+const LINUX_WINSIZE_BYTES: usize = 8;
 /// musl's struct termios: four tcflag_t, c_line, c_cc[32], two speed fields
 /// (16 + 1 + 32, padded to a 4-byte boundary, + 8). The kernel's
 /// LINUX_TERMIOS_BYTES is the same number.
@@ -2312,9 +2316,11 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
             args[1] != 0 && len == STAT_PAYLOAD_BYTES,
         /* M2: newfstatat's statbuf is args[2], its path rides the payload. */
         LINUX_NEWFSTATAT => args[2] != 0 && len == STAT_PAYLOAD_BYTES,
-        /* ioctl's one reply shape: TCGETS writes one termios to args[2]. */
-        LINUX_IOCTL => args[1] == LINUX_TCGETS && args[2] != 0 &&
-            len == LINUX_TERMIOS_BYTES,
+        /* ioctl's reply shapes: TCGETS writes one termios and TIOCGWINSZ
+         * writes one eight-byte winsize, both through a non-NULL args[2]. */
+        LINUX_IOCTL => args[2] != 0 &&
+            ((args[1] == LINUX_TCGETS && len == LINUX_TERMIOS_BYTES) ||
+             (args[1] == LINUX_TIOCGWINSZ && len == LINUX_WINSIZE_BYTES)),
         /* readv's count rides in args[3] (unused by its own three
          * arguments — the kernel stamps the clamped iovec length there). */
         LINUX_READV => len <= args[3] as usize && len <= FD_PAYLOAD_CAP,
@@ -3311,20 +3317,30 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             Ok(s) => fstat_answer(s, |fd| vfs.fstat(vt, fd)),
             Err(x) => Answer::Reply(0, x),
         },
-        /* ioctl (16, LSC_FD — the Python census's row): ONE request has an
-         * answer, TCGETS on the console. The console has no line discipline
-         * (this seam carries no termios state anywhere), so the honest
-         * termios is the RAW one: c_cflag = B38400|CS8|CREAD, everything else
-         * zero — no ICANON, no ECHO — with c_cc[VMIN] = 1, which is exactly
-         * how the console reads. Any other request, and any non-console
-         * descriptor, answers EINVAL (Linux's ENOTTY has no CAP code in this
-         * seam's map; the number is the named divergence). */
+        /* ioctl (16, LSC_FD — the Python census's row): TWO requests have an
+         * answer, TCGETS and TIOCGWINSZ, both on the console. The console has
+         * no line discipline (this seam carries no termios state anywhere), so
+         * the honest termios is the RAW one: c_cflag = B38400|CS8|CREAD,
+         * everything else zero — no ICANON, no ECHO — with c_cc[VMIN] = 1,
+         * which is exactly how the console reads. The console also has no
+         * fixed geometry, so TIOCGWINSZ answers the zeroed struct winsize a
+         * tty reports before any size is set (all four fields 0). Any other
+         * request, and any non-console descriptor, answers EINVAL (Linux's
+         * ENOTTY has no CAP code in this seam's map; the number is the named
+         * divergence). */
         LINUX_IOCTL => match slot_of(fds, args[0]) {
             Ok(s) if s.kind == FD_KIND_CONSOLE => {
-                if args[1] != LINUX_TCGETS || args[2] == 0 {
+                if args[2] == 0 {
                     return Answer::Reply(0, E_INVAL);
                 }
-                Answer::ReplyBytes(0, LINUX_TERMIOS_BYTES, termios_payload())
+                if args[1] == LINUX_TCGETS {
+                    Answer::ReplyBytes(0, LINUX_TERMIOS_BYTES, termios_payload())
+                } else if args[1] == LINUX_TIOCGWINSZ {
+                    Answer::ReplyBytes(0, LINUX_WINSIZE_BYTES,
+                                       winsize_payload())
+                } else {
+                    Answer::Reply(0, E_INVAL)
+                }
             }
             Ok(_) => Answer::Reply(0, E_INVAL),
             Err(x) => Answer::Reply(0, x),
@@ -4457,6 +4473,14 @@ fn termios_payload() -> [u8; FD_PAYLOAD_CAP] {
     b[8..12].copy_from_slice(&0xBFu32.to_le_bytes()); /* c_cflag */
     b[17 + 6] = 1; /* c_cc[VMIN] = 1 (c_cc starts at 17) */
     b
+}
+
+/// ioctl(TIOCGWINSZ)'s answer bytes (8): the console has no fixed geometry,
+/// so all four u16 fields (rows, cols, xpixel, ypixel) are zero — the zeroed
+/// struct winsize a tty reports before any size is set. The kernel writes
+/// only LINUX_WINSIZE_BYTES of this buffer.
+fn winsize_payload() -> [u8; FD_PAYLOAD_CAP] {
+    [0u8; FD_PAYLOAD_CAP]
 }
 
 /// The compact Stat payload (the twin of LINUX_STAT_PAYLOAD_BYTES, the
@@ -9227,6 +9251,11 @@ mod tests {
                     18, 19, 20, 21, 22, 24, 48, 59] {
             assert_eq!(b[i], 0, "byte {} is not part of the raw shape", i);
         }
+        assert_eq!(LINUX_TIOCGWINSZ, 0x5413, "TIOCGWINSZ number");
+        assert_eq!(LINUX_WINSIZE_BYTES, 8, "struct winsize is four u16");
+        let w = winsize_payload();
+        assert!(w[..LINUX_WINSIZE_BYTES].iter().all(|&x| x == 0),
+                "the console reports the zeroed winsize");
     }
 
     #[test]
@@ -9239,13 +9268,20 @@ mod tests {
                                STAT_PAYLOAD_BYTES));
         assert!(!payload_bound(LINUX_FSTAT, &[1, 0x7000, 0, 0, 0, 0],
                                STAT_PAYLOAD_BYTES - 1));
-        /* ioctl: one termios, only for TCGETS with a non-NULL argp. */
+        /* ioctl: one termios for TCGETS, one winsize for TIOCGWINSZ, both
+         * with a non-NULL argp; an unserved request matches neither. */
         assert!(payload_bound(LINUX_IOCTL, &[1, LINUX_TCGETS, 0x7000, 0, 0, 0],
                               LINUX_TERMIOS_BYTES));
-        assert!(!payload_bound(LINUX_IOCTL, &[1, 0x5413, 0x7000, 0, 0, 0],
+        assert!(payload_bound(LINUX_IOCTL, &[1, LINUX_TIOCGWINSZ, 0x7000, 0, 0, 0],
+                              LINUX_WINSIZE_BYTES));
+        assert!(!payload_bound(LINUX_IOCTL, &[1, LINUX_TIOCGWINSZ, 0x7000, 0, 0, 0],
+                               LINUX_TERMIOS_BYTES));
+        assert!(!payload_bound(LINUX_IOCTL, &[1, 0x5402, 0x7000, 0, 0, 0],
                                LINUX_TERMIOS_BYTES));
         assert!(!payload_bound(LINUX_IOCTL, &[1, LINUX_TCGETS, 0, 0, 0, 0],
                                LINUX_TERMIOS_BYTES));
+        assert!(!payload_bound(LINUX_IOCTL, &[1, LINUX_TIOCGWINSZ, 0, 0, 0, 0],
+                               LINUX_WINSIZE_BYTES));
         /* readv: the count rides args[3] (the kernel's clamp). */
         assert!(payload_bound(LINUX_READV, &[0, 0x7000, 1, 32, 0, 0], 32));
         assert!(!payload_bound(LINUX_READV, &[0, 0x7000, 1, 32, 0, 0], 33));

@@ -1924,7 +1924,8 @@ int main(void)
               "a non-canonical statbuf is EFAULT before any post\n");
     }
 
-    {   /* ioctl: ONE request has a reply, TCGETS, and it is one termios */
+    {   /* ioctl: two requests have a reply, TCGETS (termios) and TIOCGWINSZ
+         * (winsize) */
         uint64_t a[6];
         struct LinuxFdReplyPlan r;
 
@@ -1945,7 +1946,21 @@ int main(void)
         a[2] = 0;
         CHECK(linux_fd_reply_plan(LINUX_IOCTL, a).refuse == -LINUX_EFAULT,
               "TCGETS with a NULL argp is EFAULT at the first trap\n");
-        a[1] = 0x5413;                  /* TIOCGWINSZ: no reply staged */
+        a[1] = LINUX_TIOCGWINSZ;
+        a[2] = 0x00007FFFFFFFE400ULL;
+        r = linux_fd_reply_plan(LINUX_IOCTL, a);
+        CHECK(r.refuse == 0 && r.dst == a[2] &&
+              r.len == LINUX_WINSIZE_BYTES && r.aux == r.len &&
+              r.kind == LINUX_STAGE_RAW &&
+              LINUX_TIOCGWINSZ == 0x5413u && LINUX_WINSIZE_BYTES == 8u &&
+              linux_reply_shape_ok(LINUX_IOCTL, 0,
+                                   LINUX_WINSIZE_BYTES) == 1,
+              "TIOCGWINSZ plans one 8-byte winsize at args[2] and its\n"
+              "      shape check admits exactly the winsize size\n");
+        a[2] = 0;
+        CHECK(linux_fd_reply_plan(LINUX_IOCTL, a).refuse == -LINUX_EFAULT,
+              "TIOCGWINSZ with a NULL argp is EFAULT at the first trap\n");
+        a[1] = 0x5402;                  /* unserved request: no reply staged */
         a[2] = 0x00007FFFFFFFE400ULL;
         r = linux_fd_reply_plan(LINUX_IOCTL, a);
         CHECK(r.len == 0 && r.kind == LINUX_STAGE_NONE && r.refuse == 0,

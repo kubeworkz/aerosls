@@ -65,6 +65,7 @@
  *   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
  *   E7FX-OWNER-DIED-OK  a dying PI owner handed the word to its waiter with OWNER_DIED
  *   E7FX-GETFS-OK     arch_prctl(ARCH_GET_FS) returned the set base and refused NULL
+ *   E7FX-WINSZ-OK     ioctl(TIOCGWINSZ) returned a zeroed winsize and refused an unserved request
  *   E7FX-OK           the whole exchange completed
  * Any failure prints E7FX-FAIL and hangs; tests/linux_futex_probe_check.sh
  * asserts the positives, the absence of the failure, one clone line, a parked
@@ -570,6 +571,36 @@ _start:
     add     $16, %rsp
     jmp     .Lfail
 .Lgetfs_done:
+    /* ── Phase 9 (increment 60): ioctl(TIOCGWINSZ) on the console ────── */
+    sub     $16, %rsp
+    movq    $-1, (%rsp)               /* sentinel: the kernel must write 0 */
+    mov     $1, %edi                  /* console fd */
+    mov     $0x5413, %esi             /* TIOCGWINSZ */
+    lea     (%rsp), %rdx
+    mov     $16, %eax                 /* ioctl */
+    syscall
+    test    %rax, %rax
+    jnz     .Lwinsz_bad
+    cmpq    $0, (%rsp)
+    jne     .Lwinsz_bad
+    mov     $1, %edi
+    mov     $0x5402, %esi             /* unserved request: EINVAL */
+    lea     (%rsp), %rdx
+    mov     $16, %eax
+    syscall
+    cmp     $-22, %rax
+    jne     .Lwinsz_bad
+    add     $16, %rsp
+    lea     .Lwinsz_ok(%rip), %rsi
+    mov     $1, %edi
+    mov     $.Lwinsz_ok_end-.Lwinsz_ok, %edx
+    mov     $1, %eax
+    syscall
+    jmp     .Lwinsz_done
+.Lwinsz_bad:
+    add     $16, %rsp
+    jmp     .Lfail
+.Lwinsz_done:
     /* The child already exited: print the final marker and leave. */
     lea     .Lok(%rip), %rsi
     mov     $1, %edi
@@ -859,6 +890,9 @@ _start:
 .Lgetfs_ok:
     .ascii  "E7FX-GETFS-OK\n"
 .Lgetfs_ok_end:
+.Lwinsz_ok:
+    .ascii  "E7FX-WINSZ-OK\n"
+.Lwinsz_ok_end:
 .Lok:
     .ascii  "E7FX-OK\n"
 .Lok_end:

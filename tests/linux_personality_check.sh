@@ -2706,6 +2706,25 @@ else
     bad "AT. an increment-59 ARCH_GET_FS pin is gone: predicate, dispatcher arm/log, host check, fixture marker or live check line"
 fi
 
+# --- AU. E7 increment 60: ioctl TIOCGWINSZ on the console ---------------
+if grep -qF 'LINUX_TIOCGWINSZ      0x5413u' "$LABH" &&\
+   grep -qF 'LINUX_WINSIZE_BYTES   8u' "$LABH" &&\
+   grep -qF 'else if (args[1] == LINUX_TIOCGWINSZ) rbytes = LINUX_WINSIZE_BYTES;' "$LABC" &&\
+   grep -qF 'n == LINUX_WINSIZE_BYTES);' "$LABC" &&\
+   grep -qF 'const LINUX_TIOCGWINSZ: u64 = 0x5413;' "$LRS" &&\
+   grep -qF 'const LINUX_WINSIZE_BYTES: usize = 8;' "$LRS" &&\
+   grep -qF '(args[1] == LINUX_TIOCGWINSZ && len == LINUX_WINSIZE_BYTES)' "$LRS" &&\
+   grep -qF 'fn winsize_payload()' "$LRS" &&\
+   grep -qF 'TIOCGWINSZ plans one 8-byte winsize' "$PHUT" &&\
+   grep -qF 'E7FX-WINSZ-OK' "$LFP" &&\
+   grep -qF 'mov     $0x5413, %esi' "$LFP" &&\
+   grep -qF 'E7FX-WINSZ-OK' "$LFCK" &&\
+   grep -qF 'E7FX-WINSZ-OK is missing' "$LFCK"; then
+    ok "AU. increment 60 pins ioctl(TIOCGWINSZ) on the console: kernel constants and reply plan, sidecar constants/bounds/arm/winsize payload, host check, fixture E7FX-WINSZ-OK marker with 0x5413 request, and the live check marker"
+else
+    bad "AU. an increment-60 TIOCGWINSZ pin is gone: header constants, kernel plan/shape, sidecar bound/arm/payload, host check, fixture marker, or live check line"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

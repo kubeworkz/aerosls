@@ -22,6 +22,7 @@
 #   E7FX-PI-OK        LOCK_PI/UNLOCK_PI/TRYLOCK_PI acquired, blocked, handed off
 #   E7FX-OWNER-DIED-OK  a dying PI owner handed its word to the waiter with OWNER_DIED
 #   E7FX-GETFS-OK     arch_prctl(ARCH_GET_FS) returned the set base and refused NULL
+#   E7FX-WINSZ-OK     ioctl(TIOCGWINSZ) returned a zeroed winsize and refused an unserved request
 #   E7FX-OK           the exchange completed
 #   E7FX-FAIL         any refusal/mismatch (must be absent)
 # Kernel lines:
@@ -52,7 +53,7 @@ sbad() { echo "FAIL: $1"; src_fails=$((src_fails + 1)); }
     || sbad "user/sidecar/fixtures/e7_futex_probe.flat is missing/empty"
 if grep -qF 'E7FX-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S 2>/dev/null && \
    grep -qF 'E7FX-BITSET-TIMEOUT-OK' user/sidecar/fixtures/e7_futex_probe.S && \
-   grep -qF 'E7FX-BITSET-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'E7FX-REQUEUE-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $132, %esi' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $131, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-WAKE-OP-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $133, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-PI-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $134, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $136, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-OWNER-DIED-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'testl   $0x40000000, %eax' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-GETFS-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $0x1003, %edi' user/sidecar/fixtures/e7_futex_probe.S; then
+   grep -qF 'E7FX-BITSET-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'E7FX-REQUEUE-OK' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $132, %esi' user/sidecar/fixtures/e7_futex_probe.S &&    grep -qF 'mov     $131, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-WAKE-OP-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $133, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-PI-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $134, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $136, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-OWNER-DIED-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'testl   $0x40000000, %eax' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-GETFS-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $0x1003, %edi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'E7FX-WINSZ-OK' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'mov     $0x5413, %esi' user/sidecar/fixtures/e7_futex_probe.S && grep -qF 'LINUX_TIOCGWINSZ' kernel/linux_abi.h && grep -qF 'LINUX_WINSIZE_BYTES' kernel/linux_abi.c; then
     sok "the fixture carries the timeout, bitset and requeue markers"
 else
     sbad "the fixture lost E7FX-TIMEOUT-OK, E7FX-BITSET-TIMEOUT-OK or E7FX-BITSET-OK"
@@ -253,6 +254,9 @@ grep -aqE "\[E7\] arch_prctl GET_FS: TID [0-9]+ base=0x[0-9a-f]+" "$LOG" && \
     grep -aqE "\[E7\] arch_prctl GET_FS: TID [0-9]+ NULL pointer refused \(EFAULT\)" "$LOG" \
     && ok "the kernel logged both ARCH_GET_FS lines for the probe" \
     || bad "the kernel's ARCH_GET_FS base or NULL-refusal line is missing"
+grep -aqF 'E7FX-WINSZ-OK' "$LOG" \
+    && ok "ioctl(TIOCGWINSZ) wrote a zeroed 8-byte winsize and refused an unserved request with EINVAL" \
+    || bad "E7FX-WINSZ-OK is missing"
     grep -aqF "[E7] thread exit: TID $ctid " "$LOG" \
         && ok "exit(60) logged the child TID $ctid as a thread-local exit" \
         || bad "no thread-exit line for the cloned TID $ctid"

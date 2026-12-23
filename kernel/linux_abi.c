@@ -1219,19 +1219,23 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.aux  = LINUX_STAT_BYTES;
         p.kind = LINUX_STAGE_STAT;
     } else if (num == LINUX_IOCTL) {
-        /* ioctl(fd, request, argp): ONE request has a reply — TCGETS, the
-         * census's shape, whose out-pointer is args[2] and whose answer is
-         * one struct termios. Any other request carries no reply bytes here
+        /* ioctl(fd, request, argp): two requests have a reply — TCGETS
+         * (one struct termios) and TIOCGWINSZ (increment 60, one 8-byte
+         * struct winsize). Both write through args[2]; a NULL argp is a
+         * first-trap EFAULT. Any other request carries no reply bytes here
          * (the sidecar answers it by name), so this plan stays empty and a
          * bad argp on such a request is not a first-trap fault. */
-        if (args[1] != LINUX_TCGETS) return p;
+        uint32_t rbytes;
+        if (args[1] == LINUX_TCGETS) rbytes = LINUX_TERMIOS_BYTES;
+        else if (args[1] == LINUX_TIOCGWINSZ) rbytes = LINUX_WINSIZE_BYTES;
+        else return p;
         if (args[2] == 0) {
             p.refuse = -LINUX_EFAULT;
             return p;
         }
         p.dst  = args[2];
-        p.len  = LINUX_TERMIOS_BYTES;
-        p.aux  = LINUX_TERMIOS_BYTES;
+        p.len  = rbytes;
+        p.aux  = rbytes;
         p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_GETCWD) {
         /* getcwd(buf, size): a NUL-terminated path back, count-truth — the
@@ -1930,6 +1934,11 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
     if (num == LINUX_STAT || num == LINUX_LSTAT || num == LINUX_FSTAT ||
         num == LINUX_NEWFSTATAT)
         return ret == 0 && n == LINUX_STAT_PAYLOAD_BYTES;
+    /* ioctl has one reply shape per served request: a 60-byte termios for
+     * TCGETS and an 8-byte winsize for TIOCGWINSZ. */
+    if (num == LINUX_IOCTL)
+        return ret == 0 && (n == LINUX_TERMIOS_BYTES ||
+                            n == LINUX_WINSIZE_BYTES);
     /* M2: affinity returns the mask byte count (8); prlimit64 returns 0 and
      * exactly one rlimit pair when an old-limit pointer was staged. */
     if (num == LINUX_SCHED_GETAFFINITY)

@@ -256,9 +256,11 @@ const char *linux_syscall_class_name(enum LinuxSyscallClass cls);
  * WHERE the semantics live; these constants let the kernel plan the answer's
  * shape without naming a raw number twice. */
 #define LINUX_FSTAT           5u            /* stat of an open descriptor   */
-#define LINUX_IOCTL           16u           /* TCGETS on the console only   */
+#define LINUX_IOCTL           16u           /* TCGETS/TIOCGWINSZ, console   */
 #define LINUX_TCGETS          0x5401u
+#define LINUX_TIOCGWINSZ      0x5413u
 #define LINUX_TERMIOS_BYTES   60u           /* musl's struct termios        */
+#define LINUX_WINSIZE_BYTES   8u            /* struct winsize: 4 x u16      */
 #define LINUX_READV           19u           /* ONE iovec (the v1 shape)     */
 #define LINUX_GETCWD          79u
 #define LINUX_READLINK        89u
