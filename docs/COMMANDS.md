@@ -759,6 +759,16 @@ uid:1000> env destroy 1 1
 
 `hello-from-1` appears on the last `env attach` because the environment only echoes it when its shell runs the line — the drain is a separate read, which is the whole shape of a line-based console. The same surface over HTTP (`GET`/`POST /api/partition/{id}/env/{env_id}/console`) is what a terminal front-end polls; `aeroslsctl env attach` is the CLI form of exactly this.
 
+At a POSIX environment shell prompt (`root@aerosls:~#`), `help` lists the shell builtins and every registered applet:
+
+```
+root@aerosls:~# help
+builtins: bg cd exit export fg help jobs kill pwd setenv unset unsetenv
+applets: [ basename caps cat catalog chmod clear cmp cp cut date devtest dirname echo env false forkpty_test grep head hostname id init irqtest ln ls mkdir mktemp mv nc netcheck nettest printf ps realpath rm rmdir seq sh sleep sort sshd stat tail tee test timeout touch tr true uname uniq unix_echo wc which whoami yes
+```
+
+This `help` is the POSIX shell builtin, not the kernel serial shell's `help` command. It lists the commands the POSIX environment can run without a script file under `PATH`.
+
 ### Checkpointing (Core Backup Strategies)
 
 All four are exact-match commands — `sh_eq`, not prefix — so they take no arguments and a trailing word makes them unrecognised.
