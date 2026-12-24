@@ -1,8 +1,11 @@
-## **Complete AeroSLS Integration - Retail Chain Example**
+# AeroSLS Full Integration Example (Superseded Concept — Not Shipped)
 
-A complete integration that showcases all three revolutionary features working together - SLS Memory Manager, Persistent Execution Contexts, and SLS Service Mesh. This will demonstrate the true power of AeroSLS.
+> **Status: historical design sketch, not a product claim.** The code below was never shipped as written. Zero-copy, nanosecond latency, crash-recovery, scalability, and Kubernetes-replacement claims are planned or unproven. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
+
+This historical example sketches how the SLS Memory Manager, Persistent Execution Contexts, and service mesh might work together. It is not evidence that these components work as described.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/aerosls.h
 #ifndef AEROSLS_H
 #define AEROSLS_H
@@ -85,6 +88,7 @@ void aerosls_print_stats(aerosls_platform_t *platform);
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/aerosls_platform.c
 #include <stdlib.h>
 #include <string.h>
@@ -218,6 +222,7 @@ aerosls_platform_t* aerosls_init(const aerosls_config_t *config) {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/retail_chain_application.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -415,6 +420,7 @@ void dynamic_pricing_engine(void *arg) {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/retail_chain_deployer.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -937,6 +943,7 @@ int main(int argc, char *argv[]) {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Makefile for complete AeroSLS integration
 
 CC = gcc
@@ -1066,17 +1073,6 @@ help:
 	@echo "  make docker     - Build Docker image"
 ```
 
-#### This complete integration demonstrates:
+#### Status
 
-1. **SLS Memory Manager**: All store data, transaction logs, and service state are in persistent memory
-2. **Persistent Execution Contexts**: Each store runs as a persistent context that survives crashes
-3. **SLS Service Mesh**: All communication between stores, regions, and global services happens through shared memory channels
-
-#### The key metrics for 10,000+ stores:
-
-- **Zero-copy messaging**: Nanosecond latency between services
-- **Crash recovery**: Functions resume from exact crash point
-- **Automatic persistence**: No data loss ever
-- **Linear scalability**: Each store is independent but connected
-
-This is what makes AeroSLS fundamentally different from Kubernetes - it's not just orchestrating containers, it's providing a persistent execution environment where everything is stateful by default.
+This is a historical concept sketch, not a working integration. The original claims about zero-copy nanosecond messaging, exact crash recovery, no data loss, linear scalability, and replacing Kubernetes were removed because they have no evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).

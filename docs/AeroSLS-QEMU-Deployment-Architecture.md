@@ -1,8 +1,11 @@
-## **AeroSLS Deployment Architecture with QEMU**
+# AeroSLS Deployment Architecture with QEMU — Internal Design Sketch
 
-QEMU is the perfect foundation for AeroSLS deployment. Here's the complete deployment architecture that makes AeroSLS the default environment on new servers.
+> **Status: historical design sketch, not a product claim.** The code and systemd setup below are not a shipped default server environment. Claims that AeroSLS should be the default on new servers, or that this architecture is production-ready, are planned and unproven. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
+
+This sketch explores a QEMU-based deployment layout for AeroSLS. The current proven deployment path is the single-ISO QEMU boot in `README.md` and `deploy/deploy.sh`.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/deploy/qemu_platform.h
 #ifndef AEROSLS_QEMU_PLATFORM_H
 #define AEROSLS_QEMU_PLATFORM_H
@@ -143,6 +146,7 @@ typedef struct {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/deploy/qemu_launcher.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -469,6 +473,7 @@ int aerosls_qga_connect(const char *socket_path) {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/deploy/node_manager.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -684,6 +689,7 @@ int aerosls_cluster_deploy(aerosls_node_t **nodes, int node_count,
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/deploy/cloudinit_generator.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -1011,7 +1017,7 @@ fi
 
 ## **Key Points of the QEMU-Based Architecture:**
 
-1. **Default Environment**: Every new server runs AeroSLS automatically via systemd
+1. **Default Environment (planned, not proven)**: could run AeroSLS automatically via systemd
 2. **Multiple Instances per Server**: Better isolation through QEMU virtualization
 3. **Persistent Memory Passthrough**: NVDIMM/CXL devices passed directly to guests
 4. **Cloud-Init Automation**: Instances auto-configure on first boot
@@ -1022,9 +1028,9 @@ fi
 #### The QEMU approach provides:
 
 - **Hardware isolation** between instances
-- **Live migration** between physical servers
+- **Live migration (planned, not proven)** between physical servers
 - **Snapshot/restore** of entire instances
 - **Resource limits** per instance
 - **Security boundaries** through virtualization
 
-This makes AeroSLS the natural default environment on any new server, similar to how Kubernetes nodes run containers, but with persistent memory and execution contexts instead.
+**Status:** this is a design sketch, not a claim that AeroSLS is a default server environment or a Kubernetes replacement. Use [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md) for public claims.

@@ -1,4 +1,6 @@
-## **Application: StoreFlow - Distributed Store Operations Platform**
+# StoreFlow: Distributed Store Operations Platform — Internal Concept
+
+> **Status: conceptual application design, not a shipped product or public AeroSLS claim.** All scale, latency, availability, compliance, runtime, deployment, and testing claims in this file are planned and unproven. Compliance frameworks such as PCI-DSS, GDPR, and CCPA are planning examples, not certifications. Do not publish these claims. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
 ### **Architecture Overview**
 
@@ -7,6 +9,7 @@
 ### **Core Application Components**
 
 ```plaintext
+# PLANNED CONCEPT - not shipped
 # storeflow-config.yaml
 apiVersion: aerosls.io/v1
 kind: GlobalApplication
@@ -129,7 +132,7 @@ async def process_pos_transaction(event: Dict[str, Any], context: aerosls.Contex
     Process a point-of-sale transaction at the store edge
     
     Features:
-    - Sub-50ms processing at store level
+    - Planned latency target (not measured)
     - Local inventory cache for immediate validation
     - Async fraud check with timeout
     - Offline fallback capabilities
@@ -182,7 +185,7 @@ async def process_pos_transaction(event: Dict[str, Any], context: aerosls.Contex
     }
 
 async def validate_inventory(store_id: str, items: List[Dict]) -> bool:
-    """Check local inventory cache - microsecond latency"""
+    """Check local inventory cache - planned latency target, not measured"""
     cache = await aerosls.cache.get(f"store:{store_id}:inventory")
     return all(
         cache.get(item['sku'], 0) >= item['quantity'] 
@@ -251,6 +254,7 @@ async def sync_regional_inventory(region: str) -> Dict[str, Any]:
 ### **Deployment Strategy**
 
 ```plaintext
+# PLANNED CONCEPT - not shipped
 # storeflow/deployment/rollout-strategy.yaml
 apiVersion: aerosls.io/v1
 kind: DeploymentStrategy
@@ -343,30 +347,14 @@ async def monitor_store_health():
 
 ![mermaid_20260727_6110a5](./images/mermaid_20260727_6110a5.png)
 
-### **Key Performance Indicators**
+### **Key Performance Indicators (Removed — Unverified)**
 
-```plaintext
-Metric	                      Target	        Monitoring
-Transaction Processing        Time< 50ms	Per-store latency tracking
-Inventory Sync Interval       < 5 minutes	Regional aggregation timing
-System Availability           99.99%	        Cross-region health checks
-Function Deployment Time      < 30 seconds	Global rollout tracking
-Cost per Transaction          < $0.001	        Resource utilization analytics
-```
-
-#### This architecture leverages AeroSLS's key benefits:
-
-1. **Massive Scale**: Handles 10,000+ stores with per-store function isolation
-2. **Edge Computing**: Sub-50ms processing at each store location
-3. **Gradual Rollout**: Canary deployments from 1% to 100% of stores
-4. **Centralized Governance**: Single pane of glass for all store functions
-5. **Cost Optimization**: Functions scale to zero during off-hours
-
----
+The original latency, availability, rollout, cost, and scale targets had no measured evidence. They were removed. Do not publish these numbers without a reproducible benchmark and entries in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
 ## **StoreFlow Project Structure**
 
 ```plaintext
+# PLANNED CONCEPT - not shipped
 storeflow/
 ├── src/
 │   ├── functions/
@@ -1465,6 +1453,7 @@ export const handler: AeroSLSFunction = async (event: any, context: AeroSLSConte
 ## **6. Deployment Configuration**
 
 ```plaintext
+# PLANNED CONCEPT - not shipped
 # deployments/storeflow-canary.yaml
 apiVersion: aerosls.io/v1
 kind: CanaryDeployment
@@ -1728,6 +1717,7 @@ describe('StoreFlow E2E Tests', () => {
 ## **8. CI/CD Pipeline**
 
 ```plaintext
+# PLANNED CONCEPT - not shipped
 # .github/workflows/storeflow-deploy.yml
 name: StoreFlow Deploy
 
@@ -1836,14 +1826,6 @@ jobs:
             --success-criteria "error_rate<0.1,p99_latency<200"
 ```
 
-##### This complete implementation provides a production-ready distributed retail system that can handle 10,000+ stores with:
+##### Status
 
-- **Sub-50ms transaction processing** at the edge
-- **Intelligent inventory sync** with delta updates
-- **ML-powered fraud detection** with velocity checking
-- **Dynamic pricing optimization** with competitive analysis
-- **Gradual canary deployments** with auto-rollback
-- **Comprehensive monitoring** and alerting
-- **Full test coverage** including performance tests
-
-The system is designed to be resilient, scalable, and maintainable while leveraging AeroSLS's distributed edge computing capabilities.
+This is a planning sketch, not a shipped product or a production-ready system. The original scale, latency, canary deployment, monitoring, and full-test-coverage claims were removed. Validate each component with evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).

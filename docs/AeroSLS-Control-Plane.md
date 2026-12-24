@@ -1,4 +1,6 @@
 > ## Status: superseded in part — read this first
+
+> **Claim status:** use [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md) for current public claims. The separate control-plane design below is not being built.
 >
 > This document was written before Orchestration Plan Phases 4–7. It
 > describes a Kubernetes-shaped **separate control-plane process**: cluster
@@ -71,7 +73,7 @@
 
 ## **AeroSLS Control Plane Architecture**
 
-**AeroSLS Control Plane** - a complete management interface that rivals Kubernetes but leverages SLS's unique capabilities.
+**AeroSLS Control Plane (historical design sketch)** — a separate control-plane process that was superseded by in-kernel orchestration. It is not a shipped Kubernetes replacement.
 
 ```plaintext
 // include/aerosls/control/control_plane.h
@@ -454,7 +456,7 @@ typedef struct {
     /* SLS-specific features */
     struct {
         bool                persistent_execution;  /* Survive crashes */
-        bool                live_migration;        /* Zero-downtime move */
+        bool                live_migration;        /* Planned only - not built; cold migration exists */
         int                 checkpoint_interval;   /* Seconds */
         bool                encrypted_memory;      /* Memory encryption */
         bool                replicated_memory;     /* Cross-node replication */
@@ -1632,9 +1634,9 @@ spec:
   # SLS-specific features
   sls_features:
     persistent_execution: true     # Survive crashes!
-    live_migration: true           # Zero-downtime move
+    live_migration: false          # Planned only; cold migration exists
     checkpoint_interval: 300       # Every 5 minutes
-    encrypted_memory: true         # PCI-DSS compliance
+    encrypted_memory: true         # planning example, not a compliance claim
     replicated_memory: true        # HA across nodes
 
 ---

@@ -65,6 +65,19 @@ This ledger separates claims that are proven by the repository or a live check f
 | AI agents and workflows execute as built-in OS objects. | Proven (limited) | `docs/COMMANDS.md` AI Agents and Workflows sections; agent and workflow shell commands are documented. No dedicated automated agent/workflow test was found in `tests/` during this ledger pass. | Use only after a live demo and a focused test; state “documented commands” until then. |
 | Runs Windows on Raspberry Pi. | Planned | No ARM64 or Windows support evidence. | Do not publish. |
 
+## Public docs reviewed (2026-12-24)
+
+- `README.md` — removed the "AI Driven" title claim, the "boots on any modern machine" wording, the fixed boot-time claim, the "full REST API" wording, the real-hardware blanket claim, and the AI query panel wording. Marked RISC-V and ARM64 as experimental targets.
+- `docs/AeroSLS-Marketing-Ideas.md` — cleaned and linked to this ledger.
+- `docs/AeroSLS-Benefits-Use-Cases.md` — marked concept sections as planned and removed unverified figures and replacement claims.
+- `docs/AeroSLS-Phase5-Announcement.md` — narrowed the isolation claim to the tested QEMU scope and removed the container/hypervisor replacement claim.
+- `docs/agents-workflows.md` — marked as a planned showcase. Clarified that the LLM path uses an external endpoint, not a built-in gateway.
+- `docs/AeroLogix-AeroSLS-Application.md` and `docs/AeroSLS-StoreFlow-Application.md` — marked as internal concepts. Removed pricing, ROI, performance, scale, availability, and production-readiness claims.
+- `docs/AeroSLS-Full-Integration.md`, `docs/AeroSLS-Service-Mesh.md`, and `docs/AeroSLS-QEMU-Deployment-Architecture.md` — marked as historical design sketches. Removed zero-copy, nanosecond latency, no-data-loss, and default-server claims.
+- `docs/AeroSLS-Control-Plane.md` — kept the existing superseded note and marked `live_migration` as planned only.
+- `docs/AeroSLS-VSCode-Extension.md` — marked as planned editor tooling.
+- `docs/COMMANDS.md` — clarified that the Navigator AI helper and agent path are not a built-in multi-provider gateway, and marked agent/workflow claims as documented but needing a live demo.
+
 ## Evidence gaps to close next
 
 1. End-to-end benchmark for any speed claim, with a copied command and workload.

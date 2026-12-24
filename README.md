@@ -1,4 +1,6 @@
-# AeroSLS OS - An AI Driven Single Level Storage OS
+# AeroSLS OS - A Single Level Storage OS
+
+> **Claim status:** Public claims and evidence are tracked in [`docs/AeroSLS-Marketing-Claims-Ledger.md`](docs/AeroSLS-Marketing-Claims-Ledger.md). This README describes the shipped x86-64/QEMU path. RISC-V and ARM64 are experimental build targets, not proven production support.
 
 ---
 
@@ -34,7 +36,7 @@ sudo apt install -y \
     build-essential python3
 ```
 
-> `grub-efi-amd64-bin` is required so `grub-mkrescue` produces a **UEFI + BIOS hybrid ISO** that boots on any modern machine without enabling CSM.
+> `grub-efi-amd64-bin` is required so `grub-mkrescue` produces a **UEFI + BIOS hybrid ISO**. Test the image on your target hardware before deployment.
 
 The cross-compiler is expected as `x86_64-elf-gcc`. If your distro provides it as `x86_64-linux-gnu-gcc` instead, create a symlink:
 
@@ -43,7 +45,7 @@ sudo ln -sf /usr/bin/x86_64-linux-gnu-gcc /usr/local/bin/x86_64-elf-gcc
 sudo ln -sf /usr/bin/x86_64-linux-gnu-ld  /usr/local/bin/x86_64-elf-ld
 ```
 
-For the RISC-V target, also install:
+For the experimental RISC-V build target, also install:
 
 ```bash
 sudo apt install -y gcc-riscv64-unknown-elf
@@ -57,7 +59,7 @@ cd slsos
 make x86-iso
 ```
 
-This produces `sls_operating_system.iso` — a UEFI + BIOS bootable GRUB2 disc image with the kernel binary and the full Navigator SPA **embedded inside the kernel itself**.
+This produces `sls_operating_system.iso` — a UEFI + BIOS bootable GRUB2 disc image with the kernel binary and the Navigator SPA **embedded inside the kernel itself**.
 
 > **Rebuilding the Navigator UI:** if you change `slsos-sim/src/`, regenerate the embedded bundle, **commit it**, and rebuild the ISO:
 >
@@ -100,7 +102,7 @@ Or use the Makefile shortcut (interactive, with display):
 make x86-run
 ```
 
-The kernel boots in ~3 seconds. The serial log is written to `sls_kernel_debug.log`. A clean boot looks like:
+Boot time depends on the host. The serial log is written to `sls_kernel_debug.log`. A clean boot looks like:
 
 ```
 [HW] CPU GenuineIntel family=6 model=158
@@ -117,7 +119,7 @@ The kernel boots in ~3 seconds. The serial log is written to `sls_kernel_debug.l
 
 ### Step 4: Verify the REST API
 
-The kernel exposes a full REST API on guest port 3000, forwarded to host port 3001:
+The kernel exposes a REST API on guest port 3000, forwarded to host port 3001:
 
 ```bash
 # System health
@@ -148,7 +150,7 @@ http://localhost:3001/
 
 The **Address Space Map**, **WAL Log**, **Service Monitor**, and **Query Console** tabs all read live data from the running kernel.
 
-> **Alternatively** — the `slsos-sim` repo runs a Node.js development server that proxies the same API routes to the kernel and adds an AI query panel:
+> **Alternatively** — the `slsos-sim` repo runs a Node.js development server that proxies the same API routes to the kernel:
 >
 > ```bash
 > cd slsos-sim && npm install && npm run dev -- --port 3000 --host
@@ -187,7 +189,7 @@ Each console gives you a **shell prompt**. That needed building: `kernel.c` ente
 
 ## **2. Real Hardware**
 
-AeroSLS boots on any x86-64 machine with an Intel e1000/e1000e NIC (available as a ~$10 PCIe card, or built into many server boards).
+The documented real-hardware path uses an x86-64 machine with an Intel e1000/e1000e NIC. This path has documented steps, not an automated real-hardware test.
 
 ### Flash to USB
 
@@ -195,7 +197,7 @@ AeroSLS boots on any x86-64 machine with an Intel e1000/e1000e NIC (available as
 sudo dd if=sls_operating_system.iso of=/dev/sdX bs=4M status=progress
 ```
 
-Replace `/dev/sdX` with your USB drive (`lsblk` to identify it). The ISO is a hybrid image — it boots from both **USB** and **optical disc** in both **UEFI native** and **BIOS/CSM** modes.
+Replace `/dev/sdX` with your USB drive (`lsblk` to identify it). The ISO is built as a hybrid image for **USB** and **optical disc** in **UEFI native** and **BIOS/CSM** modes. Test your target machine.
 
 ### Boot
 

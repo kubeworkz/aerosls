@@ -1,12 +1,14 @@
-# AeroSLS Phase 5 — Self-Hosted: A Capability-Secure OS That Doesn't Need Containers or Hypervisors
+# AeroSLS Phase 5 — Self-Hosted: Capability-Secure Isolation Without a Nested Container Runtime
 
-*A from-scratch microkernel with a working POSIX userland, in-guest networking, and drivers that live outside the kernel — all isolated by capability channels, not by a nested runtime.*
+*A from-scratch microkernel with a working POSIX userland, in-guest networking, and drivers that live outside the kernel. Workloads in the tested QEMU scope are isolated by capability channels.*
+
+> **Claim status:** See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md). This announcement describes the tested QEMU milestone. It is not a claim that AeroSLS replaces all container or hypervisor platforms, runs Docker images, or ships certified production drivers.
 
 ---
 
 ## What Phase 5 is
 
-Phase 5 is the self-hosted milestone: the AeroSLS microkernel now boots a complete, cooperating system from a single initrd — no monolithic kernel, no Linux underneath, no virtualization layer required to isolate workloads.
+Phase 5 is the self-hosted milestone: the AeroSLS microkernel boots a cooperating system from a single initrd — no monolithic kernel and no Linux kernel underneath. The tested isolation mechanism is capability-based microkernel isolation, not a nested container runtime.
 
 At boot, the kernel hands control to **five isolated sidecar processes**, each with only the capabilities it was granted:
 
@@ -15,7 +17,7 @@ At boot, the kernel hands control to **five isolated sidecar processes**, each w
 | `init` | Boot orchestration: spawns the system, runs `/etc/init.rc` |
 | Device Manager | PCI discovery and device registry |
 | Ramdisk driver | Storage service behind the VFS |
-| POSIX sidecar | Full userland: VFS, fork/exec, applets, interactive shell |
+| POSIX sidecar | Userland: VFS, fork/exec, applets, interactive shell |
 | Network sidecar | Socket service over capability-wired channels |
 
 Every one of them communicates over **kernel capability channels** — a message carries data and rights, and the kernel enforces both. Drivers are not kernel code; they are ordinary isolated processes with a capability contract.
@@ -23,17 +25,17 @@ Every one of them communicates over **kernel capability channels** — a message
 ## What actually works today (verified in QEMU)
 
 - **A real POSIX environment** — aerofs VFS on the storage sidecar, `fork`/`exec`, a boot script (`init.rc`) with quotes, escapes, pipes, and `<`/`>` redirects, and a userland of applets (`echo`, `ls`, `cat`, …) ending in an **interactive `sh` shell** on the serial console.
-- **Networking end-to-end** — a POSIX→network RPC path wired through capability channels: `NET_INFO` handshake, sockets, bind/listen/accept/connect. `nettest` passes the full round-trip on the real target.
-- **Security by construction** — every syscall is mediated by per-process capability tables; a process can only touch what it was granted. The boot process is fail-fast: a failed network bring-up aborts the boot script at an explicit gate instead of limping on.
-- **Engineering you can verify** — 100+ host tests, kernel-linked tests, an integration suite that boots the whole system under QEMU, and CI that runs source-only guard smokes on every push.
+- **Networking end-to-end** — a POSIX→network RPC path wired through capability channels: `NET_INFO` handshake, sockets, bind/listen/accept/connect. `nettest` passes the round-trip in this QEMU test scope.
+- **Capability mediation** — syscalls are mediated by per-process capability tables in the tested paths. A process can touch only what it was granted. The boot process is fail-fast: a failed network bring-up aborts the boot script at an explicit gate.
+- **Engineering you can verify** — host tests, kernel-linked tests, an integration suite that boots the system under QEMU, and CI source-only guard smokes on every push.
 
 ## The claim we can defend
 
-> **AeroSLS replaces the container-and-hypervisor isolation stack with capability-based microkernel isolation.**
+> **In the tested QEMU scope, AeroSLS uses capability-based microkernel isolation for its sidecars and POSIX environment without a Linux kernel or Docker in the trust chain.**
 
-Containers and VMs achieve isolation by *nesting* — a container runtime inside a Linux kernel, a guest OS inside a hypervisor. AeroSLS achieves isolation with *the OS itself*: capability tables, channel IPC, and fault isolation in the kernel. There is no Linux, no Docker, and no VM layer in the trust chain.
+This is an isolation mechanism, not a claim that AeroSLS replaces all container or hypervisor platforms. Do not claim that it runs Docker images or offers production device drivers.
 
-**What we are not claiming (yet):** AeroSLS does not run Docker images, does not yet boot bare-metal hardware (development is on QEMU), and its network/storage drivers are not yet production device drivers. The claim is architectural: the isolation substrate exists and is demonstrated; the drivers and bare-metal port are the next milestones.
+**What we are not claiming (yet):** AeroSLS does not run Docker images. The automated evidence is QEMU-based, and the network and storage drivers are not certified production device drivers. The README has documented real-hardware boot steps, but this announcement does not claim an automated real-hardware test. Do not claim that AeroSLS replaces Kubernetes, Docker, or hypervisors for general production workloads.
 
 ## Try it
 
@@ -48,8 +50,8 @@ Watch `Root filesystem mounted` → `nettest ALL DONE` → `System ready` → a 
 
 ## Roadmap to the full claim
 
-1. **Bare-metal x86_64 boot** — remove QEMU from the story.
-2. **Real drivers in sidecars** — NIC and disk drivers as capability-isolated services (replacing the mock TCP server and ramdisk).
-3. **Bring your own workload** — port a real program onto the POSIX sidecar and demo it surviving a neighbor's fault, isolated by capabilities alone.
+1. **Real-hardware validation report** — run the documented real-hardware path and record the result outside QEMU.
+2. **Production drivers** — validate NIC and disk drivers beyond the current test scope.
+3. **Workload demo** — port a real program onto the POSIX sidecar and show fault isolation in a live demo.
 
-*Phase 5 status: self-hosted system booting in QEMU with POSIX userland and in-guest networking — verified end-to-end.*
+*Phase 5 status: self-hosted system booting in QEMU with POSIX userland and in-guest networking.*

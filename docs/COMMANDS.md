@@ -1,5 +1,7 @@
 # AeroSLS Command Reference
 
+> **Claim status:** public claims and evidence are tracked in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md). This reference describes the x86-64/QEMU build. Do not turn a documented command into a broader performance, availability, ARM64, or LLM-gateway claim.
+
 AeroSLS exposes four command surfaces:
 
 1. **Serial Shell** — interactive shell on COM1, reached via a USB-UART adapter on real hardware or the QEMU `-serial` flag.
@@ -606,7 +608,9 @@ Dynamic web asset store (served alongside the compiled-in Navigator bundle).
 
 ### AI Agents (Phase H)
 
-First-class OS objects wrapping an LLM inference endpoint, a permitted tool set, and a persistent memory table.  Agents execute a **ReAct** (Reason + Act) loop: the LLM reasons, calls kernel tools (DB read/write, tier promote, stream I/O), then produces a final text answer — all without leaving the kernel address space.
+> **Status:** the agent and workflow shell commands are documented but need a live demo before public claims. Agents call an **external** LLM endpoint. AeroSLS does not include a proven built-in multi-provider LLM gateway.
+
+First-class OS objects wrapping an external LLM inference endpoint, a permitted tool set, and a persistent memory table. Agents execute a **ReAct** (Reason + Act) loop: the LLM reasons, calls kernel tools (DB read/write, tier promote, stream I/O), then produces a final text answer.
 
 
 | Command                                      | Description                                            |
@@ -1369,7 +1373,9 @@ make x86-iso
 
 ## AI Backend
 
-The Navigator's AI Co-Processor (`/api/ai/generate`) supports three backends, configured via `slsos-sim/.env`:
+> **Scope:** this section configures the Navigator UI's `/api/ai/generate` helper through `slsos-sim/.env`. It is not a built-in kernel LLM gateway and does not prove a multi-provider gateway claim.
+
+The Navigator's AI Co-Processor (`/api/ai/generate`) can call three configured backends:
 
 
 | Variable            | Values                                     | Default                        |
@@ -1382,7 +1388,7 @@ The Navigator's AI Co-Processor (`/api/ai/generate`) supports three backends, co
 | `OPENAI_API_KEY`    | API key (use any string for local servers) | `local`                        |
 
 
-**Ollama - fully local (default):**
+**Ollama - local endpoint (Navigator default):**
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
@@ -1408,5 +1414,5 @@ OPENAI_BASE_URL=http://localhost:1234/v1
 AI_MODEL=your-loaded-model
 ```
 
-> Memory frame data, WAL entries, and kernel state stay on your machine when using Ollama. Only the formatted prompt is sent — and only to `localhost`.
+> When `OLLAMA_BASE_URL` points to `localhost`, prompts go only to that local endpoint. If you point it at a remote address, prompts leave the machine.
 

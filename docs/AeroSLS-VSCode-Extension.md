@@ -1,4 +1,8 @@
-## Immediate Solution: VS Code Without Extension
+# AeroSLS VS Code Extension — Planned Tooling
+
+> **Status: planned editor tooling, not a shipped product claim.** The SIMI language, extension, snippets, and build scripts below are design plans. They are not evidence that a SIMI compiler or extension is complete. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
+
+## Planned Setup: VS Code Without Extension
 
 ### 1. VS Code Workspace Configuration
 

@@ -1,8 +1,11 @@
-## **SLS Service Mesh - Complete Implementation**
+# SLS Service Mesh — Internal Design Sketch (Not Shipped)
 
-Where services communicate through shared persistent memory instead of network calls. This is truly revolutionary.
+> **Status: historical design sketch, not an implementation or product claim.** Zero-copy messaging, nanosecond or microsecond latency, RDMA, failover, and "complete implementation" claims in this file are planned or unproven. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
+
+This sketch explores services that communicate through shared persistent memory instead of network calls. It is not evidence that a complete service mesh or zero-copy path is shipped.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/mesh/mesh_core.h
 #ifndef AEROSLS_MESH_CORE_H
 #define AEROSLS_MESH_CORE_H
@@ -68,6 +71,7 @@ typedef enum {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/mesh/service.h
 #ifndef AEROSLS_MESH_SERVICE_H
 #define AEROSLS_MESH_SERVICE_H
@@ -193,6 +197,7 @@ typedef struct sls_service {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/mesh/channel.h
 #ifndef AEROSLS_MESH_CHANNEL_H
 #define AEROSLS_MESH_CHANNEL_H
@@ -348,6 +353,7 @@ typedef struct sls_channel {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/mesh/mesh.h
 #ifndef AEROSLS_MESH_MESH_H
 #define AEROSLS_MESH_MESH_H
@@ -458,6 +464,7 @@ typedef struct sls_service_mesh {
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/mesh/mesh_manager.c
 #include <stdlib.h>
 #include <string.h>
@@ -718,6 +725,7 @@ int sls_mesh_discover_service_all(sls_service_mesh_t *mesh,
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/mesh/channel_manager.c
 #include <stdlib.h>
 #include <string.h>
@@ -1147,6 +1155,7 @@ int sls_mesh_request_response(sls_service_mesh_t *mesh,
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // src/mesh/health_check.c
 #include <stdlib.h>
 #include <stdio.h>
@@ -1270,6 +1279,7 @@ static long timespec_diff_ms(const struct timespec *a,
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // include/aerosls/mesh/mesh_api.h
 #ifndef AEROSLS_MESH_API_H
 #define AEROSLS_MESH_API_H
@@ -1365,6 +1375,7 @@ int sls_service_set_tls(sls_service_t *service,
 ```
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // examples/mesh_demo.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -1499,17 +1510,8 @@ int main(int argc, char *argv[]) {
 }
 ```
 
-#### This comprehensive SLS Service Mesh implementation provides:
+#### Status
 
-1. **Zero-copy messaging** through shared persistent memory
-2. **Service discovery** with distributed registry
-3. **Multiple endpoint types** (shared memory, TCP, Unix sockets, RDMA)
-4. **Circuit breaker pattern** for fault tolerance
-5. **Request-response**, publish-subscribe, and streaming patterns
-6. **Backpressure handling** with watermarks
-7. **Health checking** with automatic failover
-8. **Load balancing** across service instances
-9. **Message validation** with magic numbers and checksums
-10. **Observability** with tracing and metrics
+This is a historical design sketch, not a shipped service mesh. The original zero-copy, memory-speed nanosecond latency, automatic failover, load-balancing, and observability claims were removed because they have no evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
-The key innovation is that service-to-service communication happens at memory speed (nanoseconds) instead of network speed (milliseconds), because services share memory directly through SLS. This is impossible in traditional microservices architectures.
+For the proven cluster primitives, see the service registry, workload reconciler, service mesh building blocks, and circuit-breaker tests in the ledger.

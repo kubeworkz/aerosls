@@ -1,15 +1,17 @@
 ## **AI Agent & Workflow Showcase Plan**
 
-### **What the kernel already supports**
+> **Status: planned showcase, not a proven public claim.** The commands below are documented in `docs/COMMANDS.md`, but no dedicated automated agent/workflow test was found during the ledger review. Run a live demo before public use. The agent path calls an **external** OpenAI-compatible endpoint; AeroSLS does not include a proven built-in LLM gateway. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
-The agent engine is a first-class kernel subsystem with:
+### **What the kernel is documented to support (validate live before publishing)**
+
+The documented agent engine includes:
 
 - **ReAct loop** (up to 8 steps per `agent_run`) — Reason, Act, Observe cycle
 - **Tools the agent can call**: `db_select`, `db_insert`, `db_query`, `tier_promote`, `stream_read`, `agent_run` (sub-agent chaining)
 - **Persistent memory** — `last_answer` stored in a DB_TABLE, survives reboots
 - **Conversation history** — stored in a STREAM object
 - **Workflow chaining** — pipes `last_answer` from step N → input of step N+1
-- **LLM inference** — any OpenAI-compatible HTTP endpoint (can point at local Ollama or cloud)
+- **LLM inference** — an external OpenAI-compatible HTTP endpoint (for example Ollama on the host or a cloud endpoint). This is not a built-in multi-provider gateway.
 
 ### **Proposed Agents (IBM AIOps parallels)**
 

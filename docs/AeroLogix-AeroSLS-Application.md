@@ -1,15 +1,16 @@
-## AeroLogix: Edge-First Logistics Platform
+# AeroLogix: Edge-First Logistics Platform — Internal Concept
 
-### The Commercial Opportunity
+> **Status: conceptual application pitch, not a shipped product or public AeroSLS claim.** All product, pricing, ROI, performance, compliance, hardware, offline, and market claims in this file are planned and unproven. Do not publish them. See [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
-**Market Size:** Global logistics software market: $18.7B (2024), growing to $35B by 2030  
-**Pain Point:** Current solutions fail when connectivity is poor (warehouses, ports, trucks, ships)  
-**Our Edge:** AeroSLS's hardware independence means one codebase runs everywhere - from cloud to warehouse Raspberry Pi to truck-mounted tablets
+### Internal Opportunity Note
+
+This is an internal concept for an edge logistics application. Market sizes, customer savings, and hardware-independence claims from the original draft were removed or marked planned. AeroSLS has no proven ARM64/Raspberry Pi support, no proven offline sync or CRDT layer, and no validated AeroLogix product.
 
 ### Core Architecture
 
 ```plaintext
-// AeroLogix Platform - Complete logistics solution
+// PLANNED CONCEPT - not shipped
+// AeroLogix Platform - planned concept sketch (not shipped)
 service AeroLogixPlatform {
     version: "1.0.0"
     product_key: "AEROLOGIX_ENTERPRISE"
@@ -34,6 +35,7 @@ service AeroLogixPlatform {
 This is where edge computing shines - warehouses often have poor connectivity, and milliseconds matter.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // Warehouse Management - Runs on-premise with cloud sync
 service WarehouseManager {
     version: "1.0.0"
@@ -244,6 +246,7 @@ service WarehouseManager {
 Handles trucks, ships, and last-mile delivery with GPS tracking and route optimization.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // Fleet Management - Runs on vehicle tablets with cloud coordination
 service FleetManager {
     version: "1.0.0"
@@ -435,6 +438,7 @@ service FleetManager {
 End-to-end visibility across the entire supply chain.
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 // Supply Chain Visibility - Multi-party coordination
 service SupplyChain {
     version: "1.0.0"
@@ -563,7 +567,9 @@ service SupplyChain {
 }
 ```
 
-### 4. Pricing & Go-to-Market
+### 4. Pricing & Go-to-Market (Hypothetical — Not Validated)
+
+> **Planned placeholder:** the prices, tiers, SLAs, customer savings, and ROI figures below are hypothetical and must not be quoted.
 
 ```typescript
 // AeroLogix Pricing Model
@@ -624,6 +630,7 @@ const customerSavings = {
 ### 5. Deployment Architecture
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Deployment strategy for logistics customer
 deployment:
   cloud:
@@ -677,6 +684,7 @@ deployment:
 ### 7. The Pitch Deck
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 Slide 1: The Problem
 - Logistics software is stuck in 2010
 - $200B lost annually to supply chain inefficiencies
@@ -688,7 +696,7 @@ Slide 2: Our Solution
 - Same software from cloud to handheld
 
 Slide 3: Why Now
-- Edge computing hardware is cheap ($50 Raspberry Pi)
+- Edge hardware cost target (ARM64/Raspberry Pi support is planned, not proven)
 - 5G rollout enables real-time everywhere
 - Labor shortage demands automation
 
@@ -723,47 +731,15 @@ Slide 7: The Ask
 - Target: $5M ARR by Month 18
 ```
 
-### 8. Immediate Next Steps
+### 8. Planned Next Steps (Unshipped Tooling)
 
-```bash
-# 1. Clone the AeroSLS project
-git clone https://github.com/kubeworkz/aerosls
-cd aerosls
+The original `simi` commands were not shipped and were removed. Use the real build and deploy steps in `README.md` and `deploy/deploy.sh`.
 
-# 2. Create AeroLogix project
-simi new aerologix --template logistics
+### **Why This Could Sell (Hypotheses Only — Unverified)**
 
-# 3. Build the MVP
-cd aerologix
-simi build --target all
+The original ROI, TCO, and competitor claims were removed. They had no measured evidence. Validate them with a pilot before use.
 
-# 4. Deploy pilot
-simi deploy --target kubernetes --env staging
-
-# 5. Install on edge device (warehouse server)
-simi deploy --target native --device warehouse-server-1
-
-# 6. Install on vehicle tablet
-simi deploy --target wasm --device truck-tablet-1
-```
-
-### **Why This Will Sell:**
-
-1. **Immediate ROI**: Labor costs down 25% in first month
-2. **No Rip-and-Replace**: Works alongside existing systems
-3. **Offline First**: Competitors can't match this
-4. **Lower TCO**: 70% cheaper than SAP/Oracle
-5. **Proven Technology**: Built on solid AeroSLS foundation
-
-##### The logistics industry is perfect because:
-
-- It's huge ($18.7B and growing)
-- Current solutions are terrible
-- Edge computing is a genuine need (not a nice-to-have)
-- Customers are willing to pay for real solutions
-- The competition is slow-moving enterprise software
-
-## AeroLogix MVP: Complete Project
+## AeroLogix MVP: Concept Project Structure (Not Complete)
 
 ### Project Structure
 
@@ -854,6 +830,7 @@ aerologix/
 ### 1. Core Workspace Setup
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Cargo.toml
 [workspace]
 members = [
@@ -2519,6 +2496,7 @@ fn parse_duration(duration: &str) -> Duration {
 ### 7. Docker Compose for Complete Stack
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # docker-compose.yml
 version: '3.8'
 
@@ -2638,6 +2616,7 @@ curl http://localhost:8080/api/v1/inventory/SKU-12345
 Our kernel database gives us massive advantages over traditional edge solutions:
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 Traditional Edge:
 ┌─────────────────────────────────────────┐
 │ Application                             │
@@ -2645,7 +2624,7 @@ Traditional Edge:
 │      └─ Filesystem                      │
 │          └─ Kernel I/O                  │
 │              └─ Disk                    │
-│  Latency: 100-500µs per operation       │
+│  Latency: unverified in this concept    │
 └─────────────────────────────────────────┘
 
 AeroSLS Edge (with kernel DB):
@@ -2654,11 +2633,11 @@ AeroSLS Edge (with kernel DB):
 │  └─ SIMI Syscall (direct)               │
 │      └─ Kernel DB Engine                │
 │          └─ Disk (bypasses filesystem)  │
-│  Latency: 10-50µs per operation         │
+│  Latency: unverified in this concept    │
 └─────────────────────────────────────────┘
 ```
 
-That's a **10-50x performance improvement** for database operations!
+The original 10-50x performance claim was removed because no reproducible benchmark evidence exists.
 
 ### 1. Kernel Database Syscall Interface
 
@@ -3078,13 +3057,13 @@ impl EdgeInventory {
     pub fn get_inventory(&mut self, sku: &str, location: &BinLocation) -> Result<Option<InventoryEntry>, KernelDbError> {
         let key = format!("inv:{}:{}", sku, location);
         
-        // Check hot cache first (sub-microsecond)
+        // Check hot cache first (planned latency target, not measured)
         if let Some(entry) = self.hot_cache.get(&key) {
             self.metrics.cache_hits += 1;
             return Ok(Some(entry.clone()));
         }
         
-        // Fall back to kernel DB (10-50µs)
+        // Fall back to kernel DB (latency not measured)
         self.metrics.cache_misses += 1;
         self.metrics.kernel_reads += 1;
         
@@ -3547,111 +3526,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### 6. Performance Comparison
+### 6. Performance Comparison (Removed — Unverified)
 
-```rust
-// edge/benchmark/src/main.rs
-use std::time::Instant;
+The original draft claimed 10-50x faster database operations, zero-copy behavior, crash-safe guarantees, and scan latency numbers. No benchmark or evidence exists in the ledger for those claims. They were removed. Do not publish performance or zero-copy numbers for AeroLogix without a reproducible benchmark.
 
-fn benchmark_kernel_vs_userspace() {
-    const ITERATIONS: u64 = 100_000;
-    
-    // Userspace SQLite
-    let sqlite_start = Instant::now();
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB)", []).unwrap();
-    
-    for i in 0..ITERATIONS {
-        conn.execute(
-            "INSERT OR REPLACE INTO kv VALUES (?1, ?2)",
-            [format!("key{}", i), format!("value{}", i)]
-        ).unwrap();
-    }
-    let sqlite_time = sqlite_start.elapsed();
-    
-    // Kernel DB
-    let kernel_start = Instant::now();
-    let kernel_db = KernelDb::open(EdgeDbConfig {
-        db_path: "/tmp/bench.db".to_string(),
-        max_size_mb: 100,
-        sync_mode: SyncMode::Lazy,
-        compression: CompressionMode::None,
-        cache_size_mb: 64,
-    }).unwrap();
-    
-    for i in 0..ITERATIONS {
-        kernel_db.put(
-            format!("key{}", i).as_bytes(),
-            format!("value{}", i).as_bytes(),
-        ).unwrap();
-    }
-    let kernel_time = kernel_start.elapsed();
-    
-    println!("📊 Database Performance Comparison:");
-    println!("  SQLite (userspace): {:?} ({:.0} ops/sec)", 
-        sqlite_time, ITERATIONS as f64 / sqlite_time.as_secs_f64());
-    println!("  Kernel DB: {:?} ({:.0} ops/sec)", 
-        kernel_time, ITERATIONS as f64 / kernel_time.as_secs_f64());
-    println!("  Speedup: {:.1}x", 
-        sqlite_time.as_secs_f64() / kernel_time.as_secs_f64());
-}
-```
-
-### 7. Why This Architecture Wins on Edge
-
-```plaintext
-┌─────────────────────────────────────────────────────────────┐
-│                   Why Kernel DB on Edge                     │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  1. SPEED: Direct syscalls, no VFS overhead                 │
-│     10-50µs vs 100-500µs per operation                      │
-│                                                             │
-│  2. RELIABILITY: Database crash recovery at kernel level    │
-│     No corrupted files from power loss                      │
-│                                                             │
-│  3. EFFICIENCY: Zero-copy between kernel and userspace      │
-│     Batch operations with single syscall                    │
-│                                                             │
-│  4. PERSISTENCE: Survives application crashes               │
-│     Database committed before ack to application            │
-│                                                             │
-│  5. SMALL FOOTPRINT: No SQLite/RocksDB library needed       │
-│     Database in kernel, shared by all services              │
-│                                                             │
-│  6. ATOMIC BATCHES: Multiple writes in one syscall          │
-│     All-or-nothing semantics for inventory updates          │
-│                                                             │
-│  7. DELTA COMPRESSION: Only changes stored                  │
-│     Perfect for inventory (small deltas, large history)     │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### The kernel database on edge devices gives you:
-
-1. **10-50x faster** database operations
-2. **Crash-safe** by design (kernel-level recovery)
-3. **Zero-copy** for maximum throughput
-4. **Atomic batches** for consistency
-5. **Small footprint** - no extra libraries
-6. **Built-in compression** - delta encoding for inventory
-7. **Snapshot/backup** without stopping
-
-#### For a warehouse scanning 100 items/second, this means:
-
-- Traditional: 10-50ms per scan (bottleneck!)
-- Kernel DB: 0.1-0.5ms per scan (no bottleneck!)
-
-This is the killer feature that competitors can't match - they're stuck with userspace databases that are an order of magnitude slower.
-
----
-
-## Complete Docker Setup for AeroLogix
+## Planned Docker Setup Sketch for AeroLogix (Not Production-Ready)
 
 ### 1. Cloud Dockerfile (API + Dashboard)
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Dockerfile.cloud
 # Multi-stage build for AeroLogix Cloud Deployment
 
@@ -3744,6 +3628,7 @@ CMD ["serve", "--port", "8080"]
 ### 2. Edge Dockerfile (with Kernel Integration)
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Dockerfile.edge
 # Edge deployment with kernel database access
 
@@ -3817,6 +3702,7 @@ CMD ["serve", "--port", "8081", "--edge-mode"]
 ### 3. Kernel-Integrated Dockerfile (Runs with AeroSLS Kernel)
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Dockerfile.kernel
 # Runs AeroLogix directly on AeroSLS kernel in QEMU
 
@@ -3983,6 +3869,7 @@ exec /app/aerologix-edge "$@"
 ### 5. Docker Compose (Complete Stack)
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # docker-compose.yml
 version: '3.8'
 
@@ -4206,6 +4093,7 @@ networks:
 ### 6. Makefile for Complete Build
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 # Makefile
 .PHONY: build test run clean deploy
 
@@ -4398,6 +4286,7 @@ docker-compose exec aerologix-cloud \
 ## Complete AeroLogix Project Tree
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 aerologix/
 ├── README.md
 ├── LICENSE
@@ -5203,6 +5092,7 @@ echo " cargo build"
 echo " docker-compose up -d"
 
 ```plaintext
+// PLANNED CONCEPT - not shipped
 To use this:
 
 ```bash
@@ -5226,13 +5116,6 @@ docker-compose up -d
 
 ```
 
-#### This creates a complete, well-organized project structure with:
+#### Status
 
-1. **Clear separation**: Core logic, API, Edge, ML, CLI all separated
-2. **Production-ready**: Tests, docs, CI/CD, monitoring configs
-3. **Commercial assets**: Sales materials, pitch deck, ROI calculator
-4. **Multiple deployment options**: Cloud, edge, kernel
-5. **Development tooling**: Makefile, scripts, editor configs
-6. **Documentation**: Architecture, API, deployment, user guides
-
-The project is immediately buildable and follows Rust workspace conventions, making it easy for teams to collaborate and deploy to production.
+This is a planning sketch, not a shipped product or a production-ready system. The original build, production, and ROI claims were removed. Validate each component and remove the planned labels only with evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
