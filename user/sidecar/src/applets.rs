@@ -73,9 +73,10 @@
 //!   expanding `$?`), backslash escapes the next character outside
 //!   quotes (so `\ `, `\$`, `\|`, … are literal), bare command names
 //!   resolve through the exported `PATH` (default `/bin`), and the
-//!   builtins `export` (set / list), `setenv NAME value`, `unset NAME...`
-//!   and `unsetenv NAME` run in the shell itself, mutating the persistent
-//!   env region. Leading `NAME=value` words are scoped assignments: they
+//!   builtins `export` (set / list), `setenv NAME value`, `unset NAME...`,
+//!   `unsetenv NAME` and `help` (list builtins and registered applets) run
+//!   in the shell itself, mutating the persistent env region when needed.
+//!   Leading `NAME=value` words are scoped assignments: they
 //!   persist only for a builtin (POSIX special-builtin rule) or a bare
 //!   assignment line, and `PATH=x cmd` scopes the search path to that
 //!   command only.
@@ -2978,12 +2979,19 @@ fn valid_name(name: &str) -> bool {
     cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The shell's builtin command names, in the order `help` prints them.
+/// `exit` is handled before `is_builtin` in `run_line`; `fg` has its own
+/// branch there because it blocks on the child.
+const BUILTIN_NAMES: &[&str] = &[
+    "bg", "cd", "exit", "export", "fg", "help", "jobs", "kill", "pwd", "setenv", "unset", "unsetenv",
+];
+
 /// A command the shell runs itself instead of forking: builtins mutate
 /// the shell's persistent env region, so they must execute in the shell
 /// task. v1: recognized only as the bare name (no `/`), standalone
 /// (no pipeline) — see `run_line`.
 fn is_builtin(name: &str) -> bool {
-    matches!(name, "export" | "setenv" | "unset" | "unsetenv" | "kill" | "cd" | "pwd" | "jobs" | "fg" | "bg")
+    BUILTIN_NAMES.contains(&name)
 }
 
 /// Apply a stage's `<` / `>` redirects at fd 0 / fd 1. Returns false on
@@ -3775,6 +3783,7 @@ fn run_builtin<K: Kernel, A: BufferAlloc>(
         "pwd" => do_pwd(ctx),
         "jobs" => do_jobs(ctx),
         "bg" => do_bg(ctx, &stage.argv[1..]),
+        "help" => do_help(ctx),
         _ => 2, // unreachable: is_builtin guards the call
     };
     builtin_done(ctx, remainder, &new_env, code)
@@ -4031,6 +4040,33 @@ fn do_pwd<K: Kernel, A: BufferAlloc>(
             }
         }
         Err(_) => 1,
+    }
+}
+
+/// `help` builtin: list the shell's builtins and registered applets.
+fn do_help<K: Kernel, A: BufferAlloc>(
+    ctx: &mut Ctx<'_, K, A>,
+) -> u8 {
+    let task = ctx.task;
+    let mut out = String::from("builtins:");
+    for name in BUILTIN_NAMES {
+        out.push(' ');
+        out.push_str(name);
+    }
+    out.push_str("\napplets:");
+    let applets = ctx.pm.applet_names();
+    if applets.is_empty() {
+        out.push_str(" (none)");
+    }
+    for name in &applets {
+        out.push(' ');
+        out.push_str(name);
+    }
+    out.push('\n');
+    if ctx.vfs().write(task, 1, out.as_bytes()).is_err() {
+        1
+    } else {
+        0
     }
 }
 

@@ -886,6 +886,43 @@ fn sh_unknown_command_prints_not_found_and_exits_127() {
     t.join().unwrap();
 }
 
+/// The `help` builtin lists the shell builtins and every registered applet
+/// in one command, so the POSIX console has a way to discover its commands.
+#[test]
+fn help_builtin_lists_builtins_and_registered_applets() {
+    let mut b = ImageBuilder::new();
+    b.add_dir("/etc", 0o755);
+    b.add_dir("/bin", 0o755);
+    b.add_file("/bin/sh", b"sh\n", 0o755);
+    b.add_file("/etc/init.rc", b"/bin/sh\n", 0o644);
+    let (fake, client) = FakeKernel::new(b.build(), 1);
+    let t = boot_driver(fake);
+    let caps = BootCaps::new(0, 0, 0, None, Some(0), Some(0), None, None);
+    let console = Arc::new(CharNode::console());
+    let mut booted = boot(client.clone(), &caps, console.clone(), FakeAlloc(client.clone()))
+        .expect("boot");
+    booted.run(100);
+    assert_eq!(console.console_io().output(), b"root@aerosls:/# ", "first prompt");
+
+    console.console_io().push_input(b"help\n");
+    booted.run(100);
+    let out = console.console_io().output();
+    let got = String::from_utf8_lossy(&out);
+    assert_eq!(
+        got,
+        "root@aerosls:/# builtins: bg cd exit export fg help jobs kill pwd setenv unset unsetenv\n\
+         applets: [ basename caps cat catalog chmod clear cmp cp cut date devtest dirname \
+         echo env false forkpty_test grep head hostname id init irqtest ln ls mkdir mktemp \
+         mv nc netcheck nettest printf ps realpath rm rmdir seq sh sleep sort sshd stat \
+         tail tee test timeout touch tr true uname uniq unix_echo wc which whoami yes\n\
+         root@aerosls:/# ",
+        "help lists the builtins and every registered applet"
+    );
+
+    client.kill_driver(0);
+    t.join().unwrap();
+}
+
 /// The identity and path applets: uname, hostname, whoami, id, env,
 /// basename, dirname, and which. Each is checked through the real shell
 /// and console, in slices of the growing transcript.

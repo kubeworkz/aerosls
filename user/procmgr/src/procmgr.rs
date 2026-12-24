@@ -466,6 +466,13 @@ impl<K: Kernel, A: BufferAlloc> ProcManager<K, A> {
         self.applets.contains_key(name)
     }
 
+    /// Names of all registered applets, sorted (BTreeMap order). `help`
+    /// uses this to list every command the shell can run without a
+    /// script file under PATH.
+    pub fn applet_names(&self) -> Vec<String> {
+        self.applets.keys().cloned().collect()
+    }
+
     /// `fork`: the child is a new task whose fd table is a *copy* of the
     /// parent's (shared `FileNode`s → shared offsets), cwd/cred copied, and
     /// whose program state is the parent's snapshot plus the fork marker.
