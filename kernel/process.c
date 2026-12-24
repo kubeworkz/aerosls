@@ -2958,7 +2958,24 @@ uint64_t schedule_ring3(uint64_t ctx_rsp) {
  * override in kernel/smp.c reads the LAPIC id. */
 __attribute__((weak)) int smp_on_bsp(void) { return 1; }
 
+/* While smp_uniprocessor_tick() runs from syscall context (single-vCPU
+ * boots have no AP to run microkernel_service_poll), the kernel services it
+ * drives must see kernel context, exactly as they do on an AP or from the
+ * BSP's idle loops. Otherwise cap_send_msg(0, ...) would find the calling
+ * Ring-3 process and cap_maybe_handoff would suspend it mid-syscall. */
+static int g_kernel_service_poll_depth;
+
+void proc_kernel_service_enter(void) {
+    g_kernel_service_poll_depth++;
+}
+
+void proc_kernel_service_leave(void) {
+    if (g_kernel_service_poll_depth > 0)
+        g_kernel_service_poll_depth--;
+}
+
 struct ProcessDescriptor* process_find_current(void) {
+    if (g_kernel_service_poll_depth > 0) return 0;
     /* Off the BSP there is NO Ring-3 process, and saying otherwise is
      * fatal. Ring-3 runs only under BSP machinery — the timer's
      * schedule_ring3, the control plane's kernel_yield_to_ring3, and the

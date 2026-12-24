@@ -54,11 +54,9 @@
 # so a failure says where it stopped rather than only that it failed.
 #
 # ─── The window is sized from measurement, not from a guess ───────────────
-# This smoke boots four vCPUs with multi-threaded TCG, the same configuration
-# as tests/phase5_boot_flake_guard.sh. Single-vCPU TCG stalled the phase chain
-# at nettest on a build host: the network sidecar did not wake within the
-# client reply budget, so the demos never ran. Timed on the reference host
-# with a 0.5s poll, one healthy boot wrote its markers at:
+# This smoke boots single-core (no -smp, so one vCPU and single-threaded
+# TCG) while the flake guard boots four. Timed on the reference host with a
+# 0.5s poll, one healthy boot wrote its markers at:
 #
 #     first '[irqtest] PASS'              62.0s
 #     '[irqtest] ALL PHASES PASS' + '[devtest] PASS'  100.6s
@@ -117,7 +115,7 @@ LOG="${LOG:-/tmp/aerosls_phase5_smoke.log}"
 WINDOW_S="${WINDOW_S:-150}"   # generous: the Phase-5 chain (init -> DM ->
                               # ramdisk -> network -> POSIX -> init.rc:
                               # nettest -> irqtest -> devtest) takes tens of
-                              # seconds booting the phase chain, and this smoke
+                              # seconds booting single-core, and this smoke
                               # shares a busy runner. A boot that really
                               # stalled still fails — the window exists to
                               # stop waiting, not to pass anything.
@@ -151,8 +149,7 @@ boot_once() {
     rm -f "$LOG" "$QERR"
     start=$(date +%s)
     host_before=$(host_state)
-    "$QEMU" -cdrom "$ISO" -display none -m 4G -smp 4 -no-reboot \
-        -accel tcg,thread=multi \
+    "$QEMU" -cdrom "$ISO" -display none -m 4G -no-reboot \
         -netdev user,id=net0 \
         -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
         -serial file:"$LOG" 2>"$QERR" &

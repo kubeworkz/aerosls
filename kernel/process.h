@@ -875,6 +875,12 @@ void linux_futex_deadline_tick(void);
 // running (e.g. a call made from pure kernel context).
 struct ProcessDescriptor* process_find_current(void);
 
+/* Mark kernel-service polling as kernel context (process_find_current()
+ * returns NULL) so kernel services sending on pid 0 never hand off from a
+ * Ring-3 caller that happened to trigger the poll. */
+void proc_kernel_service_enter(void);
+void proc_kernel_service_leave(void);
+
 /* E7 increment 21: stop the current Linux gate task AT the sysret that closes
  * a forwarded read(fd 3), once the replies have returned 196608 bytes. Called
  * from the resume-sentinel trap AFTER the reply is applied and every staged

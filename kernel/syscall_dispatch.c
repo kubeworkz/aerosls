@@ -6,6 +6,7 @@
 #include "tier_mgr.h"
 #include "query_engine.h"
 #include "process.h"
+#include "smp.h"
 #include "linux_thread.h"
 #include "linux_futex.h"
 #include "loader.h"
@@ -159,6 +160,16 @@ static uint64_t sls_legacy_allocate(void* arg) {
 
 // ─── do_syscall ───────────────────────────────────────────────────────────────
 uint64_t do_syscall(uint64_t num, void* arg) {
+    /* Single-vCPU boots have no AP running microkernel_service_poll(). Drive
+     * the uniprocessor fallback here, in process context before any cap lock
+     * is held, so the console/IRQ/service queues are drained even while
+     * Ring-3 tasks stay runnable. The enter/leave bracket makes the services
+     * run as kernel context (no handoff from the Ring-3 caller). */
+    if (!smp_ap_online()) {
+        proc_kernel_service_enter();
+        smp_uniprocessor_tick();
+        proc_kernel_service_leave();
+    }
     /* ── E7 (increment 3): the Linux-personality branch (D1, §3.3) ────────
      * The FIRST thing the dispatcher does, before the driver-SDK switch and
      * before the legacy chain, because the personality decides what `num`
