@@ -1,10 +1,24 @@
+# AeroSLS Benefits and Use Cases — Internal Concept Draft
+
+Status date: 2026-12-24
+
+> **Status: internal planning document, not a public claims page.** This file contains conceptual examples of the planned SIMI language and its services. The examples, APIs, command names, compliance features, scale numbers, cost figures, and performance numbers are **not shipped claims** unless they match a **Proven** row in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md). Do not publish these sections as product capabilities.
+>
+> **What is proven today:** a bootable x86-64 operating system image; single-level storage; built-in relational database with SQL, transactions, indexes, constraints, and journals; built-in vector store with HNSW; partitions and quotas; capability/RBAC isolation; POSIX environments; REST API and web console; cold partition migration in tested scope; and the measured QEMU-SLS code-size and warm-start results.
+>
+> **Marked as planned in this pass:** ARM64/Raspberry Pi support, cross-region Raft replication, CRDT sync, compile-time compliance, automatic observability, full secret management, LLM gateway and local model serving, auto-scaling, sub-50ms latency, 99.999% availability, cost and time savings, and all "replaces Kubernetes/Consul/Vault/Kafka/Datadog/Auth0/Temporal" claims.
+
 ## 1. Edge-to-Cloud Continuum Platform
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Retail Chain with 10,000+ Stores
 
 **Problem**: A large retailer needs consistent application behavior across cloud servers, in-store servers, and IoT devices, with seamless failover between them.
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // RetailEdgePlatform - One service, runs everywhere
 service InventoryManagement {
     version: "1.0.0"
@@ -84,20 +98,23 @@ service InventoryManagement {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- Same code runs on ARM IoT devices, x86 in-store servers, and cloud
-- CRDT state automatically handles network partitions
-- Adaptive sync strategies without code changes
-- 70% reduction in infrastructure code
+**Proven today:** persistent storage, a built-in relational database and vector store, partitions, quotas, RBAC, and POSIX environments.
+
+**Planned (not proven):** the same application code running on ARM IoT devices, x86 servers, and cloud; CRDT state; adaptive sync; and the 70% infrastructure-code reduction. ARM64 support is not built.
 
 ## 2. Multi-Region Financial Services
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Global Payment Processing
 
 **Problem**: A fintech company needs to process payments across 5 regions with strict consistency requirements and regulatory compliance.
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // PaymentProcessor - Multi-region with strong consistency
 service PaymentProcessor {
     version: "2.0.0"
@@ -295,21 +312,23 @@ service PaymentProcessor {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- Raft consensus built-in, not bolted on
-- Automatic cross-region replication
-- Compliance rules enforced at compile time
-- 99.999% availability with automatic failover
-- Regulatory audit trail automatic via distributed tracing
+**Proven today:** SQL transactions, constraints, and journals; RBAC and capability checks; TLS and token authentication; and cold migration and two-node failover in tested scope.
+
+**Planned (not proven):** built-in Raft consensus, cross-region replication, compile-time compliance, 99.999% availability, and automatic distributed tracing. Do not claim compliance certification or multi-region consensus.
 
 ## 3. IoT Fleet Management
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: 100,000 Connected Vehicles
 
 **Problem**: A fleet management company needs to process telemetry from vehicles across different connectivity conditions with edge processing.
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // FleetManager - Edge-first with cloud sync
 service FleetManager {
     version: "1.0.0"
@@ -441,20 +460,22 @@ service FleetManager {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- Same code runs on vehicle ECU, edge gateway, and cloud
-- Automatic offline/online transition
-- CRDT-based collaborative learning across fleet
-- Edge processing reduces cloud costs by 90%
-- OTA updates with automatic rollback
+**Proven today:** persistent storage, partitions, POSIX environment primitives, and REST API endpoints in tested scope.
+
+**Planned (not proven):** the same code on an ECU, edge gateway, and cloud; automatic offline/online transition; CRDT collaborative learning; the 90% cloud-cost reduction; and OTA updates with automatic rollback. ARM64 support is not built.
 
 ## 4. Healthcare Platform
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Hospital Network with Patient Data Compliance
 
 ```plaintext
-// HealthPlatform - HIPAA/GDPR compliant by design
+// PLANNED CONCEPT - illustrative syntax, not shipped
+// HealthPlatform - planned compliance example (not certified)
 service PatientMonitoring {
     version: "1.0.0"
     
@@ -495,7 +516,7 @@ service PatientMonitoring {
         patient_id: PatientId,
         vitals: VitalSigns
     ) -> HealthAlert {
-        // HIPAA-compliant audit
+        // planned audit example (not a compliance claim)
         audit "patient_monitoring" {
             patient_id: patient_id,
             action: "vitals_check",
@@ -602,19 +623,21 @@ service PatientMonitoring {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- Automatic encryption and key rotation
-- Immutable audit trails built into state management
-- Cross-border compliance handled at platform level
-- Type system prevents PHI data leaks at compile time
-- 50% reduction in compliance-related code
+**Proven today:** database journals, RBAC and capabilities, TLS and authentication, and partition isolation in tested scope.
+
+**Planned (not proven):** automatic AES key rotation, blockchain-backed immutable audit, cross-border compliance handled by the platform, compile-time PHI leak prevention, and the 50% code reduction. AeroSLS makes no HIPAA or GDPR certification claim.
 
 ## 5. Real-Time Gaming Platform
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Multiplayer Game with 1M+ Concurrent Users
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // GameServer - Low latency with automatic scaling
 service GameServer {
     version: "1.0.0"
@@ -779,19 +802,21 @@ service GameServer {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- CRDT state ensures consistent game state without locks
-- Automatic scaling handles player spikes
-- Sub-50ms latency with edge deployment
-- Same code handles 10 or 10,000 concurrent players
-- 40% reduction in server costs through auto-scaling
+**Proven today:** local database and vector store, REST API, and web console in tested scope.
+
+**Planned (not proven):** CRDT lock-free state, automatic scaling, sub-50ms latency, the 10-to-10,000 player range, and the 40% server-cost reduction. No 1M-concurrent-user benchmark exists.
 
 ## 6. AI/ML Inference Platform
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Distributed ML Inference Across Edge and Cloud
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // MLPlatform - Intelligent model routing
 service MLInferencePlatform {
     version: "1.0.0"
@@ -972,56 +997,34 @@ service MLInferencePlatform {
 }
 ```
 
-### **Why AeroSLS Wins**:
+### **Why AeroSLS Wins (Concept Only)**:
 
-- Automatic hardware detection and optimization
-- Seamless failover between GPU, CPU, TPU
-- Intelligent caching reduces inference costs by 60%
-- A/B testing built into the platform
-- Same model serves edge and cloud without code changes
+**Proven today:** a built-in relational database, built-in vector store, and REST API.
 
-## 7. Start Small, Scale Big
+**Planned (not proven):** automatic hardware detection, GPU/CPU/TPU failover, the 60% inference-cost reduction, built-in A/B testing, and the same model serving edge and cloud. No built-in LLM gateway or model server was found in the checked tree.
 
-The beauty of these use cases is that they can start small and scale:
+## 7. Start Small, Scale Big (Planned)
 
-```bash
-# Week 1: Local development
-simi dev examples/retail-platform/src/main.simi
+The `simi` commands in the original draft are not shipped. They are planned tooling. The current proven deployment path is to build the ISO, boot it under QEMU, and use partitions and POSIX environments. See `README.md` and `deploy/deploy.sh`.
 
-# Month 1: Deploy to single cloud
-simi deploy kubernetes --environment staging
+**Planned (not proven):** one-command staging, edge, and multi-region deployment; automatic hardware, network, and scale adaptation; and "same code everywhere."
 
-# Month 3: Add edge locations
-simi deploy edge --locations "store-1, store-2, store-3"
+## Business Impact Summary (Removed — Unverified)
 
-# Month 6: Full production
-simi deploy production --regions "us-east, eu-west, ap-southeast"
-```
-
-Each deployment uses the **exact same code**. The SIMI layer handles all the differences in hardware, networking, and scale automatically.
-
-## Business Impact Summary
-
-```plaintext
-Use Case	        Cost Reduction	        Performance Gain	Time to Market
-Retail Edge-Cloud	-65% infra costs	3x faster local ops	4x faster deployment
-Payment Processing	-40% compliance costs	99.999% uptime	        2x faster expansion
-IoT Fleet	        -90% cloud costs	10x less bandwidth	3x faster rollout
-Healthcare	        -50% compliance code	100% audit coverage	5x faster certification
-Gaming	                -40% server costs	<50ms latency	        Instant scaling
-ML Platform	        -60% inference costs	2x faster inference	1-click deployment
-```
-
-The key insight is that AeroSLS doesn't just save development time - it fundamentally changes what's possible by making distributed systems as easy to build as single-machine applications.
+The original cost, performance, and time-to-market figures in this section had no measured evidence. They were removed. Do not publish percentage savings, uptime, latency, scaling, or time-to-market claims without evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
 
 ---
 
-## 1. Personal AI Assistant with Local LLM
+## 1. Personal AI Assistant with Local LLM (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Privacy-First Personal Assistant
 
 ```plaintext
-// Personal AI Assistant - Runs entirely on your machine
+// PLANNED CONCEPT - illustrative syntax, not shipped
+// Personal AI Assistant - planned local example
 service PersonalAssistant {
     version: "1.0.0"
     
@@ -1068,7 +1071,7 @@ service PersonalAssistant {
         
         // Task queue
         task_queue: Queue<Task> {
-            persistence: sqlite
+            persistence: planned_sql_adapter
             retry_policy: exponential_backoff
         }
     }
@@ -1250,19 +1253,21 @@ service PersonalAssistant {
 }
 ```
 
-### **Why AeroSLS Wins Locally**:
+### **Why AeroSLS Wins Locally (Concept Only)**:
 
-- Automatically adapts to available GPU/CPU
-- All data stays on your machine
-- Semantic search over personal knowledge base
-- Background task processing with scheduling
-- Zero configuration - detects hardware and optimizes
+**Proven today:** the built-in relational database and vector store can support local data and semantic search. POSIX environments, partitions, and persistent storage exist.
 
-## 2. Personal Finance Manager
+**Planned (not proven):** automatic GPU/CPU adaptation, local model serving, automatic scheduling, zero-configuration tuning, and "all data stays on your machine" as a product guarantee. Do not claim a built-in LLM gateway or local LLM runtime.
+
+## 2. Personal Finance Manager (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Local-First Finance Tracking
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // Personal Finance Manager - Privacy-first, local-first
 service FinanceManager {
     version: "1.0.0"
@@ -1444,11 +1449,15 @@ service FinanceManager {
 }
 ```
 
-## 3. Local Development Environment Manager
+## 3. Local Development Environment Manager (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Personal Dev Environment Orchestrator
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // DevEnv Manager - Your personal infrastructure
 service DevEnvironment {
     version: "1.0.0"
@@ -1469,7 +1478,7 @@ service DevEnvironment {
     state {
         // Running services
         services: KeyValue<ServiceId, ServiceInstance> {
-            persistence: sqlite
+            persistence: planned_sql_adapter
         }
         
         // Project configurations
@@ -1588,11 +1597,15 @@ service DevEnvironment {
 }
 ```
 
-## 4. Personal Media Server
+## 4. Personal Media Server (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Local Media Library with AI Enhancement
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // MediaServer - Local media management with AI
 service MediaServer {
     version: "1.0.0"
@@ -1614,7 +1627,7 @@ service MediaServer {
         
         // AI-generated metadata
         metadata: KeyValue<MediaId, AIMetadata> {
-            engine: local_llm
+            engine: planned_local_model
         }
         
         // Thumbnails and previews
@@ -1745,11 +1758,15 @@ service MediaServer {
 }
 ```
 
-## 5. Personal Knowledge Management
+## 5. Personal Knowledge Management (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Second Brain / Zettelkasten System
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // KnowledgeBase - Your personal second brain
 service KnowledgeBase {
     version: "1.0.0"
@@ -1911,11 +1928,15 @@ service KnowledgeBase {
 }
 ```
 
-## 6. Personal Automation Hub
+## 6. Personal Automation Hub (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Local IFTTT/Zapier Alternative
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // AutomationHub - Personal automation engine
 service AutomationHub {
     version: "1.0.0"
@@ -1940,7 +1961,7 @@ service AutomationHub {
         
         // State variables
         variables: KeyValue<String, Value> {
-            persistence: sqlite
+            persistence: planned_sql_adapter
         }
     }
     
@@ -2058,11 +2079,15 @@ service AutomationHub {
 }
 ```
 
-## 7. Local Development Tools
+## 7. Local Development Tools (Planned Concept)
+
+> **Status: planned concept.** The SIMI code below is a design sketch, not shipped syntax. Claims in this section are planned unless listed in the [marketing claims ledger](AeroSLS-Marketing-Claims-Ledger.md).
+
 
 ### Use Case: Personal Code Assistant & Generator
 
 ```plaintext
+// PLANNED CONCEPT - illustrative syntax, not shipped
 // CodeGenie - Local code generation and analysis
 service CodeGenie {
     version: "1.0.0"
@@ -2176,427 +2201,38 @@ service CodeGenie {
 }
 ```
 
-## Why Local Use Cases Matter
+## Why Local Use Cases Matter (Assessed)
 
-These local use cases demonstrate AeroSLS's unique advantages:
+1. **Data locality:** proven for applications that keep data in the built-in store. Do not state "all data stays local" as a default.
+2. **No network hop for database calls:** the database is built in. Do not attach a latency label without a benchmark.
+3. **Offline use:** possible for local workloads in the tested scope. Full offline distribution is not proven.
+4. **Hardware adaptation:** planned. GPU and ARM support are not proven.
+5. **Single image:** proven. "Single binary" is not the right description.
+6. **Scale later:** planned. The same-code deployment model is not proven.
 
-1. **Privacy First**: All data stays on your machine
-2. **Zero Latency**: No network calls for core functionality
-3. **Works Offline**: Full functionality without internet
-4. **Hardware Adaptation**: Automatically uses GPU/CPU optimally
-5. **Single Binary**: Entire platform runs as one process
-6. **Scale When Ready**: Same code works in cloud if needed
+## Getting Started Locally (Removed — Unshipped Commands)
 
-## Getting Started Locally
-
-```bash
-# Install AeroSLS
-curl -sSL https://get.aerosls.dev | sh
-
-# Create your first local app
-simi new personal-assistant --template local-ai
-cd personal-assistant
-
-# Run locally (all processing on your machine)
-simi dev
-
-# Build as native app
-simi build --target native --release
-
-# Or run as background service
-simi run --daemon --port 8080
-```
-
-The beauty is that these local applications can later become distributed services with **zero code changes** - just change the deployment target. Your personal finance manager could become a family finance platform, or your local AI assistant could become a team productivity tool, all without rewriting a single line of AeroSLS code.
+The original draft listed `curl ... get.aerosls.dev` and `simi` commands. Those commands are not shipped and were removed. Use `README.md` and `deploy/deploy.sh` for the real build and QEMU boot steps.
 
 ---
 
-## Market Opportunities
+## Market Opportunities (Internal Hypotheses — Not Public Claims)
 
-We'll focus on systems where the SIMI-inspired hardware independence provides genuine competitive advantages.
+The original "replacement targets" sections made unproven claims that AeroSLS replaces Docker, Kubernetes, Nomad, Consul, Vault, AWS Lambda, Kafka, Datadog, Auth0/Okta, and Temporal. Those claims were removed because the ledger does not prove them.
 
-## High-Value Replacement Targets
+Use these internal hypotheses only for planning:
 
-### 1. **Docker + Kubernetes Ecosystem** (Biggest Opportunity)
+| Hypothesis | Status | What must be proven first |
+| --- | --- | --- |
+| A single bootable system with a built-in database and web console is easier to operate at small edge sites than a full container stack. | Planned | A side-by-side deployment demo with a measured operations comparison. |
+| Partitions, quotas, RBAC, and POSIX environments can isolate small internal services without Docker or Kubernetes. | Proven (limited) for the tested scope; business advantage is Planned. | A migration example from one container stack and a supportable operations guide. |
+| A built-in relational database, vector store, and message queues can reduce the number of services a small site must operate. | Database and vector store are Proven; message queues are Proven (limited). | A packaged reference app and operations runbook. |
+| Cold partition migration and two-node failover can support simple edge failover. | Proven (limited) to tested scenarios; product fit is Planned. | A live customer-style failover drill. |
+| ARM64/Raspberry Pi edge devices could run the same image. | Planned | ARM64 build, userspace, and hardware test evidence. Do not claim this today. |
+| A built-in LLM gateway or RAG appliance could serve local AI. | Planned | Gateway code, model runtime evidence, and a security review. Do not claim this today. |
 
-**Current Stack Being Replaced:**
+### Safe public framing
 
-- Docker ($1B+ company)
-- Kubernetes management platforms (Rancher, OpenShift, GKE, EKS)
-- Container orchestration complexity
+AeroSLS is a self-contained operating system for x86-64 and QEMU deployments. It includes persistent storage, a relational database with SQL, a vector store, a REST API, a web console, partitions, quotas, RBAC, and POSIX environments. It runs without Docker or Kubernetes.
 
-**Why AeroSLS Wins:**
-
-```plaintext
-// What takes 1000 lines of YAML in Kubernetes
-// is 20 lines in AeroSLS
-service MicroserviceApp {
-    version: "1.0.0"
-    
-    config {
-        scaling: auto  // AeroSLS handles everything
-    }
-    
-    state {
-        data: KeyValue<UserId, UserData> {
-            // Automatic replication, no PersistentVolumeClaims
-        }
-    }
-    
-    endpoint api(request: Request) -> Response {
-        pipeline {
-            map process_request
-        }
-    }
-}
-```
-
-**Replacement Value:** The entire container orchestration market ($5B+) could be simplified. Companies spend millions on Kubernetes engineers. AeroSLS makes deployment a single command.
-
-**Target Customers:**
-
-- Startups who can't afford DevOps teams
-- Mid-size companies with 10-100 services
-- Edge computing deployments
-
-**Migration Path:**
-
-```bash
-# Current Kubernetes deployment
-kubectl apply -f deployment.yaml  # 200 lines
-kubectl apply -f service.yaml     # 50 lines
-kubectl apply -f configmap.yaml   # 30 lines
-kubectl apply -f secret.yaml      # 20 lines
-kubectl apply -f ingress.yaml     # 40 lines
-kubectl apply -f hpa.yaml         # 30 lines
-# Total: 370 lines of YAML
-
-# AeroSLS equivalent
-simi deploy --target kubernetes  # One command
-```
-
-### 2. **HashiCorp Nomad + Consul + Vault Stack**
-
-**Current Stack:**
-
-- Nomad for orchestration
-- Consul for service discovery
-- Vault for secrets management
-- Total licensing: $100K+/year for enterprises
-
-**AeroSLS Replacement:**
-
-```plaintext
-service EnterpriseApp {
-    version: "1.0.0"
-    
-    // Built-in service discovery (replaces Consul)
-    config {
-        discovery: auto
-    }
-    
-    // Built-in secret management (replaces Vault)
-    secrets {
-        database_password: secret("db-password")
-        api_key: secret("api-key", rotation: 30d)
-    }
-    
-    // Built-in orchestration (replaces Nomad)
-    deployment {
-        strategy: rolling
-        health_checks: auto
-        rollback: automatic
-    }
-    
-    state {
-        // Automatic service mesh (replaces Consul Connect)
-        data: KeyValue<String, Data> {
-            encryption: automatic
-            access_control: builtin
-        }
-    }
-}
-```
-
-**Replacement Value:** AeroSLS provides all three products' functionality natively, saving $100K+/year in licensing and reducing operational complexity by 80%.
-
-### 3. **AWS Lambda / Serverless Platforms**
-
-**Current Stack:**
-
-- AWS Lambda ($10B+ market)
-- Cloudflare Workers
-- Vercel/Netlify Functions
-
-**Why AeroSLS Wins:**
-
-```plaintext
-// Lambda function (current)
-exports.handler = async (event) => {
-    // 50ms cold start
-    // Limited to 15 minutes
-    // Complex deployment
-    // Vendor lock-in
-};
-
-// AeroSLS equivalent
-service ServerlessFunction {
-    endpoint handler(event: Event) -> Response {
-        pipeline {
-            // No cold starts
-            // No time limits
-            // Deploy anywhere
-            // Zero vendor lock-in
-            map process_event
-        }
-    }
-}
-```
-
-**Replacement Value:** Run serverless functions on your own hardware, edge devices, or any cloud. No cold starts, no time limits, no vendor lock-in.
-
-### 4. **Confluent / Apache Kafka** (Event Streaming)
-
-**Current Stack:**
-
-- Confluent Platform ($1B+ valuation)
-- Apache Kafka (complex to manage)
-- KSQL, Kafka Streams, Kafka Connect
-
-**AeroSLS Replacement:**
-
-```plaintext
-service EventProcessor {
-    version: "1.0.0"
-    
-    state {
-        // Replace Kafka topics with CRDT streams
-        events: Stream<Event> {
-            persistence: automatic
-            replay: enabled
-            schema_evolution: automatic
-        }
-    }
-    
-    // Replace Kafka Streams with pipeline
-    on NewEvent(event: Event) {
-        pipeline ProcessEvent {
-            // Replace KSQL with type-safe filters
-            filter event.type == "purchase"
-            
-            // Replace stream processing
-            window sliding(5m) {
-                map calculate_metrics
-            }
-            
-            // Replace Kafka Connect
-            state events.publish(processed_event)
-        }
-    }
-}
-```
-
-**Replacement Value:** Event streaming without the operational complexity. No ZooKeeper, no partition management, no consumer group rebalancing.
-
-### 5. **Datadog / New Relic / Observability Platforms**
-
-**Current Stack:**
-
-- Datadog ($30B+ market cap)
-- New Relic, Grafana Cloud, etc.
-- Complex agent installations
-- Expensive per-host pricing
-
-**AeroSLS Replacement:**
-
-```plaintext
-// Observability is automatic - no agents needed
-service MyService {
-    endpoint process(request: Request) -> Response {
-        pipeline {
-            // Automatic metrics, traces, and logs
-            // No code changes needed
-            
-            map process_request
-            // ↑ Auto-instrumented with tracing
-            
-            filter is_valid
-            // ↑ Auto-instrumented with metrics
-        }
-    }
-}
-
-// Dashboard is built-in
-endpoint dashboard() -> Dashboard {
-    pipeline {
-        // All metrics available automatically
-        // No configuration needed
-    }
-}
-```
-
-**Replacement Value:** Eliminate observability costs entirely. AeroSLS's built-in telemetry provides what companies pay Datadog $15+/host/month for.
-
-### 6. **Auth0 / Okta / Authentication Services**
-
-**Current Stack:**
-
-- Auth0 ($6.5B acquisition)
-- Okta ($15B+ market cap)
-- Complex OAuth2/OIDC implementations
-
-**AeroSLS Replacement:**
-
-```plaintext
-service SecureService {
-    // Authentication is built-in
-    config {
-        auth: {
-            providers: ["github", "google", "email"]
-            mfa: optional
-            sessions: automatic
-        }
-    }
-    
-    endpoint protected_resource(
-        user: AuthenticatedUser  // Type-level auth
-    ) -> Response {
-        pipeline {
-            // User is automatically authenticated
-            // No middleware needed
-            // No token validation needed
-            map process_for_user(user)
-        }
-    }
-}
-```
-
-### 7. **Temporal / Cadence / Workflow Engines**
-
-**Current Stack:**
-
-- Temporal ($1.5B+ valuation)
-- Cadence (Uber's workflow engine)
-- Complex workflow definitions
-
-**AeroSLS Replacement:**
-
-```plaintext
-// Temporal workflow (current)
-const workflow = {
-    async execute(order) {
-        await reserveInventory(order);
-        await processPayment(order);
-        await shipOrder(order);
-    }
-};
-
-// AeroSLS equivalent
-saga ProcessOrder(order: Order) {
-    step reserve_inventory {
-        action: inventory.reserve(order.items),
-        compensate: inventory.release(order.items)
-    }
-    
-    step process_payment {
-        action: payment.charge(order.total),
-        compensate: payment.refund(order.id)
-    }
-    
-    step ship_order {
-        action: shipping.create(order),
-        compensate: shipping.cancel(order.id)
-    }
-}
-```
-
-## Market Size & Opportunity
-
-```plaintext
-System Being Replaced	Market Size	AeroSLS Advantage
-Kubernetes/Docker	$5B+	        10x simpler deployment
-HashiCorp Stack	        $3B+	        All-in-one, no licensing
-Serverless Platforms	$10B+	        No vendor lock-in, no cold starts
-Kafka/Event Streaming	$5B+	        Built-in, no operations
-Observability	        $30B+	        Automatic, no per-host cost
-Auth Platforms	        $20B+	        Type-level security
-Workflow Engines	$3B+	        Native saga support
-```
-
-## The "Killer Use Case": Edge Computing
-
-The biggest opportunity might be edge computing, where existing solutions are particularly weak:
-
-```plaintext
-// Retail Chain: 10,000 stores, each needs compute
-service StoreSystem {
-    version: "1.0.0"
-    
-    config {
-        store_id: StoreId
-        hardware: auto_detect  // Could be Raspberry Pi, Intel NUC, or server
-        connectivity: adaptive  // Works offline!
-    }
-    
-    state {
-        inventory: CRDT.LWWRegister<ItemId, Stock> {
-            sync_strategy: eventual  // Syncs when connected
-        }
-        
-        transactions: KeyValue<TransactionId, Sale> {
-            local_first: true  // Works without internet
-            sync_when_online: true
-        }
-    }
-    
-    endpoint checkout(items: [CartItem]) -> Receipt {
-        pipeline {
-            // Works with or without internet
-            // CRDT handles conflicts automatically
-            // Syncs when connection available
-        }
-    }
-}
-```
-
-### **Why This Wins:**
-
-- Current solution: Kubernetes at each store? Too complex. Cloud-only? Fails offline.
-- AeroSLS: Same code runs on Raspberry Pi or cloud, handles offline automatically
-- Cost savings: $0 in Kubernetes licensing per store × 10,000 stores
-
-## The Enterprise Pitch
-
-**Before AeroSLS:**
-
-```plaintext
-Annual Infrastructure Costs:
-├── Kubernetes (EKS/GKE): $100K
-├── Service Mesh (Istio): $50K
-├── Monitoring (Datadog): $200K
-├── Logging (Splunk): $150K
-├── Tracing (Jaeger): $50K
-├── Service Discovery (Consul): $75K
-├── Secret Management (Vault): $50K
-├── CI/CD (Jenkins/GitHub Actions): $50K
-├── DevOps Engineers (3): $450K
-└── Total: $1.175M/year
-```
-
-**After AeroSLS:**
-
-```plaintext
-Annual Infrastructure Costs:
-├── AeroSLS Platform: $0 (open source)
-├── Hardware/Cloud: $200K
-├── DevOps Engineer (1): $150K
-└── Total: $350K/year
-```
-
-### **Savings: $825K/year (70% reduction)**
-
-## The Bottom Line
-
-AeroSLS could replace the "modern stack tax" - the 20+ tools companies feel forced to adopt just to run distributed systems. The SIMI architecture means you write business logic once, and the platform handles deployment, scaling, monitoring, security, and failover automatically.
-
-The biggest commercial opportunity isn't replacing any single tool - it's replacing the **entire cloud-native complexity stack** with something that "just works," whether on a Raspberry Pi or a 1000-node cluster.
+Do not publish claims that AeroSLS replaces Kubernetes, Consul, Vault, Kafka, Datadog, Auth0, Temporal, or a full cloud platform. Do not publish market sizes, cost savings, uptime percentages, latency numbers, or "no cold start" claims without new evidence in [AeroSLS-Marketing-Claims-Ledger.md](AeroSLS-Marketing-Claims-Ledger.md).
