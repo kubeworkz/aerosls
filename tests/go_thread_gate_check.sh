@@ -120,21 +120,26 @@ cd "$ROOT" || exit 2
 # the tree, because the design doc quotes its numbers. Two names are eligible:
 # the undated `e7_gate_reboot.log` and its date-suffixed
 # `e7_gate_reboot_<YYYY-MM-DD>.log` successors. Nothing else counts (a stray
-# `e7_gate_reboot-notes.log` is not a recording), and the glob expands sorted,
-# so the last eligible name is the newest. A tree with no recording reports
+# `e7_gate_reboot-notes.log` is not a recording), and the eligible names are
+# sorted in the C locale, so the last eligible name is the newest. A tree with no recording reports
 # the clause NOT EXERCISED rather than borrowing another tree's boot, and an
 # explicit --firstuser-log always wins.
 FIRST_SOURCE=""
 FIRST_NAME=""
 if [ -z "$FIRST" ]; then
-    for f in "$ROOT"/evidence/e7_gate_reboot*.log; do
-        [ -s "$f" ] || continue
-        case "${f##*/}" in
-            e7_gate_reboot.log|e7_gate_reboot_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log)
-                FIRST="$f"; FIRST_NAME="${f##*/}" ;;
-        esac
-    done
-    if [ -n "$FIRST" ]; then FIRST_SOURCE=default; fi
+    FIRST_NAME="$(
+        for f in "$ROOT"/evidence/e7_gate_reboot*.log; do
+            [ -s "$f" ] || continue
+            case "${f##*/}" in
+                e7_gate_reboot.log|e7_gate_reboot_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log)
+                    printf '%s\n' "${f##*/}" ;;
+            esac
+        done | LC_ALL=C sort | tail -n 1
+    )"
+    if [ -n "$FIRST_NAME" ]; then
+        FIRST="$ROOT/evidence/$FIRST_NAME"
+        FIRST_SOURCE=default
+    fi
 else
     FIRST_SOURCE=explicit
     FIRST_NAME="${FIRST##*/}"
