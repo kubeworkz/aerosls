@@ -682,7 +682,11 @@ jobs:
     # The E3 multi-instance guard is also GUARD-KIND: runtime, but this job
     # builds sls_operating_system_e3.iso for it and names it in
     # REQUIRE_RUNTIME below, so run_checks.sh boots it for real and an abort
-    # fails instead of being reported as an owed skip. Then the job boots the
+    # fails instead of being reported as an owed skip. The BusyBox applet
+    # guard (busybox_applets_check.sh) is named there for the same reason: it
+    # builds its own two scratch images and boots them under QEMU, so this job
+    # is where its live half can run and an abort must fail instead of skipping.
+    # Then the job boots the
     # ISO under QEMU and checks the service end to end: the kernel's first
     # serial banner must appear, and its webapp must answer /api/health on
     # the forwarded port (the exact endpoint deploy.sh gates on) — proving
@@ -926,13 +930,25 @@ jobs:
         run: make X86_CC=gcc X86_LD=ld x86-iso-e3 M1_NET_PROBE=1 X86_E3_ISO=sls_operating_system_m1net.iso
         working-directory: aerosls2
 
+      # BusyBox applet boot check (writev clamp and short-write retry): the
+      # guard builds two scratch ISOs with the e7_busybox and e7_busybox_rest
+      # profiles and boots each one under QEMU. It is GUARD-KIND: runtime and
+      # builds its own images, so it needs no setup step here; naming it in
+      # REQUIRE_RUNTIME below makes an abort (missing QEMU or toolchain) a
+      # failure instead of an owed runtime skip. The check runs on every push
+      # and pull request through the guards step, with the kernel ISO, Rust
+      # bare-metal target, QEMU and ../qemu checkout already in place.
       - name: Run all guards with --require-all (every build-run guard must pass)
         env:
           # E3 is registered GUARD-KIND: runtime, but its prerequisite here is
           # the image built above, not a live cluster. Naming it makes an abort
-          # a failure instead of an owed runtime skip. deploy.sh leaves this
-          # unset, so its runtime skips keep their deploy-gate meaning.
-          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh
+          # a failure instead of an owed runtime skip. busybox_applets_check.sh
+          # is named for the same reason: its live half needs QEMU and the
+          # bare-metal toolchain, both present in this job, so an abort here is
+          # a broken setup, not an owed live cluster. deploy.sh leaves
+          # REQUIRE_RUNTIME unset, so its runtime skips keep their deploy-gate
+          # meaning.
+          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh busybox_applets_check.sh
         run: bash tests/run_checks.sh --require-all
         working-directory: aerosls2
 

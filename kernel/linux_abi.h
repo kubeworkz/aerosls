@@ -332,6 +332,8 @@ int linux_arch_prctl_is_get_fs(uint64_t num, uint64_t cmd);
  * from the task's own PML4 physical address (ProcessDescriptor.cr3), so
  * it is correct whichever cr3 the trap path is running on. */
 #define LINUX_WRITE           1u           /* the census's write row (§5.6) */
+#define LINUX_WRITEV          20u          /* scatter/gather write; iovcnt <= 1024 */
+#define LINUX_IOV_MAX         1024u
 #define LINUX_EFAULT          14           /* Linux's own number: a bad
                                             * buffer address. Returned by
                                             * the plan/copy paths directly —
@@ -361,6 +363,15 @@ struct LinuxFdWritePlan {
  * poll cap and the wrap-around span. */
 struct LinuxFdWritePlan linux_fd_write_plan(uint64_t num,
                                             const uint64_t args[6]);
+
+/* writev (20): the iovec array and the data it names live in the child's
+ * memory. Validate iovcnt (negative or above LINUX_IOV_MAX is EINVAL) and
+ * gather up to LINUX_FD_WRITE_CHUNK bytes from the iovecs in order into
+ * dst. Returns 0 and writes the gathered count to *out_len, or -LINUX_EFAULT
+ * when an iovec or a non-empty data span is not user-readable. Stopping at
+ * the chunk is POSIX's short write; later iovecs are not read after it. */
+int linux_writev_copy(uint8_t *dst, uint64_t root, uint64_t iov_va,
+                      uint64_t iovcnt, uint32_t *out_len);
 
 /* Decode the 16 bytes copied from a sendto destination. `sa` is the Linux
  * sockaddr_in layout: family in host order, port/address network order;

@@ -442,6 +442,43 @@ int main(void)
               "a span crossing a page boundary copies BOTH pages in order —\n"
               "      each page is re-walked from the PML4, leaf frame never\n"
               "      mistaken for a root");
+
+        /* writev (20): musl's stdio flush is writev(fd, {buffer, tail}, 2).
+         * Gather both iovecs in order, across two pages, into one payload. */
+        {
+            uint64_t iovs[4];
+            uint8_t gathered[LINUX_FD_WRITE_CHUNK];
+            uint32_t wlen = 0;
+            int wr;
+            iovs[0] = VA + 0x40; iovs[1] = 5;
+            iovs[2] = VA + 0x1000; iovs[3] = 2;
+            memcpy(f_page0, iovs, sizeof iovs);
+            memcpy(f_page0 + 0x40, "hello", 5);
+            memcpy(f_page1, "!\n", 2);
+            wr = linux_writev_copy(gathered, root, VA, 2, &wlen);
+            CHECK(wr == 0 && wlen == 7 && memcmp(gathered, "hello!\n", 7) == 0,
+                  "writev gathers two iovecs in order across pages — the shape\n"
+                  "      musl's __stdio_write flush uses for buffered stdio");
+            wr = linux_writev_copy(gathered, root, VA, (uint64_t)(int64_t)-1,
+                                   &wlen);
+            CHECK(wr == -LINUX_EINVAL, "negative iovcnt fails EINVAL");
+            wr = linux_writev_copy(gathered, root, VA, LINUX_IOV_MAX + 1,
+                                   &wlen);
+            CHECK(wr == -LINUX_EINVAL, "iovcnt above LINUX_IOV_MAX fails EINVAL");
+            wr = linux_writev_copy(gathered, root, VA, 0, &wlen);
+            CHECK(wr == 0 && wlen == 0,
+                  "zero iovcnt gathers nothing and succeeds");
+            iovs[0] = VA + 0x40; iovs[1] = 2000;
+            memcpy(f_page0, iovs, 16);
+            wr = linux_writev_copy(gathered, root, VA, 1, &wlen);
+            CHECK(wr == 0 && wlen == LINUX_FD_WRITE_CHUNK,
+                  "writev clamps the gathered payload to LINUX_FD_WRITE_CHUNK");
+            iovs[0] = VA + 0x8000; iovs[1] = 1;
+            memcpy(f_page0, iovs, 16);
+            wr = linux_writev_copy(gathered, root, VA, 1, &wlen);
+            CHECK(wr == -LINUX_EFAULT,
+                  "an unmapped iovec data page fails EFAULT before post");
+        }
     }
 
     /* ═══ E7 increment 6 (the mem class, §5.4): the budget span ══════════

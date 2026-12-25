@@ -64,6 +64,8 @@ pub mod applets;
 pub mod boot;
 pub mod catalog_client;
 pub mod e7_abi_rows_probe;
+#[cfg(any(feature = "e7_busybox", feature = "e7_busybox_rest"))]
+pub mod e7_busybox;
 pub mod e7_candidate;
 pub mod e7_exec_probe;
 pub mod e7_firstuser;

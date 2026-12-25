@@ -21,6 +21,9 @@
 !user/sidecar/fixtures/e7_dyn_lib.elf
 !user/sidecar/fixtures/e7_dyn_libgnu.elf
 !user/sidecar/fixtures/e7_std_main.elf
+# The minimal BusyBox applet fixture is a COMMITTED input: e7_busybox.rs
+# include_bytes!s it, and tests/busybox_applets_check.sh pins its headers.
+!user/sidecar/fixtures/busybox_minimal.elf
 *.so
 *.a
 # POSIX-Environments E3 boot image (init built with e3_envs). The shipped

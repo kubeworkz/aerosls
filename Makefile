@@ -1151,6 +1151,13 @@ SIDECAR_GO_GATE = $(if $(filter 1,$(E7_GO_GATE)),--features aerosls-sidecar/e7_g
 # gate's dedicated build.
 E7_GROUP_CKPT ?=
 SIDECAR_GROUP_CKPT = $(if $(filter 1,$(E7_GROUP_CKPT)),--features aerosls-sidecar/e7_group_ckpt)
+# Minimal BusyBox applet boot-check profile: compile the checked-in BusyBox
+# fixture and spawn its applets from the system POSIX sidecar. Never a
+# shipped image; selected only by `make x86-iso-busybox` and
+# tests/busybox_applets_check.sh. Set 1 runs e7_busybox; set 2 runs
+# e7_busybox_rest, so each boot fits the 8-slot tracking table.
+E7_BUSYBOX ?=
+SIDECAR_BUSYBOX = $(if $(filter 1,$(E7_BUSYBOX)),--features aerosls-sidecar/e7_busybox) $(if $(filter 2,$(E7_BUSYBOX)),--features aerosls-sidecar/e7_busybox_rest)
 SIDECAR_INIT_ELF   ?= user/target/x86_64-unknown-none/release/init
 SIDECAR_DM_ELF     ?= user/target/x86_64-unknown-none/release/dm
 SIDECAR_POSIX_ELF ?= user/target/x86_64-unknown-none/release/posix
@@ -1261,7 +1268,7 @@ selfhost-bootimage:
 	@# aerosls-bootimage directly; a stamp is only for an archive this target
 	@# built.) tests/sidecar_stamp_check.sh clause G holds this line.
 	@$(CARGO) build --quiet --manifest-path user/Cargo.toml -p aerosls-dm -p aerosls-sidecar -p aerosls-ramdisk -p aerosls-network -p aerosls-e1000-driver -p aerosls-wasm \
-		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) --target x86_64-unknown-none --release \
+		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) $(SIDECAR_BUSYBOX) --target x86_64-unknown-none --release \
 		--bin dm --bin posix --bin ramdisk --bin network --bin e1000_driver --bin wasm \
 		|| { echo "[SELFHOST] REFUSING to pack and stamp: the sidecars did not build for x86_64-unknown-none." >&2; \
 		     echo "           The stamp attests the packed binaries, and reusing existing ones would make it a lie." >&2; \
@@ -1481,6 +1488,20 @@ selfhost-bootimage-e3:
 x86-iso-e3: selfhost-bootimage-e3
 	@$(MAKE) x86-iso SIDECAR_CPIO="$(SIDECAR_E3_CPIO)" X86_ISO="$(X86_E3_ISO)"
 	@echo "[ISO-E3] $(X86_E3_ISO) — init built with $(E3_INIT_FEATURES)"
+
+# ── Minimal BusyBox applet boot-check profile ─────────────────────────────
+# Never a shipped image: BUSYBOX_SET=1 builds e7_busybox (echo, cat, ls, wc,
+# head, tail, seq, printf); BUSYBOX_SET=2 builds e7_busybox_rest (true,
+# false, ash). tests/busybox_applets_check.sh builds both scratch images.
+BUSYBOX_SET  ?= 1
+BUSYBOX_CPIO ?= sidecars_busybox_$(BUSYBOX_SET).cpio
+BUSYBOX_ISO  ?= sls_operating_system_busybox_$(BUSYBOX_SET).iso
+
+.PHONY: x86-iso-busybox
+x86-iso-busybox:
+	@$(MAKE) selfhost-bootimage E7_BUSYBOX=$(BUSYBOX_SET) SIDECAR_CPIO="$(BUSYBOX_CPIO)"
+	@$(MAKE) x86-iso E7_BUSYBOX=$(BUSYBOX_SET) SIDECAR_CPIO="$(BUSYBOX_CPIO)" X86_ISO="$(BUSYBOX_ISO)"
+	@echo "[ISO-BUSYBOX] $(BUSYBOX_ISO) — posix sidecar built with e7_busybox set $(BUSYBOX_SET)"
 
 # ── SIMI host toolchain ─────────────────────────────────────────────────────
 # Assembler/interpreter/disassembler/JIT-test for SIMI bytecode (tools/simi/).

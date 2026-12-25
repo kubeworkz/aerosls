@@ -1613,6 +1613,14 @@ seed "$W/t186"
 sed -i 's/const LINUX_TIOCGWINSZ: u64 = 0x5413;/const LINUX_TIOCGWINSZ: u64 = 0xDEAD;/' "$W/t186/user/sidecar/src/linux.rs"
 tooth ioctl-tiocgwinsz-number AU "the sidecar TIOCGWINSZ number no longer matches 0x5413" "$W/t186"
 
+# t187: the writev table row is dropped from the kernel table. The number is
+# then UNKNOWN in the dispatcher while the host tests still compile, so the
+# only thing that can name the lost seam is clause AV — the writev wiring's
+# source guard tooth.
+seed "$W/t187"
+sed -i '/{  20, LSC_FD,     0 }/d' "$W/t187/kernel/linux_abi.c"
+tooth writev-table-row-gone AV "the writev table row was removed" "$W/t187"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
