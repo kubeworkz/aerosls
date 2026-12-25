@@ -958,7 +958,7 @@ if grep -qF 'const PENDING_READ: u8 = 1;' "$LRS" && \
 else
     bad "S2. the sidecar's park/wake half is gone or degraded — a blocking read would answer EAGAIN, a timed poll would answer 0 immediately, or a parked request would sit with nothing to resolve it"
 fi
-if grep -qF 'let timeout = crate::linux::next_wait_ns(&RealKernel);' user/sidecar/src/entry.rs && \
+if grep -qF 'let mut timeout = crate::linux::next_wait_ns(&RealKernel);' user/sidecar/src/entry.rs && \
    grep -qF 'pub fn next_wait_ns<K: Kernel>(k: &K) -> u64' "$LRS" && \
    grep -qF 'f.pending == PENDING_POLL && f.pending_deadline != 0' "$LRS"; then
     ok "S3. the entry loop waits with the nearest finite poll deadline — a timed poll wakes the parked sidecar at its own timeout instead of waiting for an unrelated channel, and a read/forever-poll keeps the old block-forever shape"

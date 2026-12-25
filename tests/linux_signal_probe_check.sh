@@ -213,7 +213,8 @@ sleep 1
 # Wait for the parent's cross-task flow after the self-signal return.
 for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
     if grep -aqF 'XRTQ-WAIT-OK' "$LOG" 2>/dev/null \
-       && grep -aqF 'E7CHLD-FUTEX-WAIT-OK' "$LOG" 2>/dev/null; then break; fi
+       && grep -aqF 'E7CHLD-FUTEX-WAIT-OK' "$LOG" 2>/dev/null \
+       && grep -aqF 'E7FR-OK' "$LOG" 2>/dev/null; then break; fi
     grep -aqF 'num=414' "$LOG" 2>/dev/null && break
     grep -aqF 'num=415' "$LOG" 2>/dev/null && break
     grep -aqF 'num=416' "$LOG" 2>/dev/null && break
