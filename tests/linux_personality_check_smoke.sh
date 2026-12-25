@@ -863,7 +863,7 @@ tooth poll-deadline-never-expires S2 "a parked poll's timeout can never fire" "$
 # channel events alone, so a timed poll's wake is decided by unrelated
 # traffic instead of its own timeout.
 seed "$W/t121"
-sed -i 's/let timeout = crate::linux::next_wait_ns(&RealKernel);/let timeout = TIMEOUT_NONE;/' "$W/t121/user/sidecar/src/entry.rs"
+sed -i 's/let mut timeout = crate::linux::next_wait_ns(&RealKernel);/let mut timeout = TIMEOUT_NONE;/' "$W/t121/user/sidecar/src/entry.rs"
 tooth poll-deadline-not-waited S3 "the quiesce park no longer carries poll's deadline" "$W/t121"
 
 # t122: the reply plan's host-test lines deleted — the OUT crossing
