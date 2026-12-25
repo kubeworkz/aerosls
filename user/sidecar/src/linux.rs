@@ -3053,6 +3053,25 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
     unsafe { &mut TABLE }
 }
 
+/// True while a tracked task with this exact name still holds a slot.
+/// The entry loop uses this to run the clone-using probes one at a time
+/// after the first census wave exits, when PROC_MAX has room for a sibling.
+#[allow(static_mut_refs)]
+pub fn is_active(name: &str) -> bool {
+    let n = name.as_bytes();
+    let all = tasks();
+    for t in all.iter() {
+        if !t.used {
+            continue;
+        }
+        let len = t.name_len.min(t.name.len());
+        if len == n.len() && &t.name[..len] == n {
+            return true;
+        }
+    }
+    false
+}
+
 /// Register a spawned Linux child so `service()` answers it. The spawn
 /// caller (`Kernel::linux_spawn`) records the returned handles here — before
 /// or after the child first runs, both safe: the child's forward parks
