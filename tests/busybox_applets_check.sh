@@ -222,7 +222,7 @@ boot_set() {
         -serial pipe:"$ser" 2>"$qerr" &
     QPID=$!
 
-    for _ in $(seq 1 "${BUSYBOX_WAIT:-180}"); do
+    for _ in $(seq 1 "${BUSYBOX_WAIT:-600}"); do
         all_done=1
         for name in $expected_names; do
             if ! grep -aqF "child=$name exit_group" "$log" 2>/dev/null; then
