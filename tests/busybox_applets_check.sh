@@ -131,9 +131,30 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || {
 W="$(mktemp -d "${TMPDIR:-/tmp}/busybox_applets.XXXXXX")"
 QPID=""
 CATPID=""
+# The profile builds reuse the shared flattened sidecar outputs under
+# user/target/.../release/*.bin. Save them before building and restore them
+# in cleanup so this guard leaves the default sidecars (and
+# sidecar_stamp_check, which runs later in run_checks.sh) untouched.
+FLAT_DIR=user/target/x86_64-unknown-none/release
+FLAT_BACKUP="$W/flat_backup"
+backup_flat() {
+    mkdir -p "$FLAT_BACKUP"
+    if [ -d "$FLAT_DIR" ]; then
+        for f in "$FLAT_DIR"/*.bin; do
+            [ -e "$f" ] && cp -p "$f" "$FLAT_BACKUP/"
+        done
+    fi
+}
+restore_flat() {
+    [ -d "$FLAT_BACKUP" ] || return 0
+    for f in "$FLAT_BACKUP"/*.bin; do
+        [ -e "$f" ] && cp -p "$f" "$FLAT_DIR/"
+    done
+}
 cleanup() {
     kill ${QPID:-} 2>/dev/null || true
     kill ${CATPID:-} 2>/dev/null || true
+    restore_flat
     rm -rf "${W:-}"
 }
 trap cleanup EXIT
@@ -149,6 +170,7 @@ if [ "${BUSYBOX_SKIP_BUILD:-0}" = "1" ]; then
         }
     done
 else
+    backup_flat
     for setno in 1 2; do
         ISO="$W/busybox_$setno.iso"
         echo "=== build: x86-iso-busybox BUSYBOX_SET=$setno ==="
