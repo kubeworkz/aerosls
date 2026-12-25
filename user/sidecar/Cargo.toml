@@ -46,3 +46,10 @@ e7_go_gate = []
 # TG-2d's live two-thread checkpoint arm: compile the freestanding group
 # workload and spawn it from the gate tenant. Never a shipped profile.
 e7_group_ckpt = []
+# Minimal BusyBox applet boot-check profile: compile the checked-in BusyBox
+# fixture and spawn its applets from the system POSIX sidecar. Never a
+# shipped profile; selected only by `make x86-iso-busybox` and
+# tests/busybox_applets_check.sh. Two sets stay within the 8-slot tracking
+# table.
+e7_busybox = []
+e7_busybox_rest = []

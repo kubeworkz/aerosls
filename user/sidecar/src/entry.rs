@@ -438,6 +438,8 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
      * "not a console"). The regular profiles reserve nothing. */
     let gate_reserve = if cfg!(feature = "e7_go_gate") {
         crate::e7_go_gate::GO_GATE_RESERVE
+    } else if cfg!(any(feature = "e7_busybox", feature = "e7_busybox_rest")) {
+        crate::e7_busybox::BB_RESERVE
     } else if cfg!(feature = "e7_group_ckpt") {
         crate::e7_group_ckpt::GROUP_RESERVE
     } else {
@@ -585,6 +587,8 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     // compete with the tenants for the serial wire.
     let e7_census = !cfg!(feature = "e7_go_gate")
         && !cfg!(feature = "e7_group_ckpt")
+        && !cfg!(feature = "e7_busybox")
+        && !cfg!(feature = "e7_busybox_rest")
         && (census_host || gate)
         && !e3_profile;
     // The thread-death arms in the event loop keep that scope WITHOUT the E3
@@ -609,8 +613,48 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     // above always meant them to be.
     let e7_arms = !cfg!(feature = "e7_go_gate")
         && !cfg!(feature = "e7_group_ckpt")
+        && !cfg!(feature = "e7_busybox")
+        && !cfg!(feature = "e7_busybox_rest")
         && (census_host || gate)
         && caps.identity.is_none();
+    /* Minimal BusyBox applet boot-check profile: a dedicated feature-gated
+     * build (never the shipped image) spawns the fixture's applets from the
+     * system POSIX sidecar. Two sets keep each boot within the tracking
+     * table; the boot check asserts exits, output, and the printf writev
+     * clamp/retry chunks. */
+    if cfg!(any(feature = "e7_busybox", feature = "e7_busybox_rest")) {
+        if !e3_profile && !gate {
+            for app in crate::e7_busybox::apps() {
+                match crate::e7_busybox::spawn(
+                    &RealKernel,
+                    caps.budget_base,
+                    caps.budget_len,
+                    app,
+                ) {
+                    Ok(sp) => match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r,
+                                sp.ch_w,
+                                app.name,
+                                0,
+                                sp.heap_base,
+                                sp.heap_limit,
+                                vt,
+                                false,
+                            ) {
+                                klog(b"[E7] busybox: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] busybox: TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] busybox: VFS task alloc FAILED", 0, b""),
+                    },
+                    Err(rc) => klog(b"[E7] busybox: spawn FAILED rc=", rc as u32, b""),
+                }
+            }
+        }
+    }
     /* E7 TG-1's live Go acceptance profile: a dedicated build (never the
      * shipped image) spawns the real static Go fixture from the system POSIX
      * sidecar instead of the native probes. Its markers are the G1.1–G1.5

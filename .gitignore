@@ -11,6 +11,9 @@
 # The E7 TG-1 live Go fixture is likewise a COMMITTED input: e7_go_gate.rs
 # include_bytes!s it, so a fresh checkout must build without a local Go toolchain.
 !user/sidecar/fixtures/go_thread_gate_live.elf
+# The minimal BusyBox applet fixture is a COMMITTED input: e7_busybox.rs
+# include_bytes!s it, and tests/busybox_applets_check.sh pins its headers.
+!user/sidecar/fixtures/busybox_minimal.elf
 *.so
 *.a
 # POSIX-Environments E3 boot image (init built with e3_envs). The shipped
@@ -33,6 +36,9 @@ sidecars_gtg.cpio
 sidecars_gtg.cpio.digest
 sidecars_gtg.cpio.sha256
 sidecars_gtg.cpio.stamps
+# The minimal BusyBox applet archives (E7_BUSYBOX=1/2, x86-iso-busybox)
+# are local/CI build outputs too.
+sidecars_busybox_*.cpio*
 
 # Rust sidecar workspace build output
 user/target/
