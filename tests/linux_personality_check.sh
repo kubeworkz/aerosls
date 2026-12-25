@@ -2246,6 +2246,43 @@ else
     bad "P17. the refusal branch lost its live proof: without a 15 issued before the install the boot never exercises the gate's else-arm, and without the one-restore count a refused 15 that restored a frame nobody built would look exactly like a passing boot — the branch would be back to being asserted from a host test alone"
 fi
 
+# ─── AF. writev (20): musl's stdio flush crosses in three pieces ─────────
+# The kernel table classifies 20 as an fd number; the dispatcher gathers
+# the child's iovecs into one payload and carries the gathered length in
+# args[3]; the sidecar validates that length and answers it through the
+# combined write arm. A row, gather or arm lost in one place turns a musl
+# stdio flush into ENOSYS, a truncated payload, or a payload-on-no-plan
+# refusal — none of which the host tests alone can hear without a boot.
+if grep -qF '#define LINUX_WRITEV          20u' "$LABH" && \
+   grep -qF '#define LINUX_IOV_MAX         1024u' "$LABH" && \
+   grep -qF 'int linux_writev_copy(uint8_t *dst, uint64_t root, uint64_t iov_va,' "$LABH" && \
+   grep -qF '{  20, LSC_FD,     0 }' "$LABC" && \
+   grep -qF '{  20, LSC_FD,    "writev" }' "$SYSTAB" && \
+   grep -qF 'int linux_writev_copy(uint8_t *dst, uint64_t root, uint64_t iov_va,' "$LABC" && \
+   grep -qF 'if ((int32_t)n < 0 || n > LINUX_IOV_MAX) return -LINUX_EINVAL;' "$LABC" && \
+   grep -qF 'for (i = 0; i < n && total < LINUX_FD_WRITE_CHUNK; i++) {' "$LABC" && \
+   grep -qF '*out_len = total;' "$LABC" && \
+   grep -qF 'uint32_t writev_len = 0;' "$DISP" && \
+   grep -qF 'if (num == LINUX_WRITEV) {' "$DISP" && \
+   grep -qF 'int wr = linux_writev_copy(' "$DISP" && \
+   grep -qF 'fwd + sizeof(struct SLSLinuxSyscallRequest),' "$DISP" && \
+   grep -qF 'cur->cr3, largs[1], largs[2], &writev_len);' "$DISP" && \
+   grep -qF 'largs[3] = writev_len;' "$DISP" && \
+   grep -qF 'if (writev_len) fwd_len += writev_len;' "$DISP" && \
+   grep -qF 'const LINUX_WRITEV: u64 = 20;' "$LRS" && \
+   grep -qF 'LINUX_WRITEV =>' "$LRS" && \
+   grep -qF 'LINUX_SYSCALL_REQ_BYTES + args[3] as usize,' "$LRS" && \
+   grep -qF 'LINUX_WRITE | LINUX_WRITEV => match slot_of(fds, args[0]) {' "$LRS" && \
+   grep -qF 'if num == LINUX_WRITE { args[2] } else { args[3] } as usize),' "$LRS" && \
+   grep -qF 'if num == LINUX_WRITEV' "$LRS" && \
+   grep -qF '&& (args[3] as usize > FD_PAYLOAD_CAP || rr.len != lo)' "$LRS" && \
+   grep -qF 'writev payload mismatch -> -EPROTO' "$LRS" && \
+   grep -qF 'LINUX_READ | LINUX_WRITE | LINUX_WRITEV | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE' "$LRS"; then
+    ok "AF. writev (20) is wired across all three seams: the kernel table classifies 20 as LSC_FD beside the host test's writev row, the dispatcher gathers the child's iovecs with linux_writev_copy up to LINUX_FD_WRITE_CHUNK, sets args[3] to the gathered length and adds it to fwd_len, and the sidecar expects that length, rejects a mismatched payload, routes 20 into the combined write arm and answers the gathered count through the console write — so musl's stdio flush cannot silently fall back to ENOSYS, lose its bytes, or disagree about the count"
+else
+    bad "AF. the writev wiring lost a seam: without the table row the number is UNKNOWN; without the gather or args[3]/fwd_len step the sidecar gets a header with no payload or a count with no data; without the sidecar's expected length, mismatch check or combined write arm a musl stdio buffer flush fails again — the silent regression this clause exists to refuse"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
     echo "linux_personality_check: all clauses hold"

@@ -117,6 +117,7 @@ int main(void)
     struct { uint64_t num; enum LinuxSyscallClass cls; const char *name; } want[] = {
         {   0, LSC_FD,    "read" },
         {   1, LSC_FD,    "write" },
+        {  20, LSC_FD,    "writev" },
         {   2, LSC_FD,    "open" },
         {   3, LSC_FD,    "close" },
         {   4, LSC_FD,    "stat" },

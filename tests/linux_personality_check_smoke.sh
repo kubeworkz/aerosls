@@ -1503,6 +1503,14 @@ seed "$W/t175"
 sed -i '/crate::e7_thread_death::spawn_fault_abandon(/d' "$W/t175/user/sidecar/src/entry.rs"
 tooth fault-abandon-unspawned AE "the sidecar stopped spawning the abandoning arm" "$W/t175"
 
+# t176: the writev table row is dropped from the kernel table. The number is
+# then UNKNOWN in the dispatcher while the host tests still compile, so the
+# only thing that can name the lost seam is clause AF — the writev wiring's
+# source guard tooth.
+seed "$W/t176"
+sed -i '/{  20, LSC_FD,     0 }/d' "$W/t176/kernel/linux_abi.c"
+tooth writev-table-row-gone AF "the writev table row was removed" "$W/t176"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

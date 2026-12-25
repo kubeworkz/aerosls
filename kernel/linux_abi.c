@@ -182,6 +182,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * measured a handler returning */
     {  16, LSC_FD,     0 },   /* ioctl — the Python candidate's census */
     {  19, LSC_FD,     0 },   /* readv — the Python candidate's census */
+    {  20, LSC_FD,     0 },   /* writev — scatter/gather; gathered by the kernel */
     {  39, LSC_TASK,   0 },   /* getpid — the group's leader pid (TG-1 I2) */
     /* M1 — the network bridge's eight numbers. Their semantics are the
      * sidecar's SocketOps, exactly as the fd class's are the VFS's. */
@@ -1372,6 +1373,46 @@ static void lab_wr_u64(uint8_t *b, uint64_t v)
 {
     int i;
     for (i = 0; i < 8; i++) { b[i] = (uint8_t)(v & 0xFF); v >>= 8; }
+}
+
+int linux_writev_copy(uint8_t *dst, uint64_t root, uint64_t iov_va,
+                      uint64_t iovcnt, uint32_t *out_len)
+{
+    uint32_t n = (uint32_t)iovcnt;
+    uint32_t i, total = 0;
+    uint64_t iov_end;
+
+    if (!dst || !out_len) return -LINUX_EINVAL;
+    *out_len = 0;
+    if ((int32_t)n < 0 || n > LINUX_IOV_MAX) return -LINUX_EINVAL;
+    if (n == 0) return 0;
+    iov_end = iov_va + (uint64_t)n * 16u;
+    if (!linux_fs_addr_is_user_canonical(iov_va) ||
+        iov_end < iov_va || (iov_end - 1u) > LINUX_USER_ADDR_MAX)
+        return -LINUX_EFAULT;
+    for (i = 0; i < n && total < LINUX_FD_WRITE_CHUNK; i++) {
+        uint8_t raw[16];
+        uint64_t base, len, take, end;
+        if (linux_user_copy_out(raw, root, iov_va + (uint64_t)i * 16u,
+                                (uint32_t)sizeof raw) != 0)
+            return -LINUX_EFAULT;
+        base = lab_rd_u64(raw);
+        len  = lab_rd_u64(raw + 8);
+        if (len == 0) continue;
+        end = base + len;
+        if (!linux_fs_addr_is_user_canonical(base) || end < base ||
+            (end - 1u) > LINUX_USER_ADDR_MAX)
+            return -LINUX_EFAULT;
+        take = len;
+        if (take > (uint64_t)(LINUX_FD_WRITE_CHUNK - total))
+            take = (uint64_t)(LINUX_FD_WRITE_CHUNK - total);
+        if (linux_user_copy_out(dst + total, root, base,
+                                (uint32_t)take) != 0)
+            return -LINUX_EFAULT;
+        total += (uint32_t)take;
+    }
+    *out_len = total;
+    return 0;
 }
 
 void linux_stat_bytes(const uint8_t *src, uint8_t *dst)

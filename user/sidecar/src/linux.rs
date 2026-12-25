@@ -307,6 +307,12 @@ const LINUX_TCGETS: u64 = 0x5401;
 /// LINUX_TERMIOS_BYTES is the same number.
 const LINUX_TERMIOS_BYTES: usize = 60;
 const LINUX_READV: u64 = 19;
+/* writev (20): musl's __stdio_write flushes stdio with writev(fd, iov, 2)
+ * (the buffered bytes plus the pending tail). The kernel gathers the
+ * iovecs into one payload up to LINUX_FD_WRITE_CHUNK and carries the
+ * gathered byte count in args[3] (r10, unused by writev's own three
+ * arguments), so this side performs the payload exactly like write. */
+const LINUX_WRITEV: u64 = 20;
 const LINUX_GETCWD: u64 = 79;
 const LINUX_READLINK: u64 = 89;
 const LINUX_GETUID: u64 = 102;
@@ -1604,6 +1610,10 @@ fn expected_req_len(num: u64, args: &[u64; 6]) -> usize {
     match num {
         LINUX_WRITE | LINUX_SENDTO =>
             LINUX_SYSCALL_REQ_BYTES + args[2] as usize,
+        /* writev: the kernel gathers the iovecs and carries the gathered
+         * count in args[3], so the attach length is that word. */
+        LINUX_WRITEV =>
+            LINUX_SYSCALL_REQ_BYTES + args[3] as usize,
         /* M1: connect/bind's one attached shape is the 16-byte sockaddr. */
         LINUX_CONNECT | LINUX_BIND =>
             LINUX_SYSCALL_REQ_BYTES + LINUX_SOCKADDR_IN_BYTES,
@@ -1875,8 +1885,9 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * direction. A console descriptor keeps the console arm's
          * Answer::Write (service drains it to the console); every other
          * kind falls to the fd table's own refusal. */
-        LINUX_WRITE => match slot_of(fds, args[0]) {
-            Ok(s) if s.kind == FD_KIND_CONSOLE => Answer::Write(args[2] as usize),
+        LINUX_WRITE | LINUX_WRITEV => match slot_of(fds, args[0]) {
+            Ok(s) if s.kind == FD_KIND_CONSOLE => Answer::Write(
+                if num == LINUX_WRITE { args[2] } else { args[3] } as usize),
             Ok(s) if s.kind == FD_KIND_FILE => {
                 let i = args[0] as usize;
                 let vfd = s.vfs_fd;
@@ -3750,6 +3761,13 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             reply(k, ch_w, rr.tag, 0, 0, E_NOSYS);
             continue;
         }
+        if num == LINUX_WRITEV
+            && (args[3] as usize > FD_PAYLOAD_CAP || rr.len != lo)
+        {
+            enosys_log(num as u32, &name_buf[..nlen], b"[POSIX] writev payload mismatch -> -EPROTO\n");
+            reply(k, ch_w, rr.tag, 0, 0, E_NOSYS);
+            continue;
+        }
         /* The path numbers carry a VARIABLE attach (a string's own
          * length, both strings for rename) — a RANGE where every other
          * number has one length. Its bounds are the twin of the
@@ -3790,7 +3808,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             LINUX_SOCKET | LINUX_CONNECT | LINUX_ACCEPT | LINUX_SENDTO
             | LINUX_RECVFROM | LINUX_SHUTDOWN | LINUX_BIND | LINUX_LISTEN =>
                 answer_net(&mut net, num, &args, &mut fds, payload),
-            LINUX_READ | LINUX_WRITE | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
+            LINUX_READ | LINUX_WRITE | LINUX_WRITEV | LINUX_OPEN | LINUX_OPENAT | LINUX_CLOSE
             | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
             | LINUX_STAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
@@ -4168,6 +4186,14 @@ mod tests {
         fn shutdown(&mut self, _: u32, _: u8) -> Result<(), u16> { Ok(()) }
     }
 
+    /// Focused writev test: `answer_file` needs a VFS type even when the
+    /// console branch never touches it, so this allocator is never called.
+    struct TestAlloc;
+    impl BufferAlloc for TestAlloc {
+        fn alloc(&mut self, _len: usize)
+            -> Result<(aerosls_proto::kabi::SendCap, u64), i32> { Err(-1) }
+    }
+
     /// M1: every one of the eight numbers reaches SocketOps through the
     /// fd table, and the replies carry the shapes the kernel stages (a
     /// socket fd, a zero for the control calls, and the 20-byte address
@@ -4454,6 +4480,10 @@ mod tests {
         assert_eq!(expected_req_len(LINUX_WRITE, &a), 72);
         a[2] = 512;
         assert_eq!(expected_req_len(LINUX_WRITE, &a), 72 + 512);
+        /* writev: the gathered byte count rides in args[3]. */
+        a = [0; 6];
+        a[3] = 6;
+        assert_eq!(expected_req_len(LINUX_WRITEV, &a), 72 + 6);
         /* poll: the whole array rides behind the header; an nfds above
          * the cap keeps the arithmetic total (the arm refuses it EINVAL). */
         a = [0; 6];
@@ -4469,6 +4499,35 @@ mod tests {
         assert_eq!(expected_req_len(LINUX_RT_SIGACTION, &a), 72);
         assert_eq!(expected_req_len(LINUX_TKILL, &a), 72);
         assert_eq!(expected_req_len(999, &a), 72);
+    }
+
+    #[test]
+    fn writev_flushes_musl_stdio_buffer_to_console() {
+        /* musl's __stdio_write issues writev(fd, {buffer, tail}, 2). The
+         * kernel gathers the iovecs into one payload and passes the total in
+         * args[3]; the shim must treat it as a console write, not ENOSYS. */
+        let console = CharNode::console();
+        let mut fds = console_fds();
+        let mut vfs = Vfs::<aerosls_kernel_sim::FakeKernel, TestAlloc>::new();
+        let mut net: Option<&mut Box<dyn SocketOps>> = None;
+        let payload = b"hello\n";
+        let args = [1u64, 0x1000, 2, payload.len() as u64, 0, 0];
+        match answer_file(LINUX_WRITEV, &args, &mut fds, 0, &mut vfs,
+                          &mut net, payload, &console, 0, false) {
+            Answer::Write(n) => assert_eq!(n, payload.len(),
+                "writev carries the whole gathered payload"),
+            other => panic!("writev to console: {:?}", other),
+        }
+        /* A bad descriptor is still EBADF, and an empty gather is a
+         * zero-byte success when the descriptor is valid. */
+        let a = answer_file(LINUX_WRITEV, &[9, 0x1000, 2, 3, 0, 0],
+                            &mut fds, 0, &mut vfs, &mut net, b"abc",
+                            &console, 0, false);
+        assert!(matches!(a, Answer::Reply(0, E_BADF)), "writev bad fd: {:?}", a);
+        let a = answer_file(LINUX_WRITEV, &[1, 0, 0, 0, 0, 0],
+                            &mut fds, 0, &mut vfs, &mut net, b"",
+                            &console, 0, false);
+        assert!(matches!(a, Answer::Write(0)), "writev zero iov: {:?}", a);
     }
 
     #[test]

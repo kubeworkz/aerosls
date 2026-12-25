@@ -700,6 +700,7 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                                     + LINUX_FWD_ATTACH_CAP + 7u) / 8u];
                 uint8_t *fwd = (uint8_t *)fwd_words;
                 uint32_t fwd_len = (uint32_t)sizeof(struct SLSLinuxSyscallRequest);
+                uint32_t writev_len = 0;
                 int status;
                 proc_read_linux_args(largs);
                 /* E7 TG-1 I2: the task class — identity and thread exit are
@@ -1050,6 +1051,26 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                  * (24 ms for the std probe's three fds), not on its timeout.
                  * The array's length is derived by both ends from args[1],
                  * so poll needs no clamp word. */
+                if (num == LINUX_WRITEV) {
+                    int wr = linux_writev_copy(
+                        fwd + sizeof(struct SLSLinuxSyscallRequest),
+                        cur->cr3, largs[1], largs[2], &writev_len);
+                    if (wr != 0) {
+                        kernel_serial_printf(
+                            "[E7] linux writev iov=0x%lx iovcnt=%lu refused "
+                            "before post: %s\n",
+                            (unsigned long)largs[1],
+                            (unsigned long)largs[2],
+                            wr == -LINUX_EINVAL
+                                ? "iovcnt negative or above IOV_MAX"
+                                : "iovec or data span not user-readable");
+                        return (uint64_t)(int64_t)wr;
+                    }
+                    /* The gathered length rides args[3] (r10, unused by
+                     * writev's own three arguments), so header, payload and
+                     * the count the sidecar sees are one truth. */
+                    largs[3] = writev_len;
+                }
                 if (num == LINUX_WRITE && plan.len) largs[2] = plan.len;
                 /* M1: sendto's count is the same one-truth clamp — the
                  * kernel's attach length rides in args[2] so header,
@@ -1649,6 +1670,7 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                         }
                     }
                 }
+                if (writev_len) fwd_len += writev_len;
                 {
                     struct SLSLinuxSyscallRequest *fwd_req =
                         (struct SLSLinuxSyscallRequest *)(void *)fwd;
