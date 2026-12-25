@@ -857,6 +857,11 @@ _start:
     mov     $.Lfail_msg_end-.Lfail_msg, %edx
     mov     $1, %eax
     syscall
+    /* Release this process slot: a failed probe that spins here holds a
+     * PROC_MAX entry forever and blocks the later fault arms from spawning. */
+    mov     $1, %edi
+    mov     $231, %eax                /* exit_group(1) */
+    syscall
 .Lhang:
     jmp     .Lhang
 

@@ -760,35 +760,11 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
             // E7 TG-1 I5b's two death arms are created from the EVENT LOOP
             // below, not here: see the block after linux::service().
 
-            // E7 TG-1 I3: the native futex probe. Same create path, its own
-            // payload slot; the parent parks in FUTEX_WAIT_PRIVATE, its
-            // cloned sibling's wake returns 1, and a 20 ms relative wait
-            // returns ETIMEDOUT. tests/linux_futex_probe_check.sh asserts
-            // the markers on a live boot. Logged, never fatal.
-            match crate::e7_futex_probe::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
-                Ok(sp) => {
-                    match booted.proc.vfs.add_task() {
-                        Ok(vt) => {
-                            if crate::linux::track(
-                                sp.ch_r,
-                                sp.ch_w,
-                                crate::e7_futex_probe::PROBE_NAME,
-                                0,
-                                sp.heap_base,
-                                sp.heap_limit,
-                                vt,
-                                false,
-                            ) {
-                                klog(b"[E7] futex-probe: spawned ch_r=", sp.ch_r, b"");
-                            } else {
-                                klog(b"[E7] futex-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
-                            }
-                        }
-                        Err(_) => klog(b"[E7] futex-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
-                    }
-                }
-                Err(rc) => klog(b"[E7] futex-probe: spawn FAILED rc=", rc as u32, b""),
-            }
+            // E7 TG-1 I3/I4's futex and openat probes each clone a sibling.
+            // They are staged from the event loop after the first census
+            // wave exits: PROC_MAX is 16 and the synchronous census fleet
+            // already fills it, so starting them here makes their clone
+            // return -EAGAIN. See the late-probe stage after linux::service.
 
             // E7 increment 52: the eventfd/epoll live probe. Same create
             // path; the child proves an eventfd write makes epoll_pwait
@@ -819,35 +795,6 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 Err(rc) => klog(b"[E7] epoll-probe: spawn FAILED rc=", rc as u32, b""),
             }
 
-            // E7 TG-1 I4: the native openat probe. Same create path, its own
-            // payload slot; the LEADER never forwards — its cloned sibling
-            // openat(257)s "/" and close(3)s the result across the group's
-            // channels, so the replies and wakes must land on the child.
-            // tests/linux_openat_probe_check.sh asserts the markers live.
-            match crate::e7_openat_probe::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
-                Ok(sp) => {
-                    match booted.proc.vfs.add_task() {
-                        Ok(vt) => {
-                            if crate::linux::track(
-                                sp.ch_r,
-                                sp.ch_w,
-                                crate::e7_openat_probe::PROBE_NAME,
-                                0,
-                                sp.heap_base,
-                                sp.heap_limit,
-                                vt,
-                                false,
-                            ) {
-                                klog(b"[E7] openat-probe: spawned ch_r=", sp.ch_r, b"");
-                            } else {
-                                klog(b"[E7] openat-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
-                            }
-                        }
-                        Err(_) => klog(b"[E7] openat-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
-                    }
-                }
-                Err(rc) => klog(b"[E7] openat-probe: spawn FAILED rc=", rc as u32, b""),
-            }
 
             // P1-E execve live probe: stage a second-stage ELF in the
             // shared ramfs, then spawn the first stage. It forks, the child
@@ -1141,6 +1088,8 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
      * image's quiet init.rc exists to keep away. */
     static E7_ARMS_DONE: core::sync::atomic::AtomicBool =
         core::sync::atomic::AtomicBool::new(false);
+    static E7_LATE_PROBES_DONE: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
     let mut gate_identity = [0u8; 64];
     let mut gate_identity_len = 0usize;
     // App-Bundles A1: the imported app's image, reassembled across messages.
@@ -1301,6 +1250,73 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         let (vfs, net) = booted.proc.vfs_and_net();
         crate::linux::service(&RealKernel, &booted.console, vfs, net);
         booted.proc.drain_wakes();
+        // Late census stage: the futex and openat probes clone a sibling in
+        // their first instruction. Wait until the first census wave has
+        // exited, then run them one at a time so each has room for its
+        // parent and child under PROC_MAX. They are also kept ahead of the
+        // death arms, which need two or three slots each.
+        let mut e7_late_pending = e7_census && !gate &&
+            !E7_LATE_PROBES_DONE.load(core::sync::atomic::Ordering::Relaxed);
+        if e7_late_pending {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static FUTEX_STARTED: AtomicBool = AtomicBool::new(false);
+            static OPENAT_STARTED: AtomicBool = AtomicBool::new(false);
+            let early_gone = !crate::linux::is_active("e7.linux.probe.0")
+                && !crate::linux::is_active("e7.thread.probe.0")
+                && !crate::linux::is_active("e7.vdso.probe.0")
+                && !crate::linux::is_active("e7.epoll.probe.0")
+                && !crate::linux::is_active("e7.exec.probe.0")
+                && !crate::linux::is_active("e7.abi.probe.0")
+                && !crate::linux::is_active("e7.linux.cand.0")
+                && !crate::linux::is_active("e7.linux.user.0");
+            if early_gone && !FUTEX_STARTED.load(Ordering::Relaxed) {
+                if let Ok(sp) = crate::e7_futex_probe::spawn(
+                    &RealKernel, caps.budget_base, caps.budget_len) {
+                    FUTEX_STARTED.store(true, Ordering::Relaxed);
+                    match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r, sp.ch_w,
+                                crate::e7_futex_probe::PROBE_NAME,
+                                0, sp.heap_base, sp.heap_limit, vt, false,
+                            ) {
+                                klog(b"[E7] futex-probe: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] futex-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] futex-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
+                    }
+                }
+            } else if FUTEX_STARTED.load(Ordering::Relaxed)
+                && !crate::linux::is_active(crate::e7_futex_probe::PROBE_NAME)
+                && !OPENAT_STARTED.load(Ordering::Relaxed)
+            {
+                if let Ok(sp) = crate::e7_openat_probe::spawn(
+                    &RealKernel, caps.budget_base, caps.budget_len) {
+                    OPENAT_STARTED.store(true, Ordering::Relaxed);
+                    match booted.proc.vfs.add_task() {
+                        Ok(vt) => {
+                            if crate::linux::track(
+                                sp.ch_r, sp.ch_w,
+                                crate::e7_openat_probe::PROBE_NAME,
+                                0, sp.heap_base, sp.heap_limit, vt, false,
+                            ) {
+                                klog(b"[E7] openat-probe: spawned ch_r=", sp.ch_r, b"");
+                            } else {
+                                klog(b"[E7] openat-probe: spawned but TRACK TABLE FULL ch_r=", sp.ch_r, b"");
+                            }
+                        }
+                        Err(_) => klog(b"[E7] openat-probe: VFS task alloc FAILED ch_r=", sp.ch_r, b""),
+                    }
+                }
+            } else if OPENAT_STARTED.load(Ordering::Relaxed)
+                && !crate::linux::is_active(crate::e7_openat_probe::PROBE_NAME)
+            {
+                E7_LATE_PROBES_DONE.store(true, Ordering::Relaxed);
+                e7_late_pending = false;
+            }
+        }
         // E7 TG-1 I5b: the two death arms — I5 proves the clear on exit(60);
         // these prove it where a joiner would otherwise hang: a thread that
         // dies of a Ring-3 #PF, and a group that goes down through exit_group,
@@ -1313,7 +1329,7 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         // each. Retrying every few passes (the loop is woken by the parked
         // forwards, so it does pass) creates them through the SAME real create
         // path as soon as the earlier probes release their slots.
-        if e7_arms {
+        if e7_arms && !e7_late_pending {
             use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
             static PASSES: AtomicU32 = AtomicU32::new(0);
             static FAULT_SPAWNED: AtomicBool = AtomicBool::new(false);
@@ -1581,7 +1597,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 // helper returns TIMEOUT_NONE when nothing is pending on a
                 // clock (blocking console reads and POSIX's -1), so the
                 // quiesce park keeps its old shape in every other case.
-                let timeout = crate::linux::next_wait_ns(&RealKernel);
+                let mut timeout = crate::linux::next_wait_ns(&RealKernel);
+                /* Keep the late-probe stage and the death-arm retries
+                 * moving when the tracked children have nothing queued. */
+                if timeout == TIMEOUT_NONE
+                    && (e7_late_pending
+                        || (e7_arms && !E7_ARMS_DONE.load(core::sync::atomic::Ordering::Relaxed)))
+                {
+                    timeout = 10_000_000;
+                }
                 let _ = RealKernel.wait(&chans[..n], timeout);
             }
         }

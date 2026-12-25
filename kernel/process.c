@@ -3831,6 +3831,13 @@ int cap_wait_chans(const uint32_t* chan_ids, uint32_t n, void* req,
         cap_irq_drain_pending();
         return 1;
     }
+    /* Single-CPU: the app-hello loop keeps another process runnable, so the
+     * no-runnable hlt wake below is not reached, and neither deferred drain
+     * runs. Drain both here (process context) before switching: the console
+     * drain keeps payload-pool slots free, and the IRQ drain delivers latched
+     * timer/device notifications. */
+    console_service_deferred_tick();
+    cap_irq_drain_pending();
     kernel_switch_next(next);   /* noreturn */
     return 1;   /* unreachable */
 }
