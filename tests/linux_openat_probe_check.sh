@@ -96,10 +96,13 @@ grep -qF 'per_cpu_data[0].kernel_rsp' kernel/process.c \
 
 [ "$src_fails" -eq 0 ] || { echo "linux_openat_probe_check: $src_fails source failure(s)"; exit 1; }
 
-[ -f sls_operating_system.iso ] || {
-    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+. tests/live_iso.inc || {
+    echo "ABORT: tests/live_iso.inc missing — cannot refresh sls_operating_system.iso." >&2
     exit 2
 }
+ensure_fresh_iso "$(pwd)"
+_iso_rc=$?
+[ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 # A missing emulator is not a probe failure: say so and leave the verdict to a
 # host that can boot the image, exactly as the missing-ISO case does.
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {

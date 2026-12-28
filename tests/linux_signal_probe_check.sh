@@ -35,6 +35,54 @@
 #   410   rt_sigaction refused the install
 #   411   the restorer's rt_sigreturn was refused (no restore happened)
 #   412   a 15 with no handler entered was not -EINVAL
+#   413   rt_sigreturn did not restore fpstate (handler's xmm0 clobber survived)
+#   414   rt_sigaction refused the cross-task SIGUSR2 handler install
+#   415   fork refused in the cross-task flow
+#   416   wait4 for the tgkill target did not see normal exit 0
+#   417   wait4 for the kill target did not see signal-9 death (status 0x900)
+#   418   tgkill(child, child, SIGUSR2) answered nonzero
+#   419   kill(child, SIGKILL) answered nonzero
+#   420   the tgkill target returned from poll without receiving its signal
+#   421   rt_sigaction refused the sibling SIGALRM handler install
+#   422   fork refused in the sibling-to-sibling flow
+#   423   the sender sibling's tgkill(sibling, sibling, SIGALRM) was nonzero
+#   424   parent wait4 for the sibling target did not see normal exit 0
+#   425   parent wait4 for the sender sibling did not see normal exit 0
+#   426   the sibling target returned from poll without receiving its signal
+#   427   rt_sigaction refused the process-group SIGALRM handler install
+#   428   parent could not set its own SIGALRM disposition to SIG_IGN
+#   429   fork refused in the process-group flow
+#   430   kill(-pgid, SIGALRM) was nonzero
+#   431   parent wait4 for a process-group child failed or saw nonzero status
+#   432   a process-group child returned from poll without receiving the signal
+#   433   rt_sigaction refused the SIGRT 32 handler install
+#   434   fork refused in the real-time queue flow
+#   435   tgkill(child, child, SIGRT 32) was nonzero
+#   436   parent wait4 for the real-time queue child failed or saw nonzero status
+#   437   rt_sigaction refused a blocked standard signal handler install
+#   438   fork refused in the blocked standard signal flow
+#   439   the blocked standard signal self-send answered nonzero
+#   440   parent wait4 for the blocked standard signal child failed
+#
+# Cross-task live evidence (E7 increment 39):
+#   XKILL-TG-OK          written by the TARGET child's SIGUSR2 handler
+#   XKILL-TG-WAIT-OK     parent wait4 reaped the target with exit status 0
+#   XKILL-KILL-WAIT-OK   parent wait4 reaped the kill target with status 0x900
+#   [E7] sig 12 ...      the kernel's own frame delivery line for the target
+#   XKILL-TG-POLL-RET    absent: the target stayed parked until the frame came
+#   XSIB-SEND-OK         written by the sender sibling after tgkill returned 0
+#   XSIB-TG-OK           written by the sibling target's SIGALRM handler
+#   XSIB-WAIT-OK         parent wait4 reaped both siblings with exit status 0
+#   [E7] sig 14 ...      the kernel's own frame delivery line for the sibling
+#   XSIB-POLL-RET        absent: the sibling target stayed parked until the frame
+#   XGRP-TG-OK (2+)      both group children's SIGALRM handlers ran
+#   XGRP-WAIT-OK         parent wait4 reaped both group children with status 0
+#   XGRP-POLL-RET        absent: group children stayed parked until the frame
+#   XRTQ-HAND-OK (3+)    three queued SIGRT 32 instances each entered the handler
+#   XRTQ-P1/P2/P3-OK     each queued si_value reached its handler in FIFO order
+#   XRTQ-PAYLOAD-BAD     absent: no handler saw the wrong si_code or si_value
+#   XRTQ-DONE-OK         the child completed all three polls and exited 0
+#   XRTQ-WAIT-OK         parent wait4 reaped the real-time child with status 0
 #
 # What proves the handler ran, in order of strength:
 #   1. SIGHAND-OK appears — only .Lhandler writes those bytes;
@@ -77,6 +125,14 @@ grep -qF '.Lrestorer:' "$FIX" && grep -qF 'mov     $15, %eax' "$FIX" \
     && ok "the fixture returns through rt_sigreturn(15) and marks the other side" \
     || bad "the fixture lost its restorer, its rt_sigreturn or SIGRET-OK"
 
+grep -qF 'pcmpeqd %xmm0, %xmm0' "$FIX" && grep -qF 'mov     $413, %eax' "$FIX" \n    && ok "the fixture saves xmm0 across the delivery, clobbers it in the handler, and marks 413 on mismatch" \n    || bad "the fixture lost its fpstate xmm0 check or MARKER 413"
+
+if grep -qF '.Lxkill_flow:' "$FIX" && grep -qF '.Lxkill_handler:' "$FIX"    && grep -qF 'XKILL-TG-OK' "$FIX" && grep -qF 'XKILL-TG-WAIT-OK' "$FIX"    && grep -qF 'XKILL-KILL-WAIT-OK' "$FIX" && grep -qF 'XKILL-TG-POLL-RET' "$FIX"    && grep -qF '.Lsib_sender_child:' "$FIX" && grep -qF '.Lsib_handler:' "$FIX"    && grep -qF 'XSIB-TG-OK' "$FIX" && grep -qF 'XSIB-SEND-OK' "$FIX"    && grep -qF 'XSIB-WAIT-OK' "$FIX" && grep -qF 'XSIB-POLL-RET' "$FIX"    && grep -qF 'mov     $57, %eax' "$FIX" && grep -qF 'mov     $234, %eax' "$FIX"    && grep -qF 'mov     $62, %eax' "$FIX" && grep -qF 'mov     $61, %eax' "$FIX"    && grep -qF '.Lgrp_handler:' "$FIX" && grep -qF '.Lgrp_child:' "$FIX"    && grep -qF 'XGRP-TG-OK' "$FIX" && grep -qF 'XGRP-WAIT-OK' "$FIX"    && grep -qF 'XGRP-POLL-RET' "$FIX" && grep -qF 'mov     $39, %eax' "$FIX"    && grep -qF 'neg     %rdi' "$FIX" && grep -qF '.Lrtq_handler:' "$FIX"    && grep -qF '.Lrtq_child:' "$FIX" && grep -qF 'XRTQ-HAND-OK' "$FIX"    && grep -qF 'XRTQ-P1-OK' "$FIX"    && grep -qF 'XRTQ-P2-OK' "$FIX" && grep -qF 'XRTQ-P3-OK' "$FIX"    && grep -qF 'XRTQ-PAYLOAD-BAD' "$FIX" && grep -qF 'XRTQ-DONE-OK' "$FIX" && grep -qF 'XRTQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $297, %eax' "$FIX"    && grep -qF 'mov     $32, %edi' "$FIX"    && grep -qF '.Lstdq_child:' "$FIX"    && grep -qF '.Lstdq_inner:' "$FIX"    && grep -qF 'XSTDQ-HAND-OK' "$FIX"    && grep -qF 'XSTDQ-P1-OK' "$FIX"    && grep -qF 'XSTDQ-PAYLOAD-BAD' "$FIX"    && grep -qF 'XSTDQ-OLDSET-OK' "$FIX"    && grep -qF 'XSTDQ-DONE-OK' "$FIX"    && grep -qF 'XSTDQ-WAIT-OK' "$FIX"    && grep -qF 'mov     $129, %eax' "$FIX"; then
+    ok "the fixture forks a child, sends it tgkill(SIGUSR2) and kill(SIGKILL), forks a sibling pair whose sender tgkills its target, sends kill(-pgid) to two group children, queues three SIGRT 32 sigqueue payloads to a polling child, blocks SIGUSR1, queues two standard payloads, then unblocks with rt_sigprocmask so the syscall itself delivers the handler and writes the blocked mask to oldset, waits for all, and carries the target handler markers"
+else
+    bad "the fixture lost the cross-task fork/tgkill/kill/wait, sibling-to-sibling, process-group, real-time queue, or blocked standard signal payload flow or its target handler markers"
+fi
+
 # The refusal's own source shape, read from .Lsig_try up to the install's
 # failure arm so the restorer's 15 (below .Lhandler) is out of scope: a 15
 # that expects exactly -EINVAL, and an install that comes AFTER it — the
@@ -93,10 +149,13 @@ else
     bad "the fixture's no-handler refusal is not the shape this check measures: the 15 must come first, expect -22, and carry both its marker and MARKER 412"
 fi
 
-[ -f sls_operating_system.iso ] || {
-    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+. tests/live_iso.inc || {
+    echo "ABORT: tests/live_iso.inc missing — cannot refresh sls_operating_system.iso." >&2
     exit 2
 }
+ensure_fresh_iso "$(pwd)"
+_iso_rc=$?
+[ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 
 echo "── live half (boot) ───────────────────────────────────────────"
 W="$(mktemp -d)"
@@ -154,6 +213,51 @@ for _ in $(seq 1 "${SIGRET_WAIT_S:-120}"); do
 done
 # Let the return's own teardown lines land behind the marker.
 sleep 1
+# Wait for the parent's cross-task flow after the self-signal return.
+for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
+    if grep -aqF 'XRTQ-WAIT-OK' "$LOG" 2>/dev/null \
+       && grep -aqF 'E7CHLD-FUTEX-WAIT-OK' "$LOG" 2>/dev/null \
+       && grep -aqF 'E7FR-OK' "$LOG" 2>/dev/null; then break; fi
+    grep -aqF 'num=414' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=415' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=416' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=417' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=418' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=419' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=420' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=421' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=422' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=423' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=424' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=425' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=426' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=427' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=428' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=429' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=430' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=431' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=432' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=433' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=434' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=435' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=436' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=437' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=438' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=439' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=440' "$LOG" 2>/dev/null && break
+    ! kill -0 "$QPID" 2>/dev/null && break
+    sleep 1
+done
+for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
+    grep -aqF 'XSTDQ-WAIT-OK' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=437' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=438' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=439' "$LOG" 2>/dev/null && break
+    grep -aqF 'num=440' "$LOG" 2>/dev/null && break
+    ! kill -0 "$QPID" 2>/dev/null && break
+    sleep 1
+done
+sleep 1
 
 if [ "$saw" -eq 1 ]; then
     ok "SIGHAND-OK reached the serial log — the bytes were written by the HANDLER"
@@ -205,6 +309,130 @@ else
     bad "no SIGRET-OK: the context was never resumed after the handler, so nothing returned (the whole point of this increment)"
 fi
 
+if grep -aqF 'XKILL-TG-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-TG-OK reached the serial log — the parent's tgkill target child entered its SIGUSR2 handler"
+else
+    bad "no XKILL-TG-OK: the tgkill target child never ran its handler"
+fi
+if grep -aqF '[E7] sig 12 (code 0) -> handler ' "$LOG" 2>/dev/null; then
+    ok "the kernel printed its own delivery line for signal 12 to the target task"
+else
+    bad "no [E7] sig 12 delivery line: the cross-task handler frame was not built and entered"
+fi
+if grep -aqF 'XKILL-TG-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-TG-WAIT-OK reached the serial log — parent wait4 reaped the tgkill target with exit status 0"
+else
+    bad "no XKILL-TG-WAIT-OK: the tgkill target did not exit normally after receiving its signal"
+fi
+if grep -aqF 'XKILL-KILL-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XKILL-KILL-WAIT-OK reached the serial log — parent wait4 reaped the kill target with signal-death status 0x900"
+else
+    bad "no XKILL-KILL-WAIT-OK: the kill target did not terminate with signal 9"
+fi
+if grep -aqF 'XKILL-TG-POLL-RET' "$LOG" 2>/dev/null; then
+    bad "XKILL-TG-POLL-RET appeared: the tgkill target returned from poll without receiving its signal"
+else
+    ok "XKILL-TG-POLL-RET absent, as success requires"
+fi
+if grep -aqF 'XSIB-SEND-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-SEND-OK reached the serial log — the sender sibling's tgkill returned 0"
+else
+    bad "no XSIB-SEND-OK: the sender sibling did not complete its tgkill call"
+fi
+if grep -aqF 'XSIB-TG-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-TG-OK reached the serial log — the sibling target entered its SIGALRM handler"
+else
+    bad "no XSIB-TG-OK: the sibling target never ran its handler"
+fi
+if grep -aqF '[E7] sig 14 (code 0) -> handler ' "$LOG" 2>/dev/null; then
+    ok "the kernel printed its own delivery line for signal 14 to the sibling task"
+else
+    bad "no [E7] sig 14 delivery line: the sibling signal frame was not built and entered"
+fi
+if grep -aqF 'XSIB-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XSIB-WAIT-OK reached the serial log — parent wait4 reaped both siblings with exit status 0"
+else
+    bad "no XSIB-WAIT-OK: the sibling pair did not complete with normal exits"
+fi
+if grep -aqF 'XSIB-POLL-RET' "$LOG" 2>/dev/null; then
+    bad "XSIB-POLL-RET appeared: the sibling target returned from poll without receiving its signal"
+else
+    ok "XSIB-POLL-RET absent, as success requires"
+fi
+xgrp_n="$(grep -acE '^XGRP-TG-OK\r?$' "$LOG" 2>/dev/null)"
+xgrp_n="${xgrp_n:-0}"
+if [ "$xgrp_n" -ge 2 ]; then
+    ok "XGRP-TG-OK appeared $xgrp_n times — both process-group children entered their SIGALRM handler"
+else
+    bad "XGRP-TG-OK appeared $xgrp_n time(s): both process-group children did not receive kill(-pgid, SIGALRM)"
+fi
+if grep -aqF 'XGRP-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XGRP-WAIT-OK reached the serial log — parent wait4 reaped both process-group children with exit status 0"
+else
+    bad "no XGRP-WAIT-OK: the parent did not reap both process-group children cleanly"
+fi
+if grep -aqF 'XGRP-POLL-RET' "$LOG" 2>/dev/null; then
+    bad "XGRP-POLL-RET appeared: a process-group child returned from poll without receiving its signal"
+else
+    ok "XGRP-POLL-RET absent, as success requires"
+fi
+xrtq_n="$(grep -acE '^XRTQ-HAND-OK\r?$' "$LOG" 2>/dev/null)"
+xrtq_n="${xrtq_n:-0}"
+if [ "$xrtq_n" -ge 3 ]; then
+    ok "XRTQ-HAND-OK appeared $xrtq_n times — three queued SIGRT 32 instances each entered the handler"
+else
+    bad "XRTQ-HAND-OK appeared $xrtq_n time(s): the three queued real-time signals did not each reach the handler"
+fi
+xrtq_p1="$(grep -acE '^XRTQ-P1-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p1="${xrtq_p1:-0}"
+xrtq_p2="$(grep -acE '^XRTQ-P2-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p2="${xrtq_p2:-0}"
+xrtq_p3="$(grep -acE '^XRTQ-P3-OK\r?$' "$LOG" 2>/dev/null)"; xrtq_p3="${xrtq_p3:-0}"
+if [ "$xrtq_p1" -ge 1 ] && [ "$xrtq_p2" -ge 1 ] && [ "$xrtq_p3" -ge 1 ] \
+   && ! grep -aqF 'XRTQ-PAYLOAD-BAD' "$LOG" 2>/dev/null; then
+    ok "XRTQ-P1/P2/P3-OK all appeared and no XRTQ-PAYLOAD-BAD: every queued si_value reached its handler with SI_QUEUE"
+else
+    bad "queued sigqueue payload markers missing or bad (P1=$xrtq_p1 P2=$xrtq_p2 P3=$xrtq_p3)"
+fi
+xrtq_order="$(grep -aoE '^XRTQ-P[123]-OK' "$LOG" 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+if [ "$xrtq_order" = "XRTQ-P1-OK XRTQ-P2-OK XRTQ-P3-OK " ]; then
+    ok "queued sigqueue payloads drained in FIFO order (P1, P2, P3)"
+else
+    bad "queued sigqueue payload order was not FIFO: '$xrtq_order'"
+fi
+if grep -aqF 'XRTQ-DONE-OK' "$LOG" 2>/dev/null; then
+    ok "XRTQ-DONE-OK reached the serial log — the child completed all three poll rounds"
+else
+    bad "no XRTQ-DONE-OK: the real-time queue child did not finish draining its three signals"
+fi
+if grep -aqF 'XRTQ-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XRTQ-WAIT-OK reached the serial log — parent wait4 reaped the real-time child with status 0"
+else
+    bad "no XRTQ-WAIT-OK: the parent did not reap the real-time queue child cleanly"
+fi
+xstdq_n="$(grep -acE '^XSTDQ-HAND-OK\r?$' "$LOG" 2>/dev/null)"
+xstdq_n="${xstdq_n:-0}"
+xstdq_p1="$(grep -acE '^XSTDQ-P1-OK\r?$' "$LOG" 2>/dev/null)"
+xstdq_p1="${xstdq_p1:-0}"
+if [ "$xstdq_n" -eq 1 ] && [ "$xstdq_p1" -eq 1 ]    && ! grep -aqF 'XSTDQ-PAYLOAD-BAD' "$LOG" 2>/dev/null; then
+    ok "XSTDQ-HAND-OK and XSTDQ-P1-OK each appeared once and XSTDQ-PAYLOAD-BAD absent: two blocked standard sends collapsed to one pending instance and delivered the first si_value"
+else
+    bad "blocked standard payload markers wrong (HAND=$xstdq_n P1=$xstdq_p1, BAD seen?)"
+fi
+if grep -aqF 'XSTDQ-OLDSET-OK' "$LOG" 2>/dev/null; then
+    ok "XSTDQ-OLDSET-OK reached the serial log — rt_sigprocmask wrote the pre-unblock mask 0x200 to oldset before the handler ran"
+else
+    bad "no XSTDQ-OLDSET-OK: the unblock syscall did not write the oldset before delivering the handler"
+fi
+if grep -aqF 'XSTDQ-DONE-OK' "$LOG" 2>/dev/null; then
+    ok "XSTDQ-DONE-OK reached the serial log — the standard-signal child completed its poll after the retained payload"
+else
+    bad "no XSTDQ-DONE-OK: the blocked standard signal child did not finish its poll"
+fi
+if grep -aqF 'XSTDQ-WAIT-OK' "$LOG" 2>/dev/null; then
+    ok "XSTDQ-WAIT-OK reached the serial log — parent wait4 reaped the blocked standard signal child with status 0"
+else
+    bad "no XSTDQ-WAIT-OK: the parent did not reap the blocked standard signal child cleanly"
+fi
+
 # The refusal branch, live: a 15 with NO handler entered. The sidecar's 15
 # arm refuses (E_INVAL) and the gate must fall through to the errno the §5.7
 # map produced rather than restoring a frame nobody built — so the task hears
@@ -222,16 +450,28 @@ fi
 # FAULT-delivered frame whose return its own check owns — so a bare count is
 # now bounded by that arm's markers: restores inside its window are its own,
 # and everything outside it must still be this one.)
+# Every restore must belong to a handler that returned: the tkill and queued
+# RT handlers (witnessed by the bare SIGRET-OK line they write after resume),
+# the fault-return arm's handler (witnessed by E7FR-OK), and the exec probe's
+# two SIGCHLD handlers (witnessed by E7CHLD-HANDLER / E7CHLD-FUTEX-HANDLER).
+# The probe is a boot probe and its watchdog respawn runs it again, and those
+# other handlers may be in flight at the same time, so a fixed "one per boot"
+# count cannot separate their restores. Tying the total to the witnessed
+# returns does: a refused 15 restored by mistake adds a restore with no
+# returning handler behind it, and still goes red.
 nrest="$(grep -acE '\[E7\] rt_sigreturn: restored rip ' "$LOG" 2>/dev/null)"
-outside="$(awk '
-    /E7FR-ARM/ { win = 1 }
-    /E7FR-OK/  { win = 0 }
-    /\[E7\] rt_sigreturn: restored rip / { if (!win) n++ }
-    END { print n + 0 }' "$LOG" 2>/dev/null)"
-if [ "${outside:-0}" -eq 1 ]; then
-    ok "exactly ONE [E7] rt_sigreturn: restored line outside the fault-return arm's own flow (${nrest:-0} in the whole boot, the rest its handler's) — the tkill handler's return; the refused 15 restored nothing"
+sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$LOG" 2>/dev/null)"
+fr_ok="$(grep -acE '^E7FR-OK\r?$' "$LOG" 2>/dev/null)"
+chld_ok="$(grep -acE '^E7CHLD-HANDLER\r?$' "$LOG" 2>/dev/null)"
+chld_futex_ok="$(grep -acE '^E7CHLD-FUTEX-HANDLER\r?$' "$LOG" 2>/dev/null)"
+stdq_done="$(grep -acE '^XSTDQ-DONE-OK\r?$' "$LOG" 2>/dev/null)"
+nrest="${nrest:-0}"; sigret_ok="${sigret_ok:-0}"; fr_ok="${fr_ok:-0}"
+chld_ok="${chld_ok:-0}"; chld_futex_ok="${chld_futex_ok:-0}"
+expected=$((sigret_ok + fr_ok + chld_ok + chld_futex_ok + stdq_done))
+if [ "$sigret_ok" -ge 1 ] && [ "$fr_ok" -ge 1 ] && [ "$nrest" -eq "$expected" ]; then
+    ok "one [E7] rt_sigreturn: restored line per returned handler ($nrest restore(s): $sigret_ok SIGRET-OK tkill/RT return(s) + $fr_ok E7FR-OK fault return(s) + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK) — the refused 15 restored nothing"
 else
-    bad "the log carries ${outside:-0} [E7] rt_sigreturn: restored lines outside the fault-return arm's flow (${nrest:-0} in the whole boot): the only restore in this flow is the handler's return, so a second one is the refusal being restored anyway"
+    bad "the log carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK): an extra restore is the refused 15 being restored anyway"
 fi
 
 # …and the refusal came FIRST: the marker was written before the return trip's
@@ -248,7 +488,7 @@ else
     bad "the probe did not reach its earlier markers, so this boot proves less than claimed"
 fi
 
-for marker in 409 410 411 412; do
+for marker in 409 410 411 412 413 414 415 416 417 418 419 420 421 422 423 424 425 426 427 428 429 430 431 432 433 434 435 436 437 438 439 440; do
     if grep -aqE "(^|[^0-9])$marker([^0-9]|$)" "$LOG" 2>/dev/null \
        && grep -aqF "num=$marker" "$LOG" 2>/dev/null; then
         case "$marker" in
@@ -256,6 +496,34 @@ for marker in 409 410 411 412; do
             410) why='rt_sigaction refused the install' ;;
             411) why='the restorer was refused: no restore happened' ;;
             412) why='a 15 with no handler entered was not -EINVAL' ;;
+            413) why='the handler clobbered xmm0 and rt_sigreturn did not restore fpstate' ;;
+            414) why='rt_sigaction refused the cross-task SIGUSR2 handler install' ;;
+            415) why='fork refused in the cross-task flow' ;;
+            416) why='wait4 for the tgkill target did not see normal exit 0' ;;
+            417) why='wait4 for the kill target did not see signal-9 death (status 0x900)' ;;
+            418) why='tgkill(child, child, SIGUSR2) answered nonzero' ;;
+            419) why='kill(child, SIGKILL) answered nonzero' ;;
+            420) why='the tgkill target returned from poll without receiving its signal' ;;
+            421) why='rt_sigaction refused the sibling SIGALRM handler install' ;;
+            422) why='fork refused in the sibling-to-sibling flow' ;;
+            423) why='the sender sibling tgkill answered nonzero' ;;
+            424) why='parent wait4 for the sibling target did not see normal exit 0' ;;
+            425) why='parent wait4 for the sender sibling did not see normal exit 0' ;;
+            426) why='the sibling target returned from poll without receiving its signal' ;;
+            427) why='rt_sigaction refused the process-group SIGALRM handler install' ;;
+            428) why='parent could not set SIGALRM to SIG_IGN' ;;
+            429) why='fork refused in the process-group flow' ;;
+            430) why='kill(-pgid, SIGALRM) was nonzero' ;;
+            431) why='parent wait4 for a process-group child failed' ;;
+            432) why='a process-group child returned from poll without its signal' ;;
+            433) why='rt_sigaction refused the SIGRT 32 handler install' ;;
+            434) why='fork refused in the real-time queue flow' ;;
+            435) why='tgkill(child, child, SIGRT 32) was nonzero' ;;
+            436) why='parent wait4 for the real-time queue child failed' ;;
+            437) why='rt_sigaction refused a blocked standard signal handler install' ;;
+            438) why='fork refused in the blocked standard signal flow' ;;
+            439) why='the blocked standard signal self-send answered nonzero' ;;
+            440) why='parent wait4 for the blocked standard signal child failed' ;;
         esac
         bad "MARKER $marker appeared: $why"
     else
