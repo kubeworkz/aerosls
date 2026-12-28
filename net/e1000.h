@@ -64,6 +64,10 @@ struct E1000RxDesc {
  * which is fine with one card and silently wrong with two.
  */
 void e1000_init(int idx, uint64_t mmio_base, uint8_t pci_slot, uint8_t roles);
+/* Same, with the full PCI address (bus/slot/function) so a NIC behind a
+ * PCI-to-PCI bridge is configured on the right device. */
+void e1000_init_pci(int idx, uint64_t mmio_base, uint8_t pci_bus,
+                    uint8_t pci_slot, uint8_t pci_func, uint8_t roles);
 /* ─── Interface roles ──────────────────────────────────────────────────────
  * Multi-NIC Plan Phase 2. Which interface a frame leaves by is NOT a routing
  * decision here: the two traffic classes are disjoint by protocol. Nothing in
@@ -118,6 +122,9 @@ uint8_t e1000_nic_roles(int idx);
  * drv.e1000.0 in the registry, so the DM never spawns a second driver onto
  * the kernel's own NIC. Pure. */
 int e1000_nic_idx_for_slot(uint8_t pci_slot);
+/* Same, matching the full PCI address (bus/slot/function) so a NIC behind a
+ * PCI-to-PCI bridge is matched to the right interface. Pure. */
+int e1000_nic_idx_for_pci(uint8_t pci_bus, uint8_t pci_slot, uint8_t pci_func);
 
 /* Hand interface `idx` to a USER driver sidecar (drv.e1000.0, spawned by
  * the DM): bind it with NIC_ROLE_NONE, enable PCI memory space + bus
@@ -126,6 +133,9 @@ int e1000_nic_idx_for_slot(uint8_t pci_slot);
  * programming, no RX poll: the driver maps BAR0 via SYS_DEV_MMAP (Driver
  * SDK ABI v0.1 s4.1) and owns every register from reset on. */
 void e1000_driver_handoff(int idx, uint64_t mmio_base, uint8_t pci_slot);
+/* Same, with the full PCI address (bus/slot/function). */
+void e1000_driver_handoff_pci(int idx, uint64_t mmio_base, uint8_t pci_bus,
+                              uint8_t pci_slot, uint8_t pci_func);
 
 /* How many interfaces are bound. */
 int e1000_nic_count(void);

@@ -53,6 +53,7 @@ int boot_params_unified_mode(void) { return 0; }
  * devices), but the compiled static function still references the symbols,
  * so the host link needs them. Real definitions: net/e1000.c. */
 int e1000_nic_idx_for_slot(uint8_t pci_slot) { (void)pci_slot; return -1; }
+int e1000_nic_idx_for_pci(uint8_t b, uint8_t s, uint8_t f) { (void)b; (void)s; (void)f; return -1; }
 uint8_t e1000_nic_roles(int idx) { (void)idx; return 0; }
 /* A1b: launch_init_sidecar() hands the archive to the cold-bundle capture
  * before it parses anything else. That glue arm is not driven here, so the

@@ -55,6 +55,15 @@
  */
 int boot_application_processors(uint8_t target_apic_id);
 
+/* Record the BSP's local APIC ID from the LAPIC ID register. Call once on
+ * the BSP before SMP use. smp_on_bsp() compares against this recorded value,
+ * so a BSP whose firmware-assigned APIC id is not 0 is still the BSP. */
+void smp_init_bsp_apic_id(void);
+uint8_t smp_bsp_apic_id(void);
+
+/* Pick an APIC id for Core 1 that differs from the recorded BSP id. */
+uint8_t smp_pick_ap_apic_id(void);
+
 /* Whether an AP is currently running its service loop. Read live rather
  * than latched at boot, so a genuinely slow AP that answers after the
  * timeout still takes the work back and the BSP stops duplicating it. */

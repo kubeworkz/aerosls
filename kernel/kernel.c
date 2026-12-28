@@ -57,6 +57,8 @@ extern int sls_launch_guest(const void *image, uint32_t len,
 #include "../kernel/agent.h"
 #include "../kernel/rowstore.h"
 #include "../kernel/row_index.h"
+#include "pci_scan.h"
+#include "acpi_madt.h"      /* ACPI MADT CPU list for Core 1 selection */
 #include "../kernel/mvcc.h"
 #include "../kernel/row_constraint.h"
 #include "../kernel/row_journal.h"
@@ -77,23 +79,166 @@ extern int sls_launch_guest(const void *image, uint32_t len,
 extern void sls_shell_loop(void);
 
 
-// ─── Multiboot2 memory map + hardware diagnostics ────────────────────────────
+// ─── Boot memory map + hardware diagnostics ──────────────────────────────────
+// Multiboot v1 memory-map entry. The size field counts the rest of the entry,
+// not itself; entries are packed and back-to-back.
+struct mb1_mmap_entry {
+    uint32_t size;
+    uint64_t addr;
+    uint64_t len;
+    uint32_t type;
+} __attribute__((packed));
+
+#define MB1_INFO_CMDLINE    (1u << 2)
+#define MB1_INFO_MODS       (1u << 3)
+#define MB1_INFO_MMAP       (1u << 6)
+#define MB1_INFO_DRIVES     (1u << 7)
+#define MB1_INFO_BOOTLOADER (1u << 9)
+#define MB1_INFO_RESERVE_BYTES 256u
+#define MB1_TYPE_AVAILABLE  1u
+#define BOOT_FRAME_SIZE     4096ULL
+#define BOOT_POOL_FRAMES    1048576ULL   /* frame_pool.c's fixed 4 GiB pool */
+
+static uint64_t boot_reserved_checked = 0;
+static uint64_t boot_reserved_missing = 0;
+
+static uint64_t boot_region_end(uint64_t base, uint64_t len) {
+    if (len == 0) return base;
+    if (base > ~(uint64_t)0 - len) return ~(uint64_t)0;
+    return base + len;
+}
+
+/* End of a NUL-terminated boot string, bounded to the identity-mapped low
+ * memory and to a sane length. Returns 0 when the pointer is unusable. */
+static uint64_t boot_string_end(uint64_t addr) {
+    if (addr == 0 || addr >= 0x100000000ULL) return 0;
+    const char* s = (const char*)(uintptr_t)addr;
+    uint64_t n = 0;
+    while (n < 4096 && s[n] != '\0') n++;
+    return addr + n + 1;
+}
+
+static void boot_reserve_range(uint64_t lo, uint64_t hi) {
+    if (hi <= lo) return;
+    frame_pool_reserve_range(lo, hi);
+    /* Confirm every in-pool frame of this range is marked used: the frame
+     * allocator only hands out bitmap-clear frames, so a marked frame cannot
+     * be given to a tenant or overwritten by kernel allocations. */
+    uint64_t first = lo / BOOT_FRAME_SIZE;
+    uint64_t end = (hi / BOOT_FRAME_SIZE) + ((hi % BOOT_FRAME_SIZE) ? 1ULL : 0ULL);
+    if (end > BOOT_POOL_FRAMES) end = BOOT_POOL_FRAMES;
+    for (uint64_t f = first; f < end; f++) {
+        boot_reserved_checked++;
+        if (!frame_pool_is_reserved(f)) boot_reserved_missing++;
+    }
+}
+
+/* Parse the Multiboot v1 memory map: log it, return the top of usable RAM,
+ * and reserve every non-RAM entry so the frame allocator cannot hand it out. */
+static uint64_t mb1_memory_map(uint32_t mmap_addr, uint32_t mmap_length,
+                               uint64_t* usable_bytes) {
+    uint64_t top_usable = 0;
+    if (mmap_addr == 0 || mmap_length == 0) return 0;
+    const uint8_t* p = (const uint8_t*)(uintptr_t)mmap_addr;
+    const uint8_t* end = p + mmap_length;
+    kernel_serial_print("[HW] Memory map:\n");
+    while (p + sizeof(uint32_t) <= end) {
+        const struct mb1_mmap_entry* e = (const struct mb1_mmap_entry*)p;
+        if (e->size < 20u) break;
+        const uint8_t* next = p + 4u + e->size;
+        if (next > end) break;
+        uint64_t base = e->addr;
+        uint64_t len = e->len;
+        uint32_t type = e->type;
+        static const char* const types[] = {
+            "?", "RAM", "Reserved", "ACPI", "NVS", "Bad" };
+        const char* tname = (type <= 5) ? types[type] : "?";
+        kernel_serial_printf("[HW]   %016lx + %8lu KiB  %s\n",
+            base, (uint32_t)(len / 1024), tname);
+        uint64_t region_end = boot_region_end(base, len);
+        if (type == MB1_TYPE_AVAILABLE) {
+            *usable_bytes += len;
+            if (region_end > top_usable) top_usable = region_end;
+        } else {
+            boot_reserve_range(base, region_end);
+        }
+        p = next;
+    }
+    return top_usable;
+}
+
 static uint64_t print_hw_info(uint32_t mb2_magic, uint32_t mb2_phys) {
-    // 1. Verify magic
     uint64_t top_usable = 0;   /* highest end-of-RAM seen in the mmap */
+    uint64_t reserved_before = frame_pool_reserved_count();
 
     /* ── Multiboot v1 path ──────────────────────────────────────────────
      * GRUB 2.12's `module` command only works with `multiboot` (v1).
      * v1 passes 0x2BADB002 and the info struct has mem_lower/mem_upper
-     * at fixed offsets (no tag walk needed). */
+     * at fixed offsets plus optional mmap/module pointers. */
     if (mb2_magic == 0x2BADB002u && mb2_phys != 0) {
         const uint32_t* v1 = (const uint32_t*)(uintptr_t)mb2_phys;
-        uint32_t mem_lower = v1[1];  /* KiB conventional (max 640) */
+        uint32_t flags = v1[0];
         uint32_t mem_upper = v1[2];  /* KiB extended (above 1 MiB) */
-        (void)mem_lower;
-        top_usable = 0x100000ULL + (uint64_t)mem_upper * 1024ULL;
-        kernel_serial_printf("[HW] Multiboot v1: mem_upper=%u KiB, top=0x%llx\n",
-                             mem_upper, (unsigned long long)top_usable);
+        uint64_t usable_bytes = 0;
+        kernel_serial_printf("[HW] Multiboot v1: flags=0x%x mem_upper=%u KiB\n",
+                             flags, mem_upper);
+
+        /* The info struct and its strings/tables/ modules live in low RAM
+         * that GRUB chose; none of it is ours to allocate. */
+        boot_reserve_range((uint64_t)mb2_phys,
+                           (uint64_t)mb2_phys + MB1_INFO_RESERVE_BYTES);
+
+        if ((flags & MB1_INFO_MMAP) && v1[11] != 0 && v1[12] != 0) {
+            boot_reserve_range((uint64_t)v1[12],
+                               (uint64_t)v1[12] + (uint64_t)v1[11]);
+            top_usable = mb1_memory_map(v1[12], v1[11], &usable_bytes);
+        }
+        if (top_usable == 0)
+            top_usable = 0x100000ULL + (uint64_t)mem_upper * 1024ULL;
+
+        if ((flags & MB1_INFO_CMDLINE) && v1[4] != 0) {
+            uint64_t s_end = boot_string_end(v1[4]);
+            boot_reserve_range(v1[4], s_end);
+        }
+        if ((flags & MB1_INFO_BOOTLOADER) && v1[16] != 0) {
+            uint64_t s_end = boot_string_end(v1[16]);
+            boot_reserve_range(v1[16], s_end);
+        }
+        if ((flags & MB1_INFO_DRIVES) && v1[13] != 0 && v1[14] != 0) {
+            boot_reserve_range(v1[14],
+                               boot_region_end(v1[14], (uint64_t)v1[13]));
+        }
+        if ((flags & MB1_INFO_MODS) && v1[5] != 0 && v1[6] != 0) {
+            uint32_t mods_count = v1[5];
+            uint32_t mods_addr  = v1[6];
+            if (mods_count > 256u) mods_count = 256u;   /* sanity bound */
+            boot_reserve_range(mods_addr,
+                               boot_region_end(mods_addr,
+                                               (uint64_t)mods_count * 16ULL));
+            const uint32_t* mods = (const uint32_t*)(uintptr_t)mods_addr;
+            for (uint32_t i = 0; i < mods_count && i < 256; i++) {
+                uint32_t mod_start = mods[i * 4u + 0u];
+                uint32_t mod_end   = mods[i * 4u + 1u];
+                uint32_t mod_str   = mods[i * 4u + 2u];
+                boot_reserve_range(mod_start, mod_end);
+                if (mod_str != 0) {
+                    uint64_t s_end = boot_string_end(mod_str);
+                    boot_reserve_range(mod_str, s_end);
+                }
+            }
+        }
+
+        if (usable_bytes)
+            kernel_serial_printf("[HW] Usable RAM: %u MiB\n",
+                                 (uint32_t)(usable_bytes >> 20));
+        kernel_serial_printf(
+            "[HW] Multiboot v1: top=0x%llx, boot areas reserved %llu frame(s)\n",
+            (unsigned long long)top_usable,
+            (unsigned long long)(frame_pool_reserved_count() - reserved_before));
+        kernel_serial_printf(
+            "[FRAME] boot reservation check: %llu frame(s) verified marked used, %llu missing\n",
+            (unsigned long long)boot_reserved_checked,
+            (unsigned long long)boot_reserved_missing);
         return top_usable;
     }
 
@@ -123,7 +268,15 @@ static uint64_t print_hw_info(uint32_t mb2_magic, uint32_t mb2_phys) {
                                   (uint8_t*)(uintptr_t)mb2_phys + info->total_size);
     uint64_t usable_bytes = 0;
 
+    /* The info block, all tags, the command line and the mmap table live in
+     * this one reserved span. Modules are outside it and reserved below. */
+    boot_reserve_range(mb2_phys, boot_region_end(mb2_phys, info->total_size));
+
     while (tag < end && tag->type != MB2_TAG_END) {
+        if (tag->type == MB2_TAG_MODULE) {
+            const struct mb2_tag_module* m = (const struct mb2_tag_module*)tag;
+            boot_reserve_range(m->mod_start, m->mod_end);
+        }
         if (tag->type == MB2_TAG_MMAP) {
             const struct mb2_tag_mmap* mm = (const struct mb2_tag_mmap*)tag;
             const struct mb2_mmap_entry* e =
@@ -137,13 +290,15 @@ static uint64_t print_hw_info(uint32_t mb2_magic, uint32_t mb2_phys) {
                 const char* tname = (e->type <= 5) ? types[e->type] : "?";
                 kernel_serial_printf("[HW]   %016lx + %8lu KiB  %s\n",
                     e->base_addr, (uint32_t)(e->length / 1024), tname);
+                uint64_t region_end = boot_region_end(e->base_addr, e->length);
                 if (e->type == MB2_MEM_AVAILABLE) {
                     usable_bytes += e->length;
                     /* Track the TOP of usable RAM, not the sum: the frame
                      * allocator indexes by physical address, and a summed
                      * total says nothing about where the holes are. */
-                    uint64_t region_end = e->base_addr + e->length;
                     if (region_end > top_usable) top_usable = region_end;
+                } else {
+                    boot_reserve_range(e->base_addr, region_end);
                 }
                 e = (const struct mb2_mmap_entry*)((const uint8_t*)e + mm->entry_size);
             }
@@ -153,6 +308,12 @@ static uint64_t print_hw_info(uint32_t mb2_magic, uint32_t mb2_phys) {
     if (usable_bytes)
         kernel_serial_printf("[HW] Usable RAM: %u MiB\n",
                              (uint32_t)(usable_bytes >> 20));
+    kernel_serial_printf("[HW] boot areas reserved %llu frame(s)\n",
+                         (unsigned long long)(frame_pool_reserved_count() - reserved_before));
+    kernel_serial_printf(
+        "[FRAME] boot reservation check: %llu frame(s) verified marked used, %llu missing\n",
+        (unsigned long long)boot_reserved_checked,
+        (unsigned long long)boot_reserved_missing);
     return top_usable;
 }
 
@@ -212,7 +373,21 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
     qemu_sls_mmu_init();
 
     // ── 3. Local APIC + timer IRQ ──────────────────────────────────────────
+    /* Parse ACPI first: the MADT gives the local APIC physical base. If it
+     * is missing or invalid, lapic_set_base() keeps the 0xFEE00000 default. */
+    acpi_madt_init(mb2_magic, mb2_phys);
+    {
+        uint32_t madt_lapic = acpi_madt_lapic_base();
+        int from_madt = lapic_base_valid(madt_lapic);
+        lapic_set_base(madt_lapic);
+        kernel_serial_printf("[SMP] local APIC base 0x%x (%s)\n",
+                             (unsigned)lapic_base(),
+                             from_madt ? "MADT" : "default fallback");
+    }
     init_local_apic_registers();
+    smp_init_bsp_apic_id();
+    kernel_serial_printf("[SMP] BSP local APIC id %u\n",
+                         (unsigned)smp_bsp_apic_id());
     init_timer();
     kernel_serial_print("[BSP] LAPIC and IRQ0 timer online.\n");
 
@@ -391,36 +566,57 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
     /* Returns 0 on a single-CPU machine rather than spinning forever, which
      * is what it used to do -- see smp.h. Everything below works either way;
      * the BSP picks up the AP's periodic work from its own idle points. */
-    boot_application_processors(1);
+    {
+        uint8_t core1_apic_id = 0;
+        if (acpi_madt_pick_ap(smp_bsp_apic_id(), &core1_apic_id)) {
+            kernel_serial_printf("[SMP] Core 1 target APIC id %u (MADT)\n",
+                                 (unsigned)core1_apic_id);
+        } else {
+            core1_apic_id = smp_pick_ap_apic_id();
+            kernel_serial_printf("[SMP] Core 1 target APIC id %u (fallback)\n",
+                                 (unsigned)core1_apic_id);
+        }
+        boot_application_processors(core1_apic_id);
+    }
     kernel_serial_print("[BSP] Core 1 online.\n");
+
+    /* Scan every PCI bus and function once. Devices behind PCI-to-PCI
+     * bridges (root ports on real hardware) are only visible after the walk
+     * follows each bridge's secondary bus. */
+    struct pci_dev_desc pci_devs[PCI_SCAN_MAX_DEVICES];
+    int pci_dev_count = pci_scan_all_buses(pci_devs, PCI_SCAN_MAX_DEVICES);
+    kernel_serial_printf("[PCI] %d device(s) found across all buses\n", pci_dev_count);
 
     // ── 7. Network stack (PCI scan → e1000 role assignment → bring-up) ─────────────
     kernel_serial_print("[NET] PCI scanning for e1000...\n");
     {
-        extern uint32_t pci_read_config(uint8_t, uint8_t, uint8_t, uint8_t);
-        // Scan bus 0 for e1000 (Intel vendor 8086, device 100e/10d3/107c).
+        // Find e1000 devices (Intel vendor 8086, device 100e/10d3/107c).
         // Collect EVERY e1000, not the first: with two cards one belongs to
         // the kernel's mgmt/cluster stack and one can be handed to a user
         // driver sidecar (drv.e1000.0, Driver SDK ABI v0.1 §7).
         int found = 0;
         uint64_t nic_base[E1000_MAX_NICS];
+        uint8_t  nic_bus[E1000_MAX_NICS];
         uint8_t  nic_slot[E1000_MAX_NICS];
-        for (int slot = 0; slot < 32 && found < E1000_MAX_NICS; slot++) {
-            uint32_t vid_did = pci_read_config(0, (uint8_t)slot, 0, 0x00);
-            if (vid_did == 0xFFFFFFFF) continue;
-            uint32_t vid = vid_did & 0xFFFF;
-            uint32_t did = (vid_did >> 16) & 0xFFFF;
+        uint8_t  nic_func[E1000_MAX_NICS];
+        for (int d = 0; d < pci_dev_count && found < E1000_MAX_NICS; d++) {
+            struct pci_dev_desc* dev = &pci_devs[d];
+            uint32_t vid = dev->vendor;
+            uint32_t did = dev->device;
             if (vid == 0x8086 && (did == 0x100e || did == 0x10d3 || did == 0x107c)) {
-                uint32_t bar0 = pci_read_config(0, (uint8_t)slot, 0, 0x10);
-                uint32_t bar1 = pci_read_config(0, (uint8_t)slot, 0, 0x14);
+                uint32_t bar0 = pci_read_config(dev->bus, dev->slot, dev->func, 0x10);
+                uint32_t bar1 = pci_read_config(dev->bus, dev->slot, dev->func, 0x14);
                 int is64 = ((bar0 & 0x06) == 0x04);
                 uint64_t base = (uint64_t)(bar0 & 0xFFFFFFF0);
                 if (is64) base |= ((uint64_t)bar1 << 32);
                 if ((bar0 & 0x1) == 0 && base != 0) {
-                    kernel_serial_printf("[NET] e1000 #%d at PCI slot %d MMIO 0x%lx\n",
-                                         found, slot, base);
+                    kernel_serial_printf("[NET] e1000 #%d at PCI bus %u slot %u func %u MMIO 0x%lx\n",
+                                         found, (unsigned)dev->bus, (unsigned)dev->slot,
+                                         (unsigned)dev->func, base);
                     nic_base[found] = base;
-                    nic_slot[found] = (uint8_t)slot;
+                    nic_bus[found]  = dev->bus;
+                    nic_slot[found] = dev->slot;
+                    nic_func[found] = dev->func;
                     found++;
                 }
             }
@@ -439,12 +635,14 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
             int up = 0;
             for (int i = 0; i < found; i++) {
                 if (e1000_nic_roles(i) != (uint8_t)NIC_ROLE_NONE) {
-                    e1000_init(i, nic_base[i], nic_slot[i], e1000_nic_roles(i));
+                    e1000_init_pci(i, nic_base[i], nic_bus[i], nic_slot[i],
+                                   nic_func[i], e1000_nic_roles(i));
                     up++;
                 } else {
                     /* Role-less NIC: never programmed or polled by this
                      * stack — handed to the user driver sidecar. */
-                    e1000_driver_handoff(i, nic_base[i], nic_slot[i]);
+                    e1000_driver_handoff_pci(i, nic_base[i], nic_bus[i],
+                                             nic_slot[i], nic_func[i]);
                 }
             }
             if (up > 0) {
@@ -460,23 +658,18 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
     }
     // ── 7b. NVMe PCI scan + I/O queue + stream persistence ────────────────
     {
-        extern uint32_t pci_read_config(uint8_t, uint8_t, uint8_t, uint8_t);
-        for (int slot = 0; slot < 32; slot++) {
-            uint32_t vid_did = pci_read_config(0, (uint8_t)slot, 0, 0x00);
-            if (vid_did == 0xFFFFFFFF) continue;
+        for (int d = 0; d < pci_dev_count; d++) {
+            struct pci_dev_desc* dev = &pci_devs[d];
             // NVMe class code = 0x01 0x08 0x02 (bits 31:8 of class register)
-            uint32_t cls = pci_read_config(0, (uint8_t)slot, 0, 0x08);
-            uint8_t base_cls = (uint8_t)((cls >> 24) & 0xFF);
-            uint8_t sub_cls  = (uint8_t)((cls >> 16) & 0xFF);
-            uint8_t prog_if  = (uint8_t)((cls >>  8) & 0xFF);
-            if (base_cls == 0x01 && sub_cls == 0x08 && prog_if == 0x02) {
-                uint32_t bar0 = pci_read_config(0, (uint8_t)slot, 0, 0x10);
-                uint32_t bar1 = pci_read_config(0, (uint8_t)slot, 0, 0x14);
+            if (dev->base_cls == 0x01 && dev->sub_cls == 0x08 && dev->prog_if == 0x02) {
+                uint32_t bar0 = pci_read_config(dev->bus, dev->slot, dev->func, 0x10);
+                uint32_t bar1 = pci_read_config(dev->bus, dev->slot, dev->func, 0x14);
                 int is64 = ((bar0 & 0x06) == 0x04);
                 uint64_t nvme_mmio = (uint64_t)(bar0 & 0xFFFFF000UL);
                 if (is64) nvme_mmio |= ((uint64_t)(bar1) << 32);
-                kernel_serial_printf("[NVME] Controller at PCI slot %d MMIO 0x%lx\n",
-                                      slot, nvme_mmio);
+                kernel_serial_printf("[NVME] Controller at PCI bus %u slot %u func %u MMIO 0x%lx\n",
+                                      (unsigned)dev->bus, (unsigned)dev->slot,
+                                      (unsigned)dev->func, nvme_mmio);
                 if (nvme_mmio && nvme_mmio < 0x100000000ULL) {
                     // Address is within the 4 GiB identity map — safe to access
                     if (init_nvme_controller(nvme_mmio)) {

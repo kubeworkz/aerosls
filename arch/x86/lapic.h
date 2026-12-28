@@ -3,7 +3,26 @@
 
 #include <stdint.h>
 
-#define LAPIC_BASE_VIRT    0xFEE00000ULL
+/* Default physical base when the MADT has no usable local APIC address. */
+#define LAPIC_BASE_DEFAULT 0xFEE00000ULL
+#define LAPIC_BASE_VIRT    LAPIC_BASE_DEFAULT
+
+/* Runtime physical base, set once from the ACPI MADT. Starts at the legacy
+ * default so early or MADT-less boots still have a valid address. */
+extern uint32_t lapic_base_addr;
+
+static inline int lapic_base_valid(uint32_t base) {
+    return base != 0 && (base & 0xFFFu) == 0;
+}
+
+static inline uint32_t lapic_base(void) {
+    uint32_t base = lapic_base_addr;
+    return base ? base : (uint32_t)LAPIC_BASE_DEFAULT;
+}
+
+static inline void lapic_set_base(uint32_t base) {
+    if (lapic_base_valid(base)) lapic_base_addr = base;
+}
 
 #define LAPIC_REG_ID       0x0020
 #define LAPIC_REG_EOI      0x00B0
@@ -16,11 +35,11 @@
 #define LAPIC_REG_ICR_HIGH 0x0310
 
 static inline uint32_t lapic_read(uint32_t reg) {
-    return *(volatile uint32_t*)(LAPIC_BASE_VIRT + reg);
+    return *(volatile uint32_t*)((uintptr_t)lapic_base() + reg);
 }
 
 static inline void lapic_write(uint32_t reg, uint32_t value) {
-    *(volatile uint32_t*)(LAPIC_BASE_VIRT + reg) = value;
+    *(volatile uint32_t*)((uintptr_t)lapic_base() + reg) = value;
 }
 
 // Configure the local APIC for the calling core. Must be called by each AP

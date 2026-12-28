@@ -202,7 +202,7 @@ X86_CFLAGS  = -ffreestanding -O2 -Wall -Wextra -mcmodel=small -mno-red-zone \
 X86_LDFLAGS = -T arch/x86/linker.ld -nostdlib --no-warn-rwx-segments
 
 X86_ASM_SRC = arch/x86/boot.asm arch/x86/interrupt.asm arch/x86/switch_lazy.asm arch/x86/syscall.asm arch/x86/vector_crypto.asm arch/x86/process_enter.asm
-X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kernel/scheduler.c arch/x86/lazy_fpu.c \
+X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/lapic.c arch/x86/vga.c kernel/scheduler.c arch/x86/lazy_fpu.c \
               arch/x86/walk_page_tables_x86.c \
               kernel/lockfree_map.c drivers/ahci.c drivers/pci.c drivers/nvme.c drivers/nvme_admin.c \
               kernel/frame_pool.c kernel/dashboard.c user/shell.c kernel/smp.c drivers/io_prio.c \
@@ -223,6 +223,7 @@ X86_C_SRC   = kernel/kernel.c arch/x86/idt.c arch/x86/gdt.c arch/x86/vga.c kerne
               kernel/net_socket_service.c \
               kernel/env_catalog.c \
               kernel/boot_image.c \
+              kernel/acpi_madt.c \
               kernel/loader.c \
               kernel/elf64_load.c \
               kernel/simi_x86.c \

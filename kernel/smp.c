@@ -35,6 +35,30 @@ extern struct GDTPointer gdt_ptr;
 // Global tracking structure used for multicore handshakes
 volatile uint32_t ap_bootstrap_lock = 0;
 
+/* The BSP's own local APIC id, read from hardware at boot. Firmware can
+ * assign the BSP any id; assuming 0 made smp_on_bsp() false on a real
+ * machine whose BSP is not id 0. */
+static uint8_t g_bsp_apic_id = 0;
+static int g_bsp_apic_id_valid = 0;
+
+void smp_init_bsp_apic_id(void) {
+    g_bsp_apic_id = (uint8_t)((lapic_read(LAPIC_REG_ID) >> 24) & 0xFFu);
+    g_bsp_apic_id_valid = 1;
+}
+
+uint8_t smp_bsp_apic_id(void) {
+    if (!g_bsp_apic_id_valid) smp_init_bsp_apic_id();
+    return g_bsp_apic_id;
+}
+
+uint8_t smp_pick_ap_apic_id(void) {
+    uint8_t bsp = smp_bsp_apic_id();
+    /* QEMU and most PCs put the BSP at id 0 and an AP at 1. If firmware
+     * gave the BSP another id, target 0 instead so Core 1 is never the BSP
+     * itself. */
+    return (bsp == 0) ? 1u : 0u;
+}
+
 int boot_application_processors(uint8_t target_apic_id) {
     // 1. Copy our flat assembly binary payload to physical target location 0x08000
     uint8_t* dest = (uint8_t*)0x08000;
@@ -120,11 +144,12 @@ int smp_ap_online(void) {
  * every AP. Caught live: three L5 arms died one line after a
  * `[CAP] send handoff:` print; -d int showed #UD at
  * syscall_return_path+3 with EFER=0x500 (SCE clear) and
- * RSP=f000ff53f000ff53, then #GP, then the triple fault. QEMU's BSP is
- * local APIC id 0 and boot_application_processors() SIPIs the APs at other
- * ids, so id 0 ⇔ BSP on every supported configuration. */
+ * RSP=f000ff53f000ff53, then #GP, then the triple fault. Compare the live
+ * LAPIC id against the BSP id recorded at boot; a real BSP is not always
+ * APIC id 0. */
 int smp_on_bsp(void) {
-    return (lapic_read(LAPIC_REG_ID) >> 24) == 0;
+    uint8_t live_id = (uint8_t)((lapic_read(LAPIC_REG_ID) >> 24) & 0xFFu);
+    return live_id == smp_bsp_apic_id();
 }
 
 void smp_uniprocessor_tick(void) {

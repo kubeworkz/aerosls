@@ -8,6 +8,7 @@
  * cap_create_sidecar) is kernel-only and verified by construction.
  */
 #include "boot_image.h"
+#include "pci_scan.h"       /* shared bus/function/bridge PCI walk */
 #include "cap.h"            /* SIDECAR_* manifest wire format + CAP_NONE */
 #include "frame_pool.h"     /* frame_pool_reserve_range */
 #include "kernel_io.h"      /* kernel_serial_print/printf */
@@ -439,27 +440,26 @@ try_appended:
     kernel_serial_print("[SIDECAR] no initrd module found\n");
 }
 
-/* The real PCI scan for the registry: bus 0, func 0, slots 0..31 — the same
- * shape as the e1000/NVMe scans in kernel.c, generalised to every device. */
-static int boot_pci_scan_slot(int slot, struct BootDeviceEntry* e) {
-    extern uint32_t pci_read_config(uint8_t, uint8_t, uint8_t, uint8_t);
-    uint32_t vid_did = pci_read_config(0, (uint8_t)slot, 0, 0x00);
-    if (vid_did == 0xFFFFFFFFu) return -1;   /* nothing at this slot */
-    e->vendor_id = (uint16_t)(vid_did & 0xFFFF);
-    e->device_id = (uint16_t)((vid_did >> 16) & 0xFFFF);
-    uint32_t cls = pci_read_config(0, (uint8_t)slot, 0, 0x08);
-    e->class_code = (uint8_t)((cls >> 24) & 0xFF);
-    e->subclass   = (uint8_t)((cls >> 16) & 0xFF);
-    uint32_t bar0 = pci_read_config(0, (uint8_t)slot, 0, 0x10);
-    uint32_t bar1 = pci_read_config(0, (uint8_t)slot, 0, 0x14);
+/* The real PCI scan for the registry: uses the shared bus/function/bridge
+ * walk in pci_scan.h, so it stays the same as kernel.c's e1000/NVMe scan.
+ * The walk fills the device list once; boot_build_registry's per-slot
+ * callback then serves registry entries by index. */
+static void boot_pci_fill_entry(const struct pci_dev_desc* dev,
+                                struct BootDeviceEntry* e) {
+    e->vendor_id = dev->vendor;
+    e->device_id = dev->device;
+    e->class_code = dev->base_cls;
+    e->subclass   = dev->sub_cls;
+    uint32_t bar0 = pci_read_config(dev->bus, dev->slot, dev->func, 0x10);
+    uint32_t bar1 = pci_read_config(dev->bus, dev->slot, dev->func, 0x14);
     int is64 = ((bar0 & 0x06) == 0x04);
     uint64_t base = (uint64_t)(bar0 & 0xFFFFFFF0u);
     if (is64) base |= ((uint64_t)bar1 << 32);
     e->bar0_phys    = base;
     e->is_64bit_bar = (uint8_t)is64;
-    e->irq_line     = (uint8_t)(pci_read_config(0, (uint8_t)slot, 0, 0x3C) & 0xFF);
-    e->pci_slot     = (uint8_t)slot;
-    e->pci_bus      = 0;
+    e->irq_line     = (uint8_t)(pci_read_config(dev->bus, dev->slot, dev->func, 0x3C) & 0xFF);
+    e->pci_slot     = dev->slot;
+    e->pci_bus      = dev->bus;
     e->driver_manifest[0] = '\0';
     if (e->class_code == 0x02 && e->subclass == 0x00) {
         /* Ethernet: driver-owned ONLY when the kernel handed the NIC off
@@ -468,12 +468,14 @@ static int boot_pci_scan_slot(int slot, struct BootDeviceEntry* e) {
          * or the DM would spawn drv.e1000.0 onto the kernel's own card and
          * fight it for the same registers. launch_init_sidecar (step 7d)
          * runs after the step-7 role assignment, so the role table is
-         * live. NIC_ROLE_NONE == 0 (net/e1000.h). The slot->index lookup
-         * can miss a NIC the kernel scan skipped (BAR quirk): that NIC is
-         * left driverless too — never defaulted to driver-owned. */
-        extern int e1000_nic_idx_for_slot(uint8_t pci_slot);
+         * live. Match the NIC by bus/slot/function: a card behind a bridge
+         * has a nonzero bus and cannot be found by slot alone. A lookup
+         * that misses leaves the NIC driverless — never defaulted to
+         * driver-owned. */
+        extern int e1000_nic_idx_for_pci(uint8_t pci_bus, uint8_t pci_slot,
+                                         uint8_t pci_func);
         extern uint8_t e1000_nic_roles(int idx);
-        int idx = e1000_nic_idx_for_slot((uint8_t)slot);
+        int idx = e1000_nic_idx_for_pci(dev->bus, dev->slot, dev->func);
         if (idx >= 0 && e1000_nic_roles(idx) == 0) {
             static const char drv[] = BOOT_E1000_MANIFEST_NAME;
             memcpy(e->driver_manifest, drv, sizeof(drv) - 1);
@@ -484,6 +486,22 @@ static int boot_pci_scan_slot(int slot, struct BootDeviceEntry* e) {
         if (dl >= sizeof(e->driver_manifest)) dl = sizeof(e->driver_manifest) - 1;
         memcpy(e->driver_manifest, drv, dl);
     }
+}
+
+static struct pci_dev_desc g_pci_devs[PCI_SCAN_MAX_DEVICES];
+static int g_pci_dev_count = -1;
+
+/* boot_build_registry() calls this for slot indexes 0..31; after the shared
+ * full bus/function/bridge walk has filled g_pci_devs, the "slot" is just
+ * the next discovered device's index. */
+static int boot_pci_scan_slot(int slot, struct BootDeviceEntry* e) {
+    if (g_pci_dev_count < 0)
+        g_pci_dev_count = pci_scan_all_buses(g_pci_devs, PCI_SCAN_MAX_DEVICES);
+    if (slot < 0 || slot >= g_pci_dev_count ||
+        slot >= (int)BOOT_REGISTRY_MAX_DEVICES)
+        return -1;
+    memset(e, 0, sizeof(*e));
+    boot_pci_fill_entry(&g_pci_devs[slot], e);
     return 0;
 }
 
@@ -696,6 +714,9 @@ void launch_init_sidecar(void) {
      *    timer preemption schedule_ring3 finds init as "current". */
     child->state = PROC_RUNNING;
     per_cpu_data[0].kernel_rsp = child->syscall_stack_top;
+    per_cpu_data[0].kernel_entry_cr3 = child->cr3;
+    per_cpu_data[0].user_cr3 = child->cr3;
+    per_cpu_data[0].user_rflags = 0x202;
     tss_set_rsp0(child->syscall_stack_top);
     kernel_enter_sidecar(&child->kernel_rsp, &child->kernel_cr3,
                          child->cr3, child->user_rip, child->user_rsp,

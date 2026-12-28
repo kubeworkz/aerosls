@@ -35,7 +35,7 @@
  * Build and run:
  *   gcc -Wall -Wextra -std=c11 -I . -I kernel -I arch/x86 \
  *       -o /tmp/smp_uniprocessor_host_test \
- *       tests/smp_uniprocessor_host_test.c kernel/smp.c
+ *       tests/smp_uniprocessor_host_test.c kernel/smp.c arch/x86/lapic.c
  *   /tmp/smp_uniprocessor_host_test
  */
 #include "kernel/smp.h"
@@ -87,6 +87,15 @@ uint8_t  trampoline_start[16];
 uint8_t  trampoline_end[1];
 struct GDTPointer gdt_ptr;
 void* allocate_physical_ram_frame(void) { return NULL; }
+/* boot_application_processors() allocates its 16 KiB AP stack with the
+ * contiguous allocator now; the test never calls it, but the symbol must
+ * resolve. */
+uint64_t allocate_contiguous_frames_for_partition(uint32_t partition_id,
+                                                  uint64_t nframes,
+                                                  uint64_t align_frames) {
+    (void)partition_id; (void)nframes; (void)align_frames;
+    return 0;
+}
 void  init_local_apic_registers(void) { }
 /* ap_kernel_main() calls this first -- an AP must load the IDT before
  * init_local_apic_registers() enables interrupts on it (arch/x86/gdt.c's one
