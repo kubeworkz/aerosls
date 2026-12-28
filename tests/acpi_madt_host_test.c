@@ -177,6 +177,13 @@ int main(void) {
     uint8_t picked = 0;
     CHECK(acpi_madt_cpu_count() == 2,
           "MADT collects the two enabled CPUs and skips the disabled one");
+    uint8_t listed = 0;
+    CHECK(acpi_madt_apic_id_at(0, &listed) == 1 && listed == 5,
+          "MADT CPU list exposes entry 0 as APIC id 5");
+    CHECK(acpi_madt_apic_id_at(1, &listed) == 1 && listed == 12,
+          "MADT CPU list exposes entry 1 as APIC id 12");
+    CHECK(acpi_madt_apic_id_at(2, &listed) == 0,
+          "MADT CPU list rejects an out-of-range index");
     CHECK(acpi_madt_lapic_base() == 0xFEC80000u,
           "MADT exposes its own local APIC base, not the hardcoded one");
     lapic_set_base(LAPIC_BASE_DEFAULT);

@@ -1,36 +1,30 @@
 /*
- * smp_uniprocessor_host_test.c — running on one CPU.
+ * smp_uniprocessor_host_test.c — AP start handshake, service leader, and
+ * running without an AP.
  *
- * ─── What broke, and what this pins ───────────────────────────────────────
- * boot_application_processors() waited for the AP with an unbounded
- * `while (ap_bootstrap_lock == 0) pause;`. On `-smp 1` no APIC id 1 exists
- * to answer the SIPI, so the kernel hung there forever, silently, before
- * any subsystem had started. Scenario 1 is that: the wait must END.
+ * ─── What this pins ───────────────────────────────────────────────────────
+ * The BSP starts APs one at a time. Each target has a fresh handshake, and
+ * only that target's APIC ID satisfies the wait; APIC ID 0 must still have a
+ * nonzero marker. Once an AP is online, starting the next target must not
+ * clear the online state.
  *
- * The rest is the consequence. With no AP, nobody runs flush_daemon_tick()
- * or microkernel_service_poll() -- which is where reconcile_tick() lives --
- * so the BSP has to. The two properties that matter:
+ * Every AP claims the service-loop role before it reports started. Only the
+ * first claim succeeds; later APs stay online but do not run the shared
+ * service loop.
  *
- *   - it runs when there is NO AP        (scenario 2)
- *   - it does NOT run when there IS one  (scenario 3)
- *
- * The second is the one worth having a test for. A fallback that keeps
- * firing after the real driver appears means two cores calling
- * reconcile_tick() concurrently, which is the exact race the AP/BSP split
- * and the SPSC intent ring were built to avoid.
+ * With no AP, the BSP runs flush_daemon_tick()/microkernel_service_poll().
+ * The fallback is rate-limited and stops the moment an AP is online, so two
+ * cores never drive the same service work.
  *
  * ─── What is real here, and what is not ───────────────────────────────────
- * smp_ap_online() and smp_uniprocessor_tick() are the REAL ones, linked
- * from kernel/smp.c -- they are where every decision above lives, so a copy
- * in this file that drifted out of step would be worse than no test.
+ * The handshake, leader, smp_ap_online() and smp_uniprocessor_tick()
+ * helpers are the REAL ones linked from kernel/smp.c.
  *
- * boot_application_processors() is NOT called. It writes the AP trampoline
- * to physical 0x08000, which a host process cannot map (below
- * mmap_min_addr), reads CR3, and pokes the LAPIC ICR. Scenario 1 therefore
- * reproduces its wait loop against the same constant and the same clock
- * rather than executing it. Named rather than glossed: this proves the
- * deadline arithmetic terminates, not that the kernel boots on one CPU.
- * Only a real single-core boot shows that.
+ * boot_application_processors() is NOT called: it writes the AP trampoline
+ * to physical 0x08000, which a host process cannot map, reads CR3, and pokes
+ * the LAPIC ICR. The bounded-wait scenarios drive the same real
+ * smp_ap_start_done() predicate and deadline constant with a host-controlled
+ * clock.
  *
  * Build and run:
  *   gcc -Wall -Wextra -std=c11 -I . -I kernel -I arch/x86 \
@@ -109,12 +103,13 @@ void  kernel_sleep_ticks(uint32_t ticks) { kernel_tick_counter += ticks; }
 void  kernel_serial_print(const char* s) { (void)s; }
 void  kernel_serial_printf(const char* fmt, ...) { (void)fmt; }
 
-/* The wait loop from boot_application_processors(), minus the hardware --
- * see the header note on why this one is reproduced rather than linked. */
-static int ap_wait_terminates(uint32_t max_spins, uint32_t* spins_used) {
+/* Drives the real per-target predicate with the same deadline and clock as
+ * boot_application_processors(); the timer tick is advanced once per spin. */
+static int ap_wait_for_target(uint8_t target, uint32_t max_spins,
+                              uint32_t* spins_used) {
     uint64_t deadline = kernel_tick_counter + AP_BOOT_TIMEOUT_TICKS;
     uint32_t n = 0;
-    while (ap_bootstrap_lock == 0) {
+    while (!smp_ap_start_done(target)) {
         if (kernel_tick_counter >= deadline) { *spins_used = n; return 0; }
         kernel_tick_counter++;            /* the timer IRQ still fires */
         if (++n > max_spins) { *spins_used = n; return -1; }   /* hung */
@@ -124,37 +119,119 @@ static int ap_wait_terminates(uint32_t max_spins, uint32_t* spins_used) {
 }
 
 int main(void) {
-    printf("=== Uniprocessor operation (timeout %u ticks, cadence %u) ===\n\n",
+    printf("=== SMP handshake and uniprocessor fallback "
+           "(timeout %u ticks, cadence %u) ===\n\n",
            (unsigned)AP_BOOT_TIMEOUT_TICKS, (unsigned)SMP_UNI_TICK_INTERVAL);
 
-    /* ═══ 1: the wait must end ════════════════════════════════════════════ */
-    printf("-- 1: no AP answers --\n");
+    /* ═══ 1: the handshake is per target ═════════════════════════════════ */
+    printf("-- 1: per-target AP start handshake --\n");
     {
-        ap_bootstrap_lock = 0;
+        smp_reset_for_test();
+        smp_ap_begin_start();
+        CHECK(!smp_ap_start_done(1),
+              "a fresh target wait is not satisfied before any AP answers");
+
+        smp_ap_complete_start(2);
+        CHECK(smp_ap_start_done(2), "APIC id 2 completion matches target 2");
+        CHECK(!smp_ap_start_done(1),
+              "another AP's completion does not satisfy target 1");
+        CHECK(smp_ap_online(), "an AP completion sets the AP-online flag");
+
+        smp_ap_begin_start();
+        CHECK(!smp_ap_start_done(2),
+              "starting target 1 clears the previous target's marker");
+        CHECK(smp_ap_online(),
+              "starting the next target keeps the AP-online flag set");
+
+        smp_ap_complete_start(1);
+        CHECK(smp_ap_start_done(1),
+              "target 1 matches after APIC id 1 completes");
+        CHECK(!smp_ap_start_done(2),
+              "APIC id 1 completion does not still match target 2");
+
+        smp_reset_for_test();
+        smp_ap_begin_start();
+        CHECK(smp_ap_start_marker(0) != 0,
+              "APIC id 0 has a nonzero start marker");
+        CHECK(!smp_ap_start_done(0),
+              "APIC id 0 is not considered started before it answers");
+        smp_ap_complete_start(0);
+        CHECK(smp_ap_start_done(0),
+              "APIC id 0 completion matches target 0");
+        CHECK(!smp_ap_start_done(1),
+              "APIC id 0 completion does not satisfy target 1");
+    }
+
+    /* ═══ 2: the bounded wait uses that target's answer ══════════════════ */
+    printf("\n-- 2: bounded per-target wait --\n");
+    {
+        smp_reset_for_test();
+        smp_ap_begin_start();
         kernel_tick_counter = 0;
         uint32_t spins = 0;
-        int r = ap_wait_terminates(1000000, &spins);
-        CHECK(r != -1, "*** the wait TERMINATES -- it used to spin forever ***");
-        CHECK(r == 0, "...reporting that no AP came up, rather than claiming one did");
+        int r = ap_wait_for_target(1, 1000000, &spins);
+        CHECK(r != -1, "*** the wait TERMINATES when no AP answers ***");
+        CHECK(r == 0, "...reporting that target 1 did not come up");
         CHECK(spins <= AP_BOOT_TIMEOUT_TICKS + 1,
               "...within the documented deadline, not eventually");
-    }
+        CHECK(!smp_ap_online(), "no AP answered leaves AP-online clear");
 
-    /* ═══ 2: an AP that does answer is still waited for ═══════════════════ */
-    printf("\n-- 2: an AP answers in time --\n");
-    {
-        ap_bootstrap_lock = 1;            /* already up when we look */
+        smp_reset_for_test();
+        smp_ap_begin_start();
         kernel_tick_counter = 0;
-        uint32_t spins = 0;
-        CHECK(ap_wait_terminates(1000, &spins) == 1,
-              "*** an AP that is up is reported as up ***");
-        CHECK(spins == 0, "...and is not waited on needlessly");
+        spins = 0;
+        smp_ap_complete_start(2);         /* wrong target answers */
+        r = ap_wait_for_target(1, 1000000, &spins);
+        CHECK(r == 0,
+              "a different AP's marker does not end the wait for target 1");
+        CHECK(smp_ap_online(),
+              "the wrong AP still marks AP-online while target 1 times out");
+
+        smp_reset_for_test();
+        smp_ap_begin_start();
+        kernel_tick_counter = 0;
+        spins = 0;
+        smp_ap_complete_start(1);         /* target already answered */
+        r = ap_wait_for_target(1, 1000, &spins);
+        CHECK(r == 1, "the target AP's marker ends the wait");
+        CHECK(spins == 0,
+              "...without spinning when the target already completed");
     }
 
-    /* ═══ 3: the fallback runs only without an AP ═════════════════════════ */
-    printf("\n-- 3: who drives the service loop --\n");
+    /* ═══ 3: only one AP claims the service-loop leader role ═════════════ */
+    printf("\n-- 3: single service-loop leader --\n");
     {
-        ap_bootstrap_lock = 0;
+        smp_reset_for_test();
+        smp_ap_begin_start();
+        int leader = smp_ap_claim_service_leader();
+        smp_ap_complete_start(1);
+        CHECK(leader == 1, "the first AP claims the service-loop leader role");
+        CHECK(smp_ap_claim_service_leader() == 0,
+              "a second AP cannot claim the leader role");
+        CHECK(smp_ap_start_done(1),
+              "the first AP still completes its target handshake");
+
+        smp_reset_for_test();
+        int leaders = 0;
+        int all_started = 1;
+        const uint8_t ids[3] = { 1, 2, 3 };
+        for (int i = 0; i < 3; i++) {
+            smp_ap_begin_start();
+            int is_leader = smp_ap_claim_service_leader();
+            smp_ap_complete_start(ids[i]);
+            if (is_leader) leaders++;
+            if (!smp_ap_start_done(ids[i])) all_started = 0;
+        }
+        CHECK(leaders == 1,
+              "among three started APs only one becomes service leader");
+        CHECK(all_started,
+              "each AP's own completion matches its target in the sequence");
+    }
+
+    /* ═══ 4: the fallback runs only without an AP ════════════════════════ */
+    printf("\n-- 4: who drives the service loop --\n");
+    {
+        smp_reset_for_test();
         kernel_tick_counter = 10000;
         flush_calls = poll_calls = 0;
 
@@ -177,10 +254,10 @@ int main(void) {
         CHECK(poll_calls == 2, "*** at the interval it runs again ***");
     }
 
-    /* ═══ 4: an AP taking over stops the fallback ═════════════════════════ */
-    printf("\n-- 4: a late AP takes the work back --\n");
+    /* ═══ 5: an AP taking over stops the fallback ════════════════════════ */
+    printf("\n-- 5: a late AP takes the work back --\n");
     {
-        ap_bootstrap_lock = 0;
+        smp_reset_for_test();
         kernel_tick_counter += 1000;
         flush_calls = poll_calls = 0;
         smp_uniprocessor_tick();
@@ -189,7 +266,7 @@ int main(void) {
         /* An AP that answered after the timeout starts its own loop. If the
          * BSP kept going too, both cores would call reconcile_tick() -- the
          * precise race the AP/BSP split exists to prevent. */
-        ap_bootstrap_lock = 1;
+        smp_ap_complete_start(1);
         kernel_tick_counter += 10000;
         for (int i = 0; i < 100; i++) smp_uniprocessor_tick();
         CHECK(poll_calls == 1,
@@ -204,8 +281,8 @@ int main(void) {
               "*** ...and resumes if the AP goes away -- checked live, not latched ***");
     }
 
-    /* ═══ 5: the constants are sane relative to each other ════════════════ */
-    printf("\n-- 5: constants --\n");
+    /* ═══ 6: the constants are sane relative to each other ═══════════════ */
+    printf("\n-- 6: constants --\n");
     {
         CHECK(AP_BOOT_TIMEOUT_TICKS > SMP_UNI_TICK_INTERVAL,
               "the boot deadline is longer than one service interval");

@@ -35,6 +35,19 @@ extern struct GDTPointer gdt_ptr;
 // Global tracking structure used for multicore handshakes
 volatile uint32_t ap_bootstrap_lock = 0;
 
+/* Set by each AP after it finishes its local init, encoded as APIC ID + 1 so
+ * APIC id 0 is distinguishable from the reset value 0. The BSP resets it
+ * before each target and waits for that exact target id; this lets one AP
+ * come up at a time while ap_bootstrap_lock stays set once any AP is online. */
+static volatile uint32_t g_ap_started_apic_id = 0;
+
+/* Exactly one AP drives the shared service loop. The flush daemon, service
+ * poll and deferred-IRQ drain are single-driver work: running them from every
+ * AP lets two cores touch the same sidecar/process state and can kill Ring-3
+ * processes with page faults. The first AP to finish init claims this flag;
+ * all later APs stay online but idle. */
+static uint32_t g_ap_service_leader = 0;
+
 /* The BSP's own local APIC id, read from hardware at boot. Firmware can
  * assign the BSP any id; assuming 0 made smp_on_bsp() false on a real
  * machine whose BSP is not id 0. */
@@ -57,6 +70,38 @@ uint8_t smp_pick_ap_apic_id(void) {
      * gave the BSP another id, target 0 instead so Core 1 is never the BSP
      * itself. */
     return (bsp == 0) ? 1u : 0u;
+}
+
+uint32_t smp_ap_start_marker(uint8_t apic_id) {
+    return (uint32_t)apic_id + 1u;
+}
+
+void smp_ap_begin_start(void) {
+    __atomic_store_n(&g_ap_started_apic_id, 0, __ATOMIC_SEQ_CST);
+}
+
+void smp_ap_complete_start(uint8_t apic_id) {
+    __atomic_store_n(&ap_bootstrap_lock, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_ap_started_apic_id,
+                     smp_ap_start_marker(apic_id), __ATOMIC_SEQ_CST);
+}
+
+int smp_ap_start_done(uint8_t target_apic_id) {
+    return __atomic_load_n(&g_ap_started_apic_id, __ATOMIC_SEQ_CST) ==
+           smp_ap_start_marker(target_apic_id);
+}
+
+int smp_ap_claim_service_leader(void) {
+    return __atomic_exchange_n(&g_ap_service_leader, 1u,
+                               __ATOMIC_SEQ_CST) == 0;
+}
+
+void smp_reset_for_test(void) {
+    ap_bootstrap_lock = 0;
+    g_ap_started_apic_id = 0;
+    g_ap_service_leader = 0;
+    g_bsp_apic_id = 0;
+    g_bsp_apic_id_valid = 0;
 }
 
 int boot_application_processors(uint8_t target_apic_id) {
@@ -90,8 +135,9 @@ int boot_application_processors(uint8_t target_apic_id) {
     void* ap_stack = allocate_physical_ram_frame();
     *(volatile uint64_t*)(0x07030) = (uint64_t)ap_stack + 4096; // Stack grows downwards
 
-    // Set lock token to intercept the incoming core bootup completion loop
-    ap_bootstrap_lock = 0;
+    // Reset the per-target handshake without clearing the online flag: once
+    // one AP is running, smp_ap_online() must stay true while later APs boot.
+    smp_ap_begin_start();
 
     // 3. Issue the INIT IPI command sequence via the Interrupt Command Registers (ICR)
     // Select targeted APIC ID, specify Init delivery mode (0x500), assert edge trigger
@@ -112,11 +158,11 @@ int boot_application_processors(uint8_t target_apic_id) {
      * subsystems below had started. A machine with one CPU is a supported
      * configuration; failing to find a second one is not an error. */
     uint64_t deadline = kernel_tick_counter + AP_BOOT_TIMEOUT_TICKS;
-    while (ap_bootstrap_lock == 0) {
+    while (!smp_ap_start_done(target_apic_id)) {
         if (kernel_tick_counter >= deadline) {
             kernel_serial_printf(
-                "[SMP] no AP answered at APIC id %u within %u ticks -- running "
-                "UNIPROCESSOR; the BSP will drive the service loop itself.\n",
+                "[SMP] AP at APIC id %u did not answer within %u ticks -- "
+                "continuing without it.\n",
                 (unsigned)target_apic_id, (unsigned)AP_BOOT_TIMEOUT_TICKS);
             return 0;
         }
@@ -177,7 +223,8 @@ void smp_uniprocessor_tick(void) {
     cap_irq_drain_pending();
 }
 
-// Executed concurrently by Core 1 and Core 2 when they leave the trampoline
+// Entered by every AP leaving the trampoline. One AP leads the service loop;
+// the others stay online in an idle loop.
 void ap_kernel_main(void) {
     /* ─── FIRST, before anything can fault or be interrupted ─────────────
      * A core leaving the trampoline still carries the RESET IDTR (base 0,
@@ -205,8 +252,20 @@ void ap_kernel_main(void) {
     // Reload local core segment references
     init_local_apic_registers();
 
-    // Atomically signal the BSP that this core has initialized successfully
-    __atomic_store_n(&ap_bootstrap_lock, 1, __ATOMIC_SEQ_CST);
+    // Claim the service-loop role before signalling the BSP, so the first AP
+    // started is the one leader and later APs cannot race into the loop.
+    int is_leader = smp_ap_claim_service_leader();
+
+    // Atomically signal the BSP that this core has initialized successfully.
+    // The online flag stays set once any AP is up; the per-target id lets the
+    // BSP wait for this specific AP to finish booting.
+    uint32_t my_apic_id = (lapic_read(LAPIC_REG_ID) >> 24) & 0xFFu;
+    smp_ap_complete_start((uint8_t)my_apic_id);
+
+    if (!is_leader) {
+        /* Online and available, but not a second driver for shared state. */
+        while (1) __asm__ volatile("pause");
+    }
 
     // Combined loop: dirty-page flush + microkernel service bus poll.
     // ONE tick per iteration: this loop is the deferred-IRQ drainer, so

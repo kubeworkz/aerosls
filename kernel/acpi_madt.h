@@ -17,6 +17,10 @@ void acpi_madt_init(uint32_t mb2_magic, uint32_t mb2_phys);
 /* Number of enabled local APIC entries collected from the MADT. */
 int acpi_madt_cpu_count(void);
 
+/* Get the APIC ID at `index` in the MADT CPU list. Returns 1 and writes
+ * *out_apic_id on success; returns 0 for an invalid index. */
+int acpi_madt_apic_id_at(int index, uint8_t* out_apic_id);
+
 /* Local APIC physical base from the MADT, or 0 when the MADT is unavailable.
  * The caller should keep its default base when this returns 0. */
 uint32_t acpi_madt_lapic_base(void);

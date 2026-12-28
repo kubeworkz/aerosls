@@ -205,6 +205,12 @@ int acpi_madt_cpu_count(void) {
     return g_apic_count;
 }
 
+int acpi_madt_apic_id_at(int index, uint8_t* out_apic_id) {
+    if (!out_apic_id || index < 0 || index >= g_apic_count) return 0;
+    *out_apic_id = g_apic_ids[index];
+    return 1;
+}
+
 uint32_t acpi_madt_lapic_base(void) {
     return g_lapic_base;
 }

@@ -561,24 +561,38 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
     // ── 5. Microkernel (IPC + 5 services + tier manager) ──────────────────
     microkernel_init();
 
-    // ── 6. Boot Application Processor (Core 1) ─────────────────────────
-    kernel_serial_print("[BSP] Waking Core 1...\n");
-    /* Returns 0 on a single-CPU machine rather than spinning forever, which
-     * is what it used to do -- see smp.h. Everything below works either way;
-     * the BSP picks up the AP's periodic work from its own idle points. */
+    // ── 6. Boot every enabled Application Processor from the MADT ──────
+    kernel_serial_print("[BSP] Waking application processors...\n");
+    /* Returns 0 when a CPU does not answer within the deadline rather than
+     * spinning forever, which is what the old code did -- see smp.h. The BSP
+     * picks up the AP's periodic work only when no AP came online at all. */
     {
-        uint8_t core1_apic_id = 0;
-        if (acpi_madt_pick_ap(smp_bsp_apic_id(), &core1_apic_id)) {
-            kernel_serial_printf("[SMP] Core 1 target APIC id %u (MADT)\n",
-                                 (unsigned)core1_apic_id);
-        } else {
-            core1_apic_id = smp_pick_ap_apic_id();
-            kernel_serial_printf("[SMP] Core 1 target APIC id %u (fallback)\n",
-                                 (unsigned)core1_apic_id);
+        int ap_total = 0;
+        int ap_online = 0;
+        int madt_cpus = acpi_madt_cpu_count();
+        uint8_t bsp_id = smp_bsp_apic_id();
+        for (int i = 0; i < madt_cpus; i++) {
+            uint8_t apic_id = 0;
+            if (!acpi_madt_apic_id_at(i, &apic_id)) continue;
+            if (apic_id == bsp_id) continue;
+            ap_total++;
+            kernel_serial_printf("[SMP] AP target APIC id %u (MADT)\n",
+                                 (unsigned)apic_id);
+            if (boot_application_processors(apic_id)) ap_online++;
         }
-        boot_application_processors(core1_apic_id);
+        if (ap_total == 0) {
+            /* No MADT list, or no non-BSP CPU in it: keep the old single-AP
+             * fallback so a MADT-less machine can still try Core 1. */
+            uint8_t fallback_apic_id = smp_pick_ap_apic_id();
+            ap_total = 1;
+            kernel_serial_printf("[SMP] AP target APIC id %u (fallback)\n",
+                                 (unsigned)fallback_apic_id);
+            if (boot_application_processors(fallback_apic_id)) ap_online++;
+        }
+        kernel_serial_printf(
+            "[BSP] AP bring-up complete: %d of %d online.\n",
+            ap_online, ap_total);
     }
-    kernel_serial_print("[BSP] Core 1 online.\n");
 
     /* Scan every PCI bus and function once. Devices behind PCI-to-PCI
      * bridges (root ports on real hardware) are only visible after the walk
