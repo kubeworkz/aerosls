@@ -260,6 +260,9 @@ void ap_kernel_main(void) {
     // The online flag stays set once any AP is up; the per-target id lets the
     // BSP wait for this specific AP to finish booting.
     uint32_t my_apic_id = (lapic_read(LAPIC_REG_ID) >> 24) & 0xFFu;
+    if (is_leader)
+        kernel_serial_printf("[SMP] service-loop leader: APIC id %u\n",
+                             (unsigned)my_apic_id);
     smp_ap_complete_start((uint8_t)my_apic_id);
 
     if (!is_leader) {
