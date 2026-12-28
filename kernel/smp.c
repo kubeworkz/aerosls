@@ -168,8 +168,6 @@ int boot_application_processors(uint8_t target_apic_id) {
         }
         __asm__ volatile("pause");
     }
-    kernel_serial_printf("[SMP] AP at APIC id %u online.\n",
-                         (unsigned)target_apic_id);
     return 1;
 }
 
@@ -264,6 +262,8 @@ void ap_kernel_main(void) {
         kernel_serial_printf("[SMP] service-loop leader: APIC id %u\n",
                              (unsigned)my_apic_id);
     smp_ap_complete_start((uint8_t)my_apic_id);
+    kernel_serial_printf("[SMP] AP online: APIC id %u\n",
+                         (unsigned)my_apic_id);
 
     if (!is_leader) {
         /* Online and available, but not a second driver for shared state. */
