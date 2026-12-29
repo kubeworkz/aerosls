@@ -714,9 +714,6 @@ void launch_init_sidecar(void) {
      *    timer preemption schedule_ring3 finds init as "current". */
     child->state = PROC_RUNNING;
     per_cpu_data[0].kernel_rsp = child->syscall_stack_top;
-    per_cpu_data[0].kernel_entry_cr3 = child->cr3;
-    per_cpu_data[0].user_cr3 = child->cr3;
-    per_cpu_data[0].user_rflags = 0x202;
     tss_set_rsp0(child->syscall_stack_top);
     kernel_enter_sidecar(&child->kernel_rsp, &child->kernel_cr3,
                          child->cr3, child->user_rip, child->user_rsp,
