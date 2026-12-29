@@ -96,12 +96,12 @@ int main(void)
         struct LinuxFaultAct slots[LINUX_FAULT_SIG_COUNT];
         uint8_t bytes[LINUX_SIGACT_BYTES];
         memset(slots, 0, sizeof slots);
-        /* The tree's wire order: handler, flags, mask, restorer — the same
-         * bytes the sidecar records (its act[2]/act[3]). */
+        /* The x86-64 UAPI wire order: handler, flags, restorer, mask — the
+         * bytes the caller passes to rt_sigaction. */
         put64(bytes + 0,  0xAAAA0000ull);      /* handler  */
         put64(bytes + 8,  LINUX_SA_SIGINFO);   /* flags    */
-        put64(bytes + 16, 0xCCCC0000ull);      /* mask     */
-        put64(bytes + 24, 0xBBBB0000ull);      /* restorer */
+        put64(bytes + 16, 0xBBBB0000ull);      /* restorer */
+        put64(bytes + 24, 0xCCCC0000ull);      /* mask     */
         CHECK(linux_fault_act_record(slots, LINUX_SIGSEGV, bytes) == 1,
               "a SIGSEGV act is recorded");
         CHECK(slots[3].handler  == 0xAAAA0000ull, "handler word lands in slot 3");

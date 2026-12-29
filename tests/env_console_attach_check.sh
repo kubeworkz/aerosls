@@ -64,7 +64,7 @@
 #      returns a sibling console in the same partition — which passed this
 #      guard end to end before this clause existed — now fails here, alone,
 #      naming both streams' announcements. Recorded in the smoke's header.
-#   4. The roadmap's command: `setenv ENV <n>` then `echo hi-$ENV | cat`,
+#   4. The roadmap's command: `export ENV=<n>` then `echo hi-$ENV | cat`,
 #      the SAME command text on both consoles. Distinctness therefore comes
 #      from the environment, not from the typed bytes: environment 1's stream
 #      must show `hi-1` and environment 2's `hi-2`. A guard that typed
@@ -729,13 +729,13 @@ PY
 }
 
 # ── Phase 6: the roadmap's command — the SAME text on both consoles ────────
-# `setenv ENV <n>` is the shell's own builtin (applets.rs `sh`), so the variable
+# `export ENV=<n>` is the shell's own builtin (BusyBox ash), so the variable
 # lives in that environment and nowhere else. The command text is byte-identical
 # for both, which is the point: a stream carrying `hi-2` at environment 1 cannot
 # be explained by what the guard typed.
 echo "note: same command text on both consoles — the marker can only come from the environment"
-console_send "$(send_addr 1)" "setenv ENV 1"
-console_send "$(send_addr 2)" "setenv ENV 2"
+console_send "$(send_addr 1)" "export ENV=1"
+console_send "$(send_addr 2)" "export ENV=2"
 console_send "$(send_addr 1)" 'echo hi-$ENV | cat'
 console_send "$(send_addr 2)" 'echo hi-$ENV | cat'
 wait_for 1 "hi-1" "$ATTACH_WAIT_S" || true
@@ -966,10 +966,10 @@ if [ "$fail" -eq 0 ] && [ -n "$NB" ]; then
         *) echo "FAILED: the neighbour's stream does not carry its own announcement (wanted '$nown')" >&2; fail=1 ;;
     esac
 
-    # `setenv NB 3` then a marker derived from it: the OUTPUT text `hi-nb-3`
+    # `export NB=3` then a marker derived from it: the OUTPUT text `hi-nb-3`
     # never appears in the typed line, so finding it is finding the neighbour's
     # own variable expansion (the same trick phase 6 uses for `$ENV`).
-    nsend "setenv NB 3"
+    nsend "export NB=3"
     nsend 'echo hi-nb-$NB | cat'
     for i in $(seq 1 $((ATTACH_WAIT_S * 2))); do
         ndrain
@@ -1013,7 +1013,7 @@ if [ "$fail" -eq 0 ] && [ -n "$NB" ]; then
     # be settling when the pause lands — and then has to be accepted.
     nfirst_ok=""; nfirst_queued=""
     for t in 1 2 3 4 5 6 7 8 9 10; do
-        nsend_raw "setenv NB 9"
+        nsend_raw "export NB=9"
         nfirst_ok="$SEND_OK"; nfirst_queued="$SEND_QUEUED"
         if [ "$SEND_OK" = "true" ] && [ -n "$SEND_QUEUED" ] && [ "$SEND_QUEUED" != "0" ]; then
             break
@@ -1087,7 +1087,7 @@ if [ "$fail" -eq 0 ] && [ -n "$NB" ] && [ "$TOOTH" != "skip-pause" ]; then
         fail=1
     fi
     # The line queued during the pause is consumed by the NEIGHBOUR: it sets NB
-    # again, so the marker below can only come from the queued `setenv NB 9`
+    # again, so the marker below can only come from the queued `export NB=9`
     # having reached the neighbour and nobody else.
     nsend 'echo hi-nb-$NB | cat'
     for i in $(seq 1 $((ATTACH_WAIT_S * 2))); do

@@ -445,6 +445,10 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     };
     #[cfg(any(feature = "e7_busybox", feature = "e7_busybox_rest"))]
     let gate_reserve = gate_reserve + crate::e7_busybox::BB_RESERVE;
+    /* A tenant environment console spawns the pinned BusyBox sh from the
+     * same budget tail (console_shell.rs), so its image needs the reserve. */
+    let gate_reserve = gate_reserve
+        + if caps.identity.is_some() { crate::console_shell::BB_RESERVE } else { 0 };
     /* The last slice before the gate/probe tail is the Linux stage arena:
      * identity-mapped budget pages the kernel can read for large exec images
      * and file-backed mmap payloads. The bump heap must stop before it. */
@@ -507,6 +511,42 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
     let console = alloc::sync::Arc::new(aerosls_vfs::CharNode::console());
     let mut booted = boot(RealKernel, &caps, console, alloc)
         .unwrap_or_else(|e| panic!("sidecar boot failed: {e:?}"));
+
+    /* POSIX-Console shell: a tenant environment runs the pinned BusyBox sh
+     * (ash) as a Linux task on its own console channel instead of the
+     * built-in `sh` applet (boot() skipped init for identity sidecars).
+     * Each spawn failure falls back to the built-in shell so the console
+     * still works, and logs why. */
+    if caps.identity.is_some() {
+        let mut ok = false;
+        match crate::console_shell::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
+            Ok(sp) => match booted.proc.vfs.add_task() {
+                Ok(vt) => {
+                    if crate::linux::track(
+                        sp.ch_r,
+                        sp.ch_w,
+                        crate::console_shell::SHELL_NAME,
+                        0,
+                        sp.heap_base,
+                        sp.heap_limit,
+                        vt,
+                        false,
+                    ) {
+                        klog(b"[POSIX] console shell: BusyBox sh spawned ch_r=", sp.ch_r, b"\n");
+                        ok = true;
+                    } else {
+                        klog(b"[POSIX] console shell: TRACK TABLE FULL ch_r=", sp.ch_r, b"\n");
+                    }
+                }
+                Err(_) => klog(b"[POSIX] console shell: VFS task alloc FAILED", 0, b"\n"),
+            },
+            Err(rc) => klog(b"[POSIX] console shell: spawn FAILED rc=", rc as u32, b"\n"),
+        }
+        if !ok {
+            booted.proc.spawn_init(aerosls_procmgr::Program::new("sh", crate::applets::sh));
+            klog(b"[POSIX] console shell: built-in sh fallback", 0, b"\n");
+        }
+    }
 
     // NET_INFO handshake: #[no_mangle] function called unconditionally
     // so the compiler cannot eliminate it.  Pass 0xFF sentinel for absent caps.
@@ -1150,8 +1190,8 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         // because a ring-3 self-exit with no other runnable process halts the
         // node. The system POSIX sidecar (identity None) is left alone.
         if caps.identity.is_some()
-            && booted.proc.exit_code(0).is_some()
             && !booted.proc.has_live_tasks()
+            && !crate::linux::is_active(crate::console_shell::SHELL_NAME)
         {
             if let Some(cr) = caps.console_chan {
                 let _ = RealKernel.close(cr, 0, 0);
@@ -1622,7 +1662,7 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                 // re-poll re-check everything). E7 increment 3: the Linux
                 // children's forward channels join the set — a child's
                 // request must wake us, not wait for an idle pass.
-                let mut chans = [u32::MAX; 8];
+                let mut chans = [u32::MAX; 32];
                 let mut n = 0usize;
                 if let Some(c) = caps.console_chan {
                     chans[n] = c;

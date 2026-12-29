@@ -1408,7 +1408,7 @@ ok "L4. env $ENV_ID is live in partition $PID at index $INDEX (the identity to r
 # never be "byte-identical" afterwards), and it must succeed before the
 # checkpoint — a run whose contents never appeared cannot claim anything about
 # them surviving.
-cons_send "$ENV_ID" "setenv P1A_VAR $VAR_TOK" || \
+cons_send "$ENV_ID" "export P1A_VAR=$VAR_TOK" || \
     boot_fail "the environment's console never accepted the variable (no pre-checkpoint contents to restore)"
 cons_send "$ENV_ID" "echo $FILE_TOK > /tmp/p1a.txt" || \
     boot_fail "the environment's console never accepted the file write"

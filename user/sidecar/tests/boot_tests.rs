@@ -180,16 +180,15 @@ fn identity_is_announced_first_on_its_own_console() {
         "the announcement is the first bytes of the environment's own stream"
     );
 
-    // It is a prefix, not a substitute: init's own output follows it.
+    // An environment sidecar has no ProcManager init: the entry spawns the
+    // BusyBox console shell as a Linux task instead (console_shell.rs), so
+    // boot() itself writes nothing after the announcement.
     booted.run(200);
     let out = console.console_io().output();
-    assert!(
-        out.starts_with(b"[env-id] index=2 pid=13\n"),
-        "the announcement is still first once init has run"
-    );
-    assert!(
-        String::from_utf8_lossy(&out).contains("init says hi"),
-        "init's output follows the announcement"
+    assert_eq!(
+        out,
+        b"[env-id] index=2 pid=13\n",
+        "boot() writes only the announcement for an environment sidecar"
     );
 
     client.kill_driver(0);

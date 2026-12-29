@@ -290,19 +290,25 @@ pub fn boot<K: Kernel, A: BufferAlloc>(
     // gets its own writable ramfs mount beside /tmp.
     vfs.mount_ramfs("/lib").map_err(BootErr::Mount)?;
 
+    // A tenant environment console runs the pinned BusyBox sh (ash) as a
+    // Linux task spawned by the entry (console_shell.rs), not the built-in
+    // init/sh applets: boot() spawns no ProcManager task for it.
+
     // 4. System applets, with console stdio on fds 0,1,2.
     let mut proc = ProcManager::new(vfs);
     // The wall clock (`date`) reads the kernel's RTC through this handle;
     // a kernel with no trusted clock answers 0 and `date` says so.
     proc.set_wall_clock(k_arc.clone());
     applets::register_default_applets(&mut proc);
-    if caps.ramdisk_chan_w.is_some() {
-        // Full mode: init reads /etc/init.rc and spawns children.
-        proc.spawn_init(Program::new("init", applets::init));
-    } else {
-        // Console-only mode: skip the boot script runner; spawn the
-        // interactive shell directly as PID 0 (the shell becomes init).
-        proc.spawn_init(Program::new("sh", applets::sh));
+    if caps.identity.is_none() {
+        if caps.ramdisk_chan_w.is_some() {
+            // Full mode: init reads /etc/init.rc and spawns children.
+            proc.spawn_init(Program::new("init", applets::init));
+        } else {
+            // Console-only mode: skip the boot script runner; spawn the
+            // interactive shell directly as PID 0 (the shell becomes init).
+            proc.spawn_init(Program::new("sh", applets::sh));
+        }
     }
     for _ in 0..3 {
         proc.vfs

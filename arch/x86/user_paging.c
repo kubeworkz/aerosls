@@ -205,8 +205,16 @@ static int fork_clone_tables(uint64_t* src, uint64_t* dst, int depth,
             if (e & 0x80) return -1;              /* 1 GiB user huge page: refused */
         }
         if (depth < 3) {
-            if (depth > 0 && (e & 0x80)) return -1; /* 2 MiB user huge page */
-            if (!(e & USER_PTE_USER)) continue;   /* supervisor sub-table */
+            /* A supervisor entry inside a user-owned table is the low
+             * identity map replicated at 4 KiB (see user_map_identity);
+             * share it into the child as-is, before any user huge-page
+             * check. The kernel's own top-level slots are already copied
+             * from p4_table by clone_kernel_slots. */
+            if (!(e & USER_PTE_USER)) {
+                if (depth > 0) dst[i] = e;
+                continue;
+            }
+            if (depth > 0 && (e & 0x80)) return -1; /* user huge page */
             uint64_t* sc = (uint64_t*)(uintptr_t)(e & USER_PTE_FRAME_MASK);
             uint64_t* dc = alloc_page_table_part(partition_id);
             if (!dc) return -1;
@@ -215,7 +223,12 @@ static int fork_clone_tables(uint64_t* src, uint64_t* dst, int depth,
             if (fork_clone_tables(sc, dc, depth + 1, partition_id) != 0)
                 return -1;
         } else {
-            if (!(e & USER_PTE_USER) && !(e & USER_PTE_SOFT_NONE)) continue;
+            /* A supervisor leaf inside a user table (a replicated identity
+             * page) is shared unchanged; user leaves are shared in pass 2. */
+            if (!(e & USER_PTE_USER) && !(e & USER_PTE_SOFT_NONE)) {
+                dst[i] = e;
+                continue;
+            }
             dst[i] = 0;   /* leaf is shared in pass 2 */
         }
     }

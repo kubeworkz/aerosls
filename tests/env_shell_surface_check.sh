@@ -416,7 +416,7 @@ attach_send() {   # attach_send <line>
     return 1
 }
 if [ -n "$E1" ]; then
-    attach_send "setenv E6S $MARKER"
+    attach_send "export E6S=$MARKER"
     attach_send 'echo $E6S | cat'
     got=0
     for i in $(seq 1 $((ATTACH_WAIT_S * 2))); do

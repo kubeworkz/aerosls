@@ -1798,8 +1798,8 @@ fs_kill="$(grep -n '\[FAULT\] Ring-3 #PF' "$STUBS" 2>/dev/null | head -1 | cut -
 if grep -qF 'struct LinuxFaultAct {' "$LABH" && \
    grep -qF '#define LINUX_FAULT_SIG_COUNT 4u' "$LABH" && \
    grep -qF 'int linux_fault_sig_plan(const struct LinuxFaultAct *act, uint64_t blocked,' "$LABH" && \
-   grep -qF 'slots[i].mask     = sig_get64(act + 16);' "$LABC" && \
-   grep -qF 'slots[i].restorer = sig_get64(act + 24);' "$LABC" && \
+   grep -qF 'slots[i].restorer = sig_get64(act + 16);' "$LABC" && \
+   grep -qF 'slots[i].mask     = sig_get64(act + 24);' "$LABC" && \
    grep -qE 'slots\[3\]\.mask +== 0xCCCC0000ull' "$FSHUT" && \
    grep -qF 'slots[3].restorer == 0xBBBB0000ull' "$FSHUT" && \
    grep -qF 'uint64_t   linux_cr2;' "$PDH" && \
@@ -1829,7 +1829,7 @@ if grep -qF 'struct LinuxFaultAct {' "$LABH" && \
    grep -qF 'pub mod e7_thread_death;' user/sidecar/src/lib.rs && \
    [ -s "$FSCHK" ] && grep -qF 'E7FH-OK' "$FSCHK" && \
    grep -qF 'the handlerless arm still died by the attributed Ring-3 #PF kill' "$FSCHK"; then
-    ok "AA. a Ring-3 #PF with a handler installed is a DELIVERY: the kernel keeps the four fault signals' acts (recorded at rt_sigaction's first trap, in the same word order the sidecar reads — mask at 16, restorer at 24, asserted by the host test), the fault captures CR2 into the descriptor BEFORE it decides, the decision is linux_sig_fault_plan's (SIG_DFL/SIG_IGN/blocked/no-restorer = no frame) and the frame is the same builder every other delivery uses; a delivery copies the frame through the validated walker, rewrites the trap frame and returns 1, so the stub's pop/iretq IS the jump into the handler — while the attributed kill (process_exit 139) is still reachable below it and [FAULT] is printed only on that path. isr14_stub saves all 15 GPRs in the SAME field order the C struct reads, the slot reset clears the acts so a reused descriptor cannot run its predecessor's handler, the host test pins si_addr to CR2 and the interrupted registers, and the live arm proves both answers on one boot: the handlerless fault still dies, the handled one writes E7FH-OK only when si_addr equals the page it mapped"
+    ok "AA. a Ring-3 #PF with a handler installed is a DELIVERY: the kernel keeps the four fault signals' acts (recorded at rt_sigaction's first trap, in the x86-64 UAPI word order the caller passes — restorer at 16, mask at 24, asserted by the host test), the fault captures CR2 into the descriptor BEFORE it decides, the decision is linux_sig_fault_plan's (SIG_DFL/SIG_IGN/blocked/no-restorer = no frame) and the frame is the same builder every other delivery uses; a delivery copies the frame through the validated walker, rewrites the trap frame and returns 1, so the stub's pop/iretq IS the jump into the handler — while the attributed kill (process_exit 139) is still reachable below it and [FAULT] is printed only on that path. isr14_stub saves all 15 GPRs in the SAME field order the C struct reads, the slot reset clears the acts so a reused descriptor cannot run its predecessor's handler, the host test pins si_addr to CR2 and the interrupted registers, and the live arm proves both answers on one boot: the handlerless fault still dies, the handled one writes E7FH-OK only when si_addr equals the page it mapped"
 else
     bad "AA. the fault's delivery is not wired: without the act copy the kernel cannot know a handler was installed and a #PF keeps killing threads that asked to survive it; without the CR2 capture a SIGSEGV handler is told the fault happened at NULL; a stub that saves fewer registers gives the handler a frame full of the wrong context; a plan that ran AFTER the kill line would leave the two answers indistinguishable in the log; and a live arm that cannot show the handlerless kill on the same boot cannot tell 'delivery works' from 'nothing faults any more'."
 fi

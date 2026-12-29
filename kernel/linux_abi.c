@@ -2467,17 +2467,14 @@ int linux_fault_act_record(struct LinuxFaultAct *slots, uint32_t signo,
 {
     int i = linux_fault_act_index(signo);
     if (i < 0 || !slots || !act) return 0;
-    /* The word order is the one the REST of this tree uses on the wire —
-     * {handler, flags, mask, restorer} — because the sidecar is the other
-     * reader of these exact bytes (its `sig.act[2]` is sa_mask and `[3]` the
-     * restorer). One order, two readers; a kernel that read the x86-64
-     * uapi's `{handler, flags, restorer, mask}` here would swap the mask and
-     * the restorer with the sidecar and deliver with the wrong one of the
-     * two. §10.26 names the wider discrepancy this inherits. */
+    /* x86-64 UAPI struct sigaction: {handler, flags, restorer, mask}.
+     * These are the caller's own bytes (copied at the first trap), so the
+     * restorer is word 2 and the mask word 3 — the same order musl and
+     * glibc pass to rt_sigaction. */
     slots[i].handler  = sig_get64(act + 0);
     slots[i].flags    = sig_get64(act + 8);
-    slots[i].mask     = sig_get64(act + 16);
-    slots[i].restorer = sig_get64(act + 24);
+    slots[i].restorer = sig_get64(act + 16);
+    slots[i].mask     = sig_get64(act + 24);
     return 1;
 }
 

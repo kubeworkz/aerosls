@@ -1079,6 +1079,27 @@ uint64_t k_linux_deliver(uint32_t pid, uint16_t ch_r, uint64_t expect_num) {
                     if (!pd)
                         return (uint64_t)(int64_t)linux_errno_from_cap(
                             CAP_ERR_TARGET);
+                    /* A handler delivered on top of a parked read/poll/epoll
+                     * interrupts that syscall. Linux ABI for the saved user
+                     * context: without SA_RESTART the syscall returns -EINTR
+                     * after the handler; with SA_RESTART the handler returns
+                     * to the 2-byte `syscall` instruction and the syscall
+                     * runs again with RAX restored to its number. */
+                    if (hdr_num == LINUX_READ || hdr_num == LINUX_POLL ||
+                        hdr_num == LINUX_EPOLL_PWAIT) {
+                        const uint8_t *reqb = rbuf +
+                            sizeof(struct SLSLinuxSyscallRequest);
+                        uint64_t sflags = 0;
+                        for (i = 0; i < 8; i++)
+                            sflags |= (uint64_t)reqb[32 + i] << (8 * i);
+                        if (sflags & LINUX_SA_RESTART) {
+                            pd->park_ctx.rax = hdr_num;
+                            pd->park_ctx.rcx -= 2;
+                        } else {
+                            pd->park_ctx.rax =
+                                (uint64_t)(int64_t)(-LINUX_EINTR);
+                        }
+                    }
                     /* E7 increment 44: the ordinary rt_sigprocmask unblock
                      * delivers a revealed pending handler directly. The
                      * sidecar already moved its mask and sent the handler

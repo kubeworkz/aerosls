@@ -63,6 +63,7 @@ pub mod app_launch;
 pub mod applets;
 pub mod boot;
 pub mod catalog_client;
+pub mod console_shell;
 pub mod e7_abi_rows_probe;
 #[cfg(any(feature = "e7_busybox", feature = "e7_busybox_rest"))]
 pub mod e7_busybox;

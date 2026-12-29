@@ -519,6 +519,7 @@ const PENDING_POLL: u8 = 2;
 const PENDING_WAIT: u8 = 3;
 const PENDING_SLEEP: u8 = 4;
 const PENDING_EPOLL: u8 = 5;
+const PENDING_FDREAD: u8 = 6;
 
 /// The path cap — the twin of kernel/linux_abi.h's LINUX_PATH_CAP and
 /// the shim's NAMED divergence from PATH_MAX 4096 (the kernel refuses a
@@ -678,6 +679,10 @@ enum Answer {
     /// count is the caller's (already clamped by the kernel). `service`
     /// keeps it pending and answers from the bytes that actually arrive.
     ReadWait(usize),
+    /// read(0) on a blocking VFS pipe with no data yet: hold the request on
+    /// this Linux fd slot (first word) for the caller's count (second word)
+    /// until a writer produces data or EOF.
+    FileReadWait(usize, usize),
     /// poll(7) with a timeout that allows waiting (increment 24): the fd
     /// array snapshot, its byte length, and the absolute deadline in
     /// nanoseconds (0 = POSIX's -1, wait forever). `service` re-scans the
@@ -771,9 +776,11 @@ struct SigState {
     /// signals to one instance and keeps the first payload).
     rt_payload: [[SigPayload; RT_QUEUE_MAX as usize]; RT_SIGNAL_COUNT],
     std_payload: [SigPayload; SIG_RT_MIN as usize],
-    /// The RECORDED kernel-ABI `struct sigaction` per signal number —
-    /// sa_handler, sa_flags, sa_mask, sa_restorer (four u64 words: the
-    /// 32 bytes rt_sigaction installs and oldact returns). Record-only:
+    /// The RECORDED `struct sigaction` per signal number, in the internal
+    /// order [sa_handler, sa_flags, sa_mask, sa_restorer] (four u64 words).
+    /// The x86-64 wire ABI is [handler, flags, restorer, mask], so the
+    /// rt_sigaction arm swaps words 2/3 on the way in and old_act_bytes
+    /// swaps them back on the way out. Record-only:
     /// the bytes exist so a later query gets exactly what was installed;
     /// nothing reads them to invoke a handler, because no signal frame
     /// or rt_sigreturn exists to build one with. A fresh entry is all
@@ -1103,7 +1110,11 @@ fn pending_handler_next(sig: &SigState) -> Option<u64> {
 /// the copy against.
 fn old_act_bytes(sig: &SigState, no: u64) -> [u8; FD_PAYLOAD_CAP] {
     let mut b = [0u8; FD_PAYLOAD_CAP];
-    for (i, w) in sig.act[no as usize].iter().enumerate() {
+    let a = &sig.act[no as usize];
+    /* Internal [handler, flags, mask, restorer] -> x86-64 ABI
+     * [handler, flags, restorer, mask]. */
+    let wire = [a[0], a[1], a[3], a[2]];
+    for (i, w) in wire.iter().enumerate() {
         b[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
     }
     b
@@ -1763,10 +1774,14 @@ fn answer(
                  * bytes replace the record wholesale — handler address and
                  * the flags/mask/restorer that ride with it. */
                 let old = old_act_bytes(sig, args[0]);
-                let mut act = [0u64; SIGACT_WORDS];
-                for (i, w) in act.iter_mut().enumerate() {
-                    *w = read_u64(payload, i * 8);
-                }
+                /* x86-64 ABI [handler, flags, restorer, mask] -> internal
+                 * [handler, flags, mask, restorer]. */
+                let act = [
+                    read_u64(payload, 0),
+                    read_u64(payload, 8),
+                    read_u64(payload, 24),
+                    read_u64(payload, 16),
+                ];
                 sig.act[args[0] as usize] = act;
                 sig_ok(args, old)
             }
@@ -3182,7 +3197,17 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                 let mut buf = [0u8; FD_PAYLOAD_CAP];
                 match vfs.read(vt, s.vfs_fd, &mut buf[..want]) {
                     Ok(n) => Answer::ReplyBytes(n as u64, n, buf),
-                    Err(e) => Answer::Reply(0, cap_of(e)),
+                    Err(e) => {
+                        /* A blocking pipe with no data yet parks instead of
+                         * failing: BusyBox cat/ash treat -EAGAIN as a fatal
+                         * read error. O_NONBLOCK keeps the immediate EAGAIN. */
+                        if e == Errno::EAgain && s.flags & LO_NONBLOCK == 0
+                            && want > 0 {
+                            Answer::FileReadWait(args[0] as usize, want)
+                        } else {
+                            Answer::Reply(0, cap_of(e))
+                        }
+                    }
                 }
             }
             /* The event substrate records no readable bytes this shim can
@@ -3407,6 +3432,26 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             };
             match vfs.stat(vt, path) {
                 Ok(st) => {
+                    let mut buf = [0u8; FD_PAYLOAD_CAP];
+                    buf[..STAT_PAYLOAD_BYTES]
+                        .copy_from_slice(&stat_payload(&st));
+                    Answer::ReplyBytes(0, STAT_PAYLOAD_BYTES, buf)
+                }
+                /* The environment console's BusyBox ash looks up a command
+                 * with stat() on PATH before execve(); its applets live in
+                 * the single multi-call fixture, not in the rootfs, so an
+                 * armed shell sees each fixture applet as a zero-byte
+                 * executable (the bytes come from the execve fallback). */
+                Err(Errno::ENoent)
+                    if applet_exec_fallback(path) => {
+                    let st = Stat {
+                        mode: aerosls_vfs::aerofs::S_IFREG | 0o755,
+                        uid: 0,
+                        gid: 0,
+                        size: 0,
+                        mtime: 1,
+                        ty: FileType::File,
+                    };
                     let mut buf = [0u8; FD_PAYLOAD_CAP];
                     buf[..STAT_PAYLOAD_BYTES]
                         .copy_from_slice(&stat_payload(&st));
@@ -4315,6 +4360,11 @@ fn exec_interp_path(file: &[u8]) -> Result<Option<&[u8]>, i32> {
     Ok(found)
 }
 
+/// True when the armed BusyBox console shell asked for one of its applets.
+fn applet_exec_fallback(path: &str) -> bool {
+    crate::console_shell::armed() && crate::console_shell::is_applet_path(path)
+}
+
 /// Read the main image through the task's VFS, pack it, and — when it has a
 /// PT_INTERP — resolve that interpreter path in the same VFS, pack it, and
 /// return the SLSEXE2 container (16-byte header, packed main, packed
@@ -4323,7 +4373,22 @@ fn exec_interp_path(file: &[u8]) -> Result<Option<&[u8]>, i32> {
 fn exec_load<K: Kernel, A: BufferAlloc>(vfs: &mut Vfs<K, A>, vt: u32,
                                          path: &str) -> Result<usize, i32> {
     let file = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_FILE) };
-    let len = exec_read_file(vfs, vt, path, file)?;
+    let mut len = match exec_read_file(vfs, vt, path, file) {
+        Ok(0) if applet_exec_fallback(path) => 0,
+        Ok(n) => n,
+        Err(_) if applet_exec_fallback(path) => 0,
+        Err(e) => return Err(e),
+    };
+    if len == 0 && applet_exec_fallback(path) {
+        /* The environment console's BusyBox shell: /bin/<applet> is only a
+         * zero-byte PATH-lookup marker; the multi-call fixture is the image. */
+        let bb = crate::console_shell::fixture();
+        if bb.len() > file.len() {
+            return Err(E_2BIG);
+        }
+        file[..bb.len()].copy_from_slice(bb);
+        len = bb.len();
+    }
     let pack = stage_slice().ok_or(E_NOMEM)?;
     let ipath_buf = unsafe { &mut *core::ptr::addr_of_mut!(EXEC_INTERP_PATH) };
 
@@ -5310,9 +5375,10 @@ fn deliver_target_handler<K: Kernel>(k: &K, target: usize, signo: u64,
             continue;
         }
         let p = tasks()[target].fwd[tf].pending;
-        if p == PENDING_READ || p == PENDING_POLL || p == PENDING_EPOLL {
+        if p == PENDING_READ || p == PENDING_POLL || p == PENDING_EPOLL
+            || p == PENDING_FDREAD {
             let num = match p {
-                PENDING_READ => LINUX_READ,
+                PENDING_READ | PENDING_FDREAD => LINUX_READ,
                 PENDING_POLL => LINUX_POLL,
                 _ => LINUX_EPOLL_PWAIT,
             };
@@ -5571,6 +5637,49 @@ fn kill_tgkill_answer<K: Kernel, A: BufferAlloc>(
     Answer::Reply(0, apply_cross_signal(k, vfs, target, signo, sig_payload))
 }
 
+/// Retry a parked blocking pipe read (PENDING_FDREAD). Returns true when the
+/// wait is resolved (answered, or refused) and the pending bit cleared.
+fn retry_file_read_wait<K: Kernel, A: BufferAlloc>(
+    k: &K,
+    vfs: &mut Vfs<K, A>,
+    i: usize,
+    f: usize,
+    name_buf: &[u8],
+    nlen: usize,
+) -> bool {
+    let tag = tasks()[i].fwd[f].pending_tag;
+    let lfd = tasks()[i].fwd[f].pending_arg as usize;
+    let want = tasks()[i].fwd[f].pending_len;
+    let ch_w = tasks()[i].fwd[f].ch_w;
+    let vt = tasks()[i].vfs_task;
+    if lfd >= LINUX_MAX_FDS {
+        tasks()[i].fwd[f].pending = PENDING_NONE;
+        reply(k, ch_w, tag, LINUX_READ, 0, E_BADF);
+        return true;
+    }
+    let s = tasks()[i].fds[lfd];
+    if !s.used || s.kind != FD_KIND_FILE {
+        tasks()[i].fwd[f].pending = PENDING_NONE;
+        reply(k, ch_w, tag, LINUX_READ, 0, E_BADF);
+        return true;
+    }
+    let mut buf = [0u8; FD_PAYLOAD_CAP];
+    match vfs.read(vt, s.vfs_fd, &mut buf[..want.min(FD_PAYLOAD_CAP)]) {
+        Ok(n) => {
+            tasks()[i].fwd[f].pending = PENDING_NONE;
+            enosys_log(LINUX_READ as u32, name_buf, b" ok + payload (pipe waited)\n");
+            reply_bytes(k, ch_w, tag, LINUX_READ, n as u64, &buf[..n]);
+            true
+        }
+        Err(e) if e == Errno::EAgain => false, /* still empty: stay parked */
+        Err(e) => {
+            tasks()[i].fwd[f].pending = PENDING_NONE;
+            reply(k, ch_w, tag, LINUX_READ, 0, cap_of(e));
+            true
+        }
+    }
+}
+
 pub fn service<K: Kernel, A: BufferAlloc>(
     k: &K,
     console: &CharNode,
@@ -5616,7 +5725,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
              * path; wait4 keeps its child-status answer. */
             let pending = tasks()[i].fwd[f].pending;
             if pending == PENDING_READ || pending == PENDING_POLL
-                || pending == PENDING_EPOLL {
+                || pending == PENDING_EPOLL || pending == PENDING_FDREAD {
                 if let Some(no) = pending_handler_next(&tasks()[i].sig) {
                     /* An epoll_pwait temporary sigmask is restored before
                      * the delivery decision: a signal the pre-call mask
@@ -5644,7 +5753,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                                                                 no) {
                         let tag = tasks()[i].fwd[f].pending_tag;
                         let num = match pending {
-                            PENDING_READ => LINUX_READ,
+                            PENDING_READ | PENDING_FDREAD => LINUX_READ,
                             PENDING_POLL => LINUX_POLL,
                             _ => LINUX_EPOLL_PWAIT,
                         };
@@ -5667,7 +5776,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
                 let tag = tasks()[i].fwd[f].pending_tag;
                 let num = match tasks()[i].fwd[f].pending {
-                    PENDING_READ => LINUX_READ,
+                    PENDING_READ | PENDING_FDREAD => LINUX_READ,
                     PENDING_POLL => LINUX_POLL,
                     PENDING_EPOLL => LINUX_EPOLL_PWAIT,
                     _ => tasks()[i].fwd[f].pending_arg,
@@ -5749,6 +5858,12 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     reap_pending_if_closed(k, i, f, vfs);
                     continue;
                 }
+            }
+            PENDING_FDREAD => {
+                if !retry_file_read_wait(k, vfs, i, f, &name_buf[..nlen], nlen) {
+                    reap_pending_if_closed(k, i, f, vfs);
+                }
+                continue;
             }
             PENDING_EPOLL => {
                 let tag = tasks()[i].fwd[f].pending_tag;
@@ -5945,7 +6060,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             if child_pid != 0 && far_r != 0 && far_w != 0 && far_r != far_w {
                 if let Some(j) = (0..MAX_LINUX_TASKS).find(|&x| !tasks()[x].used) {
                     let mut nt = tasks()[i];
-                    if let Ok(vt) = vfs.add_task() {
+                    if let Ok(vt) = vfs.clone_task(tasks()[i].vfs_task, 0) {
                         nt.used = true;
                         nt.pid = child_pid;
                         nt.pgid = if tasks()[i].pgid != 0 {
@@ -6421,6 +6536,19 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     }
                 }
             }
+            Answer::FileReadWait(lfd, want) => {
+                /* A blocking pipe read with no data yet: park it on the fd
+                 * slot and the caller's count; retried each pass and after
+                 * the pass so a writer handled later in the same pass wakes
+                 * the reader. */
+                tasks()[i].fwd[f].pending = PENDING_FDREAD;
+                tasks()[i].fwd[f].pending_tag = rr.tag;
+                tasks()[i].fwd[f].pending_arg = lfd as u64;
+                tasks()[i].fwd[f].pending_len = want;
+                tasks()[i].fwd[f].pending_deadline = 0;
+                enosys_log(num as u32, &name_buf[..nlen],
+                           b" wait (pipe read)\n");
+            }
             Answer::ReadWait(want) => {
                 /* The console has no input yet (increment 24): park the
                  * request. Nothing is replied — the child is blocked in
@@ -6633,6 +6761,20 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             }
         }
       }
+    }
+    /* A pipe write handled later in this pass may have unblocked a reader
+     * parked earlier in the same pass; retry all parked pipe reads now. */
+    for i in 0..MAX_LINUX_TASKS {
+        for f in 0..MAX_LINUX_FORWARDS {
+            if !tasks()[i].used || !tasks()[i].fwd[f].used
+                || tasks()[i].fwd[f].pending != PENDING_FDREAD {
+                continue;
+            }
+            let mut nb = [0u8; 48];
+            let nl = tasks()[i].name_len.min(48);
+            nb[..nl].copy_from_slice(&tasks()[i].name[..nl]);
+            let _ = retry_file_read_wait(k, vfs, i, f, &nb[..nl], nl);
+        }
     }
 }
 /* ─── E7 increment 10 (the signal seam): the pure half, driven ────────────
@@ -7343,8 +7485,8 @@ mod tests {
         let mut act = [0u8; SIGACT_BYTES];
         act[..8].copy_from_slice(&0x800abcdefu64.to_le_bytes());
         act[8..16].copy_from_slice(&0x0400_0004u64.to_le_bytes()); /* SA_SIGINFO|SA_RESTORER */
-        act[16..24].copy_from_slice(&(1u64 << 4).to_le_bytes());   /* sa_mask */
-        act[24..32].copy_from_slice(&0x8001234u64.to_le_bytes());  /* restorer */
+        act[16..24].copy_from_slice(&0x8001234u64.to_le_bytes());  /* restorer */
+        act[24..32].copy_from_slice(&(1u64 << 4).to_le_bytes());   /* sa_mask */
         let a = answer(13, &[6, 0x4000, 0, 8, 0, 0], &fds(), &mut ledger(),
                        &mut sig, &act);
         assert!(matches!(a, Answer::Reply(0, STATUS_OK)), "handler: {:?}", a);
