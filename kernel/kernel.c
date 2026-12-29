@@ -580,9 +580,11 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_phys) {
                                  (unsigned)apic_id);
             if (boot_application_processors(apic_id)) ap_online++;
         }
-        if (ap_total == 0) {
-            /* No MADT list, or no non-BSP CPU in it: keep the old single-AP
-             * fallback so a MADT-less machine can still try Core 1. */
+        if (ap_total == 0 && madt_cpus == 0) {
+            /* No MADT CPU list at all: keep the old single-AP fallback so a
+             * MADT-less machine can still try Core 1. A MADT that lists only
+             * the BSP means the machine has one CPU (for example QEMU
+             * -smp 1), so there is no AP to probe and no timeout to wait for. */
             uint8_t fallback_apic_id = smp_pick_ap_apic_id();
             ap_total = 1;
             kernel_serial_printf("[SMP] AP target APIC id %u (fallback)\n",
