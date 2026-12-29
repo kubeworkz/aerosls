@@ -12,6 +12,13 @@
 # and removes the temporary binaries on exit; nothing is committed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# GUARD-KIND: runtime (needs Docker, make, cargo, readelf, python3 and QEMU).
+if [ ! -f tests/linux_exec_probe_check.sh ] || \
+   [ ! -f user/sidecar/src/e7_exec_probe.rs ] || \
+   [ ! -f user/sidecar/fixtures/e7_exec_probe.flat ]; then
+    echo "ABORT: the exec probe sources are not in this tree." >&2
+    exit 2
+fi
 
 LOG="${MUSL_PROBE_LOG:-/tmp/linux_exec_musl_probe_boot.log}"
 WORK="$(mktemp -d /tmp/aerosls-musl-probe.XXXXXX)"
@@ -160,7 +167,7 @@ if [ "$status" -ne 0 ]; then
 fi
 
 for marker in MUSL-HELLO-OK E7STD-INTERP-OK E7STD-MAIN-OK E7STD-WAIT-OK E7EX-OK; do
-    if ! tr -d '\r' < "$LOG" | grep -aqF "$marker"; then
+    if ! tr -d '\r' < "$LOG" | grep -aqFx "$marker"; then
         echo "FAIL: $marker is missing from $LOG" >&2
         exit 1
     fi

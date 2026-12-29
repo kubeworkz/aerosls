@@ -136,10 +136,13 @@ fi
 
 [ "$src_fails" -eq 0 ] || { echo "linux_abi_rows_probe_check: $src_fails source failure(s)"; exit 1; }
 
-[ -f sls_operating_system.iso ] || {
-    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+. tests/live_iso.inc || {
+    echo "ABORT: tests/live_iso.inc missing — cannot refresh sls_operating_system.iso." >&2
     exit 2
 }
+ensure_fresh_iso "$(pwd)"
+_iso_rc=$?
+[ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
     echo "ABORT: qemu-system-x86_64 not found — the live half cannot run here." >&2
     exit 2

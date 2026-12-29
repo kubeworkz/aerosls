@@ -55,6 +55,31 @@
  */
 int boot_application_processors(uint8_t target_apic_id);
 
+/* Per-target AP startup handshake helpers. The BSP resets the handshake for
+ * each target and waits for that exact APIC ID; an AP signals completion
+ * with its own APIC ID. The marker is ID + 1 so APIC ID 0 is nonzero. */
+uint32_t smp_ap_start_marker(uint8_t apic_id);
+void smp_ap_begin_start(void);
+void smp_ap_complete_start(uint8_t apic_id);
+int smp_ap_start_done(uint8_t target_apic_id);
+
+/* Claim the single AP service-loop leader role. Returns 1 only for the first
+ * AP that calls it; every later AP returns 0 and stays idle. */
+int smp_ap_claim_service_leader(void);
+
+/* Test-only: reset the handshake, leader and AP-online state so a host test
+ * can run several bring-up scenarios in one process. */
+void smp_reset_for_test(void);
+
+/* Record the BSP's local APIC ID from the LAPIC ID register. Call once on
+ * the BSP before SMP use. smp_on_bsp() compares against this recorded value,
+ * so a BSP whose firmware-assigned APIC id is not 0 is still the BSP. */
+void smp_init_bsp_apic_id(void);
+uint8_t smp_bsp_apic_id(void);
+
+/* Pick an APIC id for Core 1 that differs from the recorded BSP id. */
+uint8_t smp_pick_ap_apic_id(void);
+
 /* Whether an AP is currently running its service loop. Read live rather
  * than latched at boot, so a genuinely slow AP that answers after the
  * timeout still takes the work back and the BSP stops duplicating it. */

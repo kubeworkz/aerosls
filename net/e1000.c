@@ -70,7 +70,9 @@ static void mtrr_set_uc(uint64_t base, uint64_t size) {
  */
 struct E1000Nic {
     uint64_t mmio_base;
-    uint8_t  pci_slot;      /* for PCI config writes */
+    uint8_t  pci_bus;       /* full PCI address for config writes */
+    uint8_t  pci_slot;
+    uint8_t  pci_func;
     uint8_t  present;       /* 0 until e1000_nic_bind() has run on this slot */
     uint8_t  roles;         /* bitmask of NicRole -- one NIC may hold both */
     MACAddr  mac;           /* this interface's own, from its EEPROM */
@@ -100,17 +102,25 @@ static int e1000_streq(const char* a, const char* b) {
     return *a == *b;
 }
 
-void e1000_nic_bind(int idx, uint64_t mmio_base, uint8_t pci_slot,
-                    uint8_t roles, const MACAddr* mac) {
+static void e1000_nic_bind_full(int idx, uint64_t mmio_base, uint8_t pci_bus,
+                                uint8_t pci_slot, uint8_t pci_func,
+                                uint8_t roles, const MACAddr* mac) {
     if (idx < 0 || idx >= E1000_MAX_NICS) return;
     struct E1000Nic* n = &e1000_nics[idx];
     n->mmio_base = mmio_base;
+    n->pci_bus   = pci_bus;
     n->pci_slot  = pci_slot;
+    n->pci_func  = pci_func;
     n->roles     = roles;
     n->tx_tail   = 0;
     n->rx_tail   = E1000_RING_SIZE - 1;
     if (mac) n->mac = *mac;
     n->present   = 1;
+}
+
+void e1000_nic_bind(int idx, uint64_t mmio_base, uint8_t pci_slot,
+                    uint8_t roles, const MACAddr* mac) {
+    e1000_nic_bind_full(idx, mmio_base, 0, pci_slot, 0, roles, mac);
 }
 
 int e1000_nic_count(void) {
@@ -119,11 +129,18 @@ int e1000_nic_count(void) {
     return c;
 }
 
-int e1000_nic_idx_for_slot(uint8_t pci_slot) {
+int e1000_nic_idx_for_pci(uint8_t pci_bus, uint8_t pci_slot, uint8_t pci_func) {
     for (int i = 0; i < E1000_MAX_NICS; i++)
-        if (e1000_nics[i].present && e1000_nics[i].pci_slot == pci_slot)
+        if (e1000_nics[i].present &&
+            e1000_nics[i].pci_bus == pci_bus &&
+            e1000_nics[i].pci_slot == pci_slot &&
+            e1000_nics[i].pci_func == pci_func)
             return i;
     return -1;
+}
+
+int e1000_nic_idx_for_slot(uint8_t pci_slot) {
+    return e1000_nic_idx_for_pci(0, pci_slot, 0);
 }
 
 const MACAddr* e1000_nic_mac(int idx) {
@@ -147,7 +164,9 @@ void e1000_nics_reset_for_test(void) {
         n->present   = 0;
         n->roles     = (uint8_t)NIC_ROLE_NONE;
         n->mmio_base = 0;
+        n->pci_bus   = 0;
         n->pci_slot  = 0;
+        n->pci_func  = 0;
         n->tx_tail   = 0;
         n->rx_tail   = E1000_RING_SIZE - 1;
         for (int b = 0; b < 6; b++) n->mac.b[b] = 0;
@@ -276,19 +295,20 @@ static inline uint32_t mmio_read32(uint64_t addr) {
     return v;
 }
 
-void e1000_init(int idx, uint64_t mmio_base, uint8_t pci_slot, uint8_t roles) {
+void e1000_init_pci(int idx, uint64_t mmio_base, uint8_t pci_bus,
+                    uint8_t pci_slot, uint8_t pci_func, uint8_t roles) {
     if (idx < 0 || idx >= E1000_MAX_NICS) return;
     struct E1000Nic* n = &e1000_nics[idx];
-    e1000_nic_bind(idx, mmio_base, pci_slot, roles, 0);
+    e1000_nic_bind_full(idx, mmio_base, pci_bus, pci_slot, pci_func, roles, 0);
 
     // Enable PCI Memory Space (bit 1) and Bus Master (bit 2) for this NIC.
-    // Using the dynamically detected slot so the same binary works on any hardware.
+    // Using the dynamically detected address so the same binary works on any hardware.
     {
         extern uint32_t pci_read_config(uint8_t, uint8_t, uint8_t, uint8_t);
         extern void pci_write_config(uint8_t, uint8_t, uint8_t, uint8_t, uint32_t);
-        uint32_t cmd = pci_read_config(0, pci_slot, 0, 0x04);
+        uint32_t cmd = pci_read_config(pci_bus, pci_slot, pci_func, 0x04);
         cmd |= (1U << 1) | (1U << 2);
-        pci_write_config(0, pci_slot, 0, 0x04, cmd);
+        pci_write_config(pci_bus, pci_slot, pci_func, 0x04, cmd);
     }
 
     // Mark the MMIO BAR0 region as uncacheable via MTRR.
@@ -375,6 +395,10 @@ void e1000_init(int idx, uint64_t mmio_base, uint8_t pci_slot, uint8_t roles) {
     *nic_reg(n, E1000_REG_RCTL)  = E1000_RCTL_EN | E1000_RCTL_BAM | (1U<<3) | (1U<<4);
 }
 
+void e1000_init(int idx, uint64_t mmio_base, uint8_t pci_slot, uint8_t roles) {
+    e1000_init_pci(idx, mmio_base, 0, pci_slot, 0, roles);
+}
+
 uint8_t e1000_nic_roles(int idx) {
     if (idx < 0 || idx >= E1000_MAX_NICS) return (uint8_t)NIC_ROLE_NONE;
     return e1000_nics[idx].roles;
@@ -389,10 +413,11 @@ uint8_t e1000_nic_roles(int idx) {
  * every register from reset on. kernel/kernel.c calls this after role
  * assignment (grub passes nic0=both nic1=none; enumeration order is the
  * fallback) instead of e1000_init() for role-less NICs. */
-void e1000_driver_handoff(int idx, uint64_t mmio_base, uint8_t pci_slot) {
+void e1000_driver_handoff_pci(int idx, uint64_t mmio_base, uint8_t pci_bus,
+                              uint8_t pci_slot, uint8_t pci_func) {
     if (idx < 0 || idx >= E1000_MAX_NICS) return;
-    struct E1000Nic* n = &e1000_nics[idx];
-    e1000_nic_bind(idx, mmio_base, pci_slot, (uint8_t)NIC_ROLE_NONE, 0);
+    e1000_nic_bind_full(idx, mmio_base, pci_bus, pci_slot, pci_func,
+                        (uint8_t)NIC_ROLE_NONE, 0);
 
     /* Enable PCI Memory Space (bit 1) and Bus Master (bit 2) so the user
      * driver's DMA works — the same pair e1000_init() sets for the
@@ -401,9 +426,9 @@ void e1000_driver_handoff(int idx, uint64_t mmio_base, uint8_t pci_slot) {
     {
         extern uint32_t pci_read_config(uint8_t, uint8_t, uint8_t, uint8_t);
         extern void pci_write_config(uint8_t, uint8_t, uint8_t, uint8_t, uint32_t);
-        uint32_t cmd = pci_read_config(0, pci_slot, 0, 0x04);
+        uint32_t cmd = pci_read_config(pci_bus, pci_slot, pci_func, 0x04);
         cmd |= (1U << 1) | (1U << 2);
-        pci_write_config(0, pci_slot, 0, 0x04, cmd);
+        pci_write_config(pci_bus, pci_slot, pci_func, 0x04, cmd);
     }
 
     /* Same uncacheable marking e1000_init() applies — device MMIO must not
@@ -413,6 +438,10 @@ void e1000_driver_handoff(int idx, uint64_t mmio_base, uint8_t pci_slot) {
     kernel_serial_printf(
         "[E1000] nic%d MMIO 0x%llx handed to user driver (role: none)\n",
         idx, (unsigned long long)mmio_base);
+}
+
+void e1000_driver_handoff(int idx, uint64_t mmio_base, uint8_t pci_slot) {
+    e1000_driver_handoff_pci(idx, mmio_base, 0, pci_slot, 0);
 }
 
 void e1000_transmit(NicRole role, void* physical_buffer, uint16_t size) {

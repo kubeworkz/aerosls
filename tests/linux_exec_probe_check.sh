@@ -23,6 +23,12 @@
 # GUARD-KIND: runtime (needs the built ISO + QEMU + a serial pipe).
 set -u
 cd "$(dirname "$0")/.." || exit 1
+if [ ! -f user/sidecar/src/e7_exec_probe.rs ] || \
+   [ ! -f user/sidecar/fixtures/e7_exec_probe.flat ] || \
+   [ ! -f user/sidecar/fixtures/e7_exec_stage.elf ]; then
+    echo "ABORT: the exec probe sources are not in this tree." >&2
+    exit 2
+fi
 
 src_fails=0
 sok()  { echo "ok:   $1"; }
@@ -219,10 +225,13 @@ done
 
 [ "$src_fails" -eq 0 ] || { echo "linux_exec_probe_check: $src_fails source failure(s)"; exit 1; }
 
-[ -f sls_operating_system.iso ] || {
-    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+. tests/live_iso.inc || {
+    echo "ABORT: tests/live_iso.inc missing — cannot refresh sls_operating_system.iso." >&2
     exit 2
 }
+ensure_fresh_iso "$(pwd)"
+_iso_rc=$?
+[ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
     echo "ABORT: qemu-system-x86_64 not found." >&2
     exit 2
@@ -265,14 +274,18 @@ trap 'cleanup; exit 1' TERM INT
 
 saw=0
 for _ in $(seq 1 300); do
-    if grep -aqF 'E7EX-OK' "$LOG" 2>/dev/null; then saw=1; break; fi
+    # Wait for the raw guest line, not just the sidecar's write-ok excerpt:
+    # the excerpt appears before exit_group, but the console pump can flush
+    # the guest's own E7EX-OK line after TORE.  Stopping on the excerpt left
+    # marker_lines('E7EX-OK') empty and broke the ordering checks.
+    if tr -d '\r' < "$LOG" 2>/dev/null | grep -aqFx 'E7EX-OK'; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
 # Wait briefly for the exiting probe's address-space teardown line.
+# Anchor on the first E7EX-OK line (the sidecar write-ok log, which
+# precedes exit_group); the raw console echo can flush after TORE.
 for _ in $(seq 1 10); do
-    # Anchor on the first E7EX-OK line (the sidecar write-ok log, which
-    # precedes exit_group); the raw console echo can flush after TORE.
     l8w=$(grep -anF 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
     if [ -n "$l8w" ] && sed -n "$((l8w + 1)),\$p" "$LOG" 2>/dev/null | \
        tr -d '\r' | grep -aoE 'destroyed: [0-9]+' | sed 's/destroyed: //' | \
@@ -472,7 +485,8 @@ else
     bad "stress child teardown freed shared heap frames or did not run (small TORE lines=$stress_small)"
 fi
 parent_tore_max=0
-l8t=$(grep -anF 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
+l8t=$(grep -anF '|E7EX-OK.|' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
+[ -n "$l8t" ] || l8t=$(grep -anF 'E7EX-OK' "$LOG" 2>/dev/null | head -n1 | cut -d: -f1)
 if [ -n "$l8t" ]; then
     for n in $(sed -n "$((l8t + 1)),\$p" "$LOG" | tr -d '\r' | \
                grep -aoE '\[TORE\] address space 0x[0-9a-f]+ destroyed: [0-9]+' | \

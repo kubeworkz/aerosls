@@ -137,18 +137,31 @@ CATPID=""
 # sidecar_stamp_check, which runs later in run_checks.sh) untouched.
 FLAT_DIR=user/target/x86_64-unknown-none/release
 FLAT_BACKUP="$W/flat_backup"
+FLAT_ORIGINAL="$W/flat_original"
 backup_flat() {
     mkdir -p "$FLAT_BACKUP"
+    : > "$FLAT_ORIGINAL"
     if [ -d "$FLAT_DIR" ]; then
         for f in "$FLAT_DIR"/*.bin; do
-            [ -e "$f" ] && cp -p "$f" "$FLAT_BACKUP/"
+            [ -e "$f" ] || continue
+            basename "$f" >> "$FLAT_ORIGINAL"
+            cp -p "$f" "$FLAT_BACKUP/"
         done
     fi
 }
 restore_flat() {
-    [ -d "$FLAT_BACKUP" ] || return 0
+    [ -f "$FLAT_ORIGINAL" ] || return 0
+    if [ -d "$FLAT_DIR" ]; then
+        for f in "$FLAT_DIR"/*.bin; do
+            [ -e "$f" ] || continue
+            if ! grep -qxF "$(basename "$f")" "$FLAT_ORIGINAL"; then
+                rm -f "$f"
+            fi
+        done
+    fi
     for f in "$FLAT_BACKUP"/*.bin; do
-        [ -e "$f" ] && cp -p "$f" "$FLAT_DIR/"
+        [ -e "$f" ] || continue
+        cp -p "$f" "$FLAT_DIR/"
     done
 }
 cleanup() {

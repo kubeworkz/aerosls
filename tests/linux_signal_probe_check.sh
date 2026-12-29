@@ -149,10 +149,13 @@ else
     bad "the fixture's no-handler refusal is not the shape this check measures: the 15 must come first, expect -22, and carry both its marker and MARKER 412"
 fi
 
-[ -f sls_operating_system.iso ] || {
-    echo "ABORT: sls_operating_system.iso not found — run 'make x86-iso' first." >&2
+. tests/live_iso.inc || {
+    echo "ABORT: tests/live_iso.inc missing — cannot refresh sls_operating_system.iso." >&2
     exit 2
 }
+ensure_fresh_iso "$(pwd)"
+_iso_rc=$?
+[ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 
 echo "── live half (boot) ───────────────────────────────────────────"
 W="$(mktemp -d)"
