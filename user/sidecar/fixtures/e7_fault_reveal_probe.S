@@ -61,9 +61,9 @@ _start:
     lea     .Lhandler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $4, 8(%rsp)             /* SA_SIGINFO                    */
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     %rsp, %rsi
     mov     $11, %edi
     xor     %edx, %edx

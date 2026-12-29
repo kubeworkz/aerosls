@@ -184,9 +184,9 @@ _start:
     lea     .Lchld_handler(%rip), %rax
     mov     %rax, 16(%rsp)
     movq    $0, 24(%rsp)             /* sa_flags */
-    movq    $0, 32(%rsp)             /* sa_mask */
     lea     .Lchld_restorer(%rip), %rax
-    mov     %rax, 40(%rsp)           /* sa_restorer */
+    mov     %rax, 32(%rsp)           /* sa_restorer */
+    movq    $0, 40(%rsp)             /* sa_mask */
     mov     $13, %eax                /* rt_sigaction(SIGCHLD, act, NULL, 8) */
     mov     $17, %edi
     lea     16(%rsp), %rsi
@@ -238,9 +238,9 @@ _start:
     lea     .Lchld_futex_handler(%rip), %rax
     mov     %rax, 16(%rsp)
     movq    $0, 24(%rsp)
-    movq    $0, 32(%rsp)
     lea     .Lchld_futex_restorer(%rip), %rax
-    mov     %rax, 40(%rsp)
+    mov     %rax, 32(%rsp)           /* sa_restorer */
+    movq    $0, 40(%rsp)             /* sa_mask */
     mov     $13, %eax                /* rt_sigaction(SIGCHLD, act, NULL, 8) */
     mov     $17, %edi
     lea     16(%rsp), %rsi

@@ -73,14 +73,14 @@ _start:
     movq    $0, 16(%r12)
 
     /* rt_sigaction(11, act, NULL, 8): SA_SIGINFO, a real restorer, no mask.
-     * The 32-byte word order is this tree's: handler, flags, mask, restorer. */
+     * x86-64 UAPI word order: handler, flags, restorer, mask. */
     sub     $64, %rsp
     lea     .Lhandler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $4, 8(%rsp)             /* SA_SIGINFO                 */
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     %rsp, %rsi
     mov     $11, %edi
     xor     %edx, %edx

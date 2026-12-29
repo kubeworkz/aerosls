@@ -92,15 +92,15 @@ _start:
 
     /* rt_sigaction(11, act, NULL, 8): SA_SIGINFO, a real restorer (the
      * kernel refuses a delivery it cannot return from), no extra mask. The
-     * 32-byte struct's word order is this tree's wire order, shared with the
-     * sidecar: handler, flags, mask, restorer. */
+     * 32-byte struct's word order is x86-64 UAPI: handler, flags, restorer,
+     * mask. */
     sub     $64, %rsp
     lea     .Lhandler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $4, 8(%rsp)             /* SA_SIGINFO                 */
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     %rsp, %rsi
     mov     $11, %edi
     xor     %edx, %edx

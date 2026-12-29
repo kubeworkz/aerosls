@@ -535,12 +535,12 @@ _start:
     lea     .Lhandler(%rip), %rax
     mov     %rax, 0(%rsp)       /* sa_handler                        */
     movq    $0, 8(%rsp)         /* sa_flags: no SA_SIGINFO needed    */
-    movq    $0, 16(%rsp)        /* sa_mask                           */
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)      /* sa_restorer: NONZERO — the kernel
+    mov     %rax, 16(%rsp)      /* sa_restorer: NONZERO — the kernel
                                  * refuses a delivery it cannot return
                                  * from, so a zero here would be a
                                  * refusal, not a delivery            */
+    movq    $0, 24(%rsp)        /* sa_mask                           */
     mov     %rsp, %rsi
     mov     $10, %edi           /* SIGUSR1                           */
     xor     %edx, %edx          /* oldact = NULL                     */
@@ -647,9 +647,9 @@ _start:
     lea     .Lxkill_handler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $0, 8(%rsp)
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     $12, %edi
     lea     (%rsp), %rsi
     xor     %edx, %edx
@@ -726,9 +726,9 @@ _start:
     lea     .Lsib_handler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $0, 8(%rsp)
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     $14, %edi                 /* SIGALRM */
     lea     (%rsp), %rsi
     xor     %edx, %edx
@@ -794,9 +794,9 @@ _start:
     lea     .Lgrp_handler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $0, 8(%rsp)
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     $14, %edi
     lea     (%rsp), %rsi
     xor     %edx, %edx
@@ -877,9 +877,9 @@ _start:
     lea     .Lrtq_handler(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $4, 8(%rsp)               /* SA_SIGINFO */
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     $32, %edi
     lea     (%rsp), %rsi
     xor     %edx, %edx
@@ -1303,9 +1303,9 @@ _start:
     lea     .Lstdq_inner(%rip), %rax
     mov     %rax, 0(%rsp)
     movq    $4, 8(%rsp)               /* SA_SIGINFO */
-    movq    $0, 16(%rsp)
     lea     .Lrestorer(%rip), %rax
-    mov     %rax, 24(%rsp)
+    mov     %rax, 16(%rsp)           /* sa_restorer */
+    movq    $0, 24(%rsp)             /* sa_mask */
     mov     $10, %edi
     lea     (%rsp), %rsi
     xor     %edx, %edx
