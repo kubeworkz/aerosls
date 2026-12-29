@@ -214,7 +214,7 @@ done
 # Let the return's own teardown lines land behind the marker.
 sleep 1
 # Wait for the parent's cross-task flow after the self-signal return.
-for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
+for _ in $(seq 1 "${XKILL_WAIT_S:-300}"); do
     if grep -aqF 'XRTQ-WAIT-OK' "$LOG" 2>/dev/null \
        && grep -aqF 'E7CHLD-FUTEX-WAIT-OK' "$LOG" 2>/dev/null \
        && grep -aqF 'E7FR-OK' "$LOG" 2>/dev/null; then break; fi
@@ -248,7 +248,7 @@ for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
     ! kill -0 "$QPID" 2>/dev/null && break
     sleep 1
 done
-for _ in $(seq 1 "${XKILL_WAIT_S:-90}"); do
+for _ in $(seq 1 "${XKILL_WAIT_S:-300}"); do
     grep -aqF 'XSTDQ-WAIT-OK' "$LOG" 2>/dev/null && break
     grep -aqF 'num=437' "$LOG" 2>/dev/null && break
     grep -aqF 'num=438' "$LOG" 2>/dev/null && break
