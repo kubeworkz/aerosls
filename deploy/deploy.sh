@@ -15,7 +15,8 @@
 # checkout, where pm2 manages the live service (confirmed with Dave --
 # local dev is unaffected, `make x86-run` there is unchanged). Since
 # 2026-09-11 that service is the 4-node cluster, pm2 app `run-cluster`
-# (`./run-cluster.sh --nodes 4`, node i on localhost:3000+i); the old
+# (defined in deploy/ecosystem.config.cjs as
+# `./run-cluster.sh --nodes 4 --force`, node i on localhost:3000+i); the old
 # single-kernel pm2 app `aerosls-kernel` has been stopped since 2026-07-31.
 #
 # Assumes the kernel's build dependencies (../qemu) are checked out as
@@ -30,6 +31,9 @@ set -u
 # stopped app starts a lone kernel that cannot bind 3001 (node 1 holds it),
 # so the health wait below fails and the cluster keeps serving the old build.
 PM2_APP_NAME="${PM2_APP_NAME:-run-cluster}"
+# The process definition lives in the repo so a fresh server or a reset pm2
+# process list starts with the same command and arguments as the live service.
+PM2_CONFIG="${PM2_CONFIG:-deploy/ecosystem.config.cjs}"
 # Hits the kernel directly, not through nginx/Cloudflare -- this script is
 # verifying the KERNEL came up correctly, not the whole public chain, which
 # has its own separate failure modes this isn't trying to catch.
@@ -309,9 +313,9 @@ try: print(json.load(sys.stdin).get("uptime_ticks",""))
 except Exception: print("")' 2>/dev/null)"
 echo "[deploy]   pre-restart listener pid: ${OLD_PID:-<none>}, kernel uptime_ticks: ${OLD_UPTIME:-<none>}"
 
-echo "[deploy] Restarting pm2 process '$PM2_APP_NAME'..."
-if ! pm2 restart "$PM2_APP_NAME"; then
-    echo "[deploy] FAILED: pm2 restart failed. Check 'pm2 list' -- is PM2_APP_NAME=$PM2_APP_NAME the right process name?"
+echo "[deploy] Starting or restarting pm2 process '$PM2_APP_NAME' from $PM2_CONFIG..."
+if ! pm2 startOrRestart "$PM2_CONFIG" --only "$PM2_APP_NAME"; then
+    echo "[deploy] FAILED: pm2 startOrRestart failed. Check 'pm2 list' and $PM2_CONFIG -- does it define PM2_APP_NAME=$PM2_APP_NAME?"
     exit 1
 fi
 
@@ -388,6 +392,14 @@ if ! bash tests/webapp_served_check.sh --url "$SERVED_BASE"; then
     echo "         drifts from kernel/webapp_bundle.c -- investigate before trusting"
     echo "         this deploy. This is the served-side half of the 2026-08-18"
     echo "         incident: a webapp that exists nowhere in the repo."
+    exit 1
+fi
+
+# Persist the process list so `pm2 resurrect` after a reboot or a reset pm2
+# daemon restores the same command and arguments defined in PM2_CONFIG.
+if ! pm2 save; then
+    echo "[deploy] FAILED: pm2 save failed. The new kernel is running and healthy,"
+    echo "         but the pm2 process list was not persisted for a reboot or resurrect."
     exit 1
 fi
 
