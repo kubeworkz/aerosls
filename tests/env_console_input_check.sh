@@ -32,17 +32,15 @@
 # GUARD-KIND: runtime (needs the built ISO + QEMU).
 #
 # Teeth: tests/env_console_input_check_smoke.sh — a fixture with an applet
-# missing must fail the source half, ECI_TOOTH=no-unescape must fail the
-# live cases, and the unmodified guard must pass on the real boot.
+# missing must fail the source half, a real ISO built with the old json_str()
+# route must fail the live cases, and the unmodified guard must pass on the
+# real boot.
 #
 # Env knobs:
 #   ECI_ISO         path to the ISO (default sls_operating_system.iso)
 #   ECI_BOOT_ENTRY  1-based grub menu position (default 3 = unified)
 #   ECI_WINDOW_S    boot wait seconds (default 180)
 #   ECI_CASE_WAIT_S seconds to wait for one case's output (default 25)
-#   ECI_TOOTH       smokes only: no-unescape — send the raw JSON escape text
-#                   (as the old json_str() path delivered it) instead of the
-#                   decoded command, so the live cases must go red.
 #
 # Exit: 0 pass, 1 fail, 2 abort on missing prerequisite.
 set -u
@@ -257,18 +255,10 @@ wait_out() {
     return 1
 }
 send() {
-    if [ "${ECI_TOOTH:-}" = "no-unescape" ]; then
-        python3 - "$1" > "$W/body.json" <<'PY'
-import json, sys
-raw = json.dumps(sys.argv[1])[1:-1]
-print(json.dumps({"input": raw}))
-PY
-    else
-        python3 - "$1" > "$W/body.json" <<'PY'
+    python3 - "$1" > "$W/body.json" <<'PY'
 import json, sys
 print(json.dumps({"input": sys.argv[1]}))
 PY
-    fi
     local t
     for t in $(seq 1 20); do
         api "$W/s.json" -X POST -d "$(cat "$W/body.json")" \
@@ -319,9 +309,7 @@ run_case "JSON printf escapes through grep" "printf 'aa\nbb\ncc\n' | grep bb" "b
 run_case "JSON double quotes through sed" "printf 'foo foo\n' | sed \"s/foo/BAR/g\"" "BAR BAR"
 run_case "JSON awk fields" "printf '7 5\n' | awk '{print \$1*\$2}'" "35"
 run_case "JSON escaped quote and backslash" 'printf "%s\n" "q\"b\\s"' 'q"b\s'
-run_case "sort applet" "printf 'c\na\nb\n' | sort" "a
-b
-c"
+run_case "sort applet" "printf 'c\na\nb\n' | sort | tr '\n' ','" "a,b,c,"
 run_case "cut applet" "printf 'x:y:z\n' | cut -d: -f2" "y"
 run_case "tr applet" "printf 'abc\n' | tr a-z A-Z" "ABC"
 run_case "uniq applet" "printf 'a\na\nb\n' | uniq -c" "2 a"
