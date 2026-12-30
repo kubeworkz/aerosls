@@ -123,7 +123,7 @@ futex_ops="$(printf '%s\n' "$futex_lines" | sed -n 's/^futex([^,]*, \([^,]*\),.*
 [ "$futex_ops" = "$futex_expected" ] \
     && ok "only the measured private futex operations are present" \
     || bad "futex ops are '$futex_ops', expected '$futex_expected'"
-if printf '%s\n' "$futex_lines" | grep -q 'tv_nsec='; then
+if grep -q 'tv_nsec=' <<< "$futex_lines"; then
     rel_bad="$(printf '%s\n' "$futex_lines" | grep 'tv_nsec=' | grep -Evc 'tv_sec=[0-9]+, tv_nsec=[0-9]+' || true)"
     [ "${rel_bad:-1}" = 0 ] \
         && ok "observed futex timeouts are relative timespecs" \
@@ -131,7 +131,7 @@ if printf '%s\n' "$futex_lines" | grep -q 'tv_nsec='; then
 else
     ok "no relative futex timeout was exercised in this run (one-run shape)"
 fi
-printf '%s\n' "$futex_lines" | grep -q 'NULL' \
+grep -q 'NULL' <<< "$futex_lines" \
     && ok "a NULL (forever) futex timeout is recorded" \
     || bad "no NULL futex timeout is recorded"
 
@@ -158,10 +158,10 @@ if printf '%s\n' "$openat_lines" | grep -v 'AT_FDCWD' >/dev/null; then
 else
     ok "every openat row uses AT_FDCWD"
 fi
-printf '%s\n' "$openat_lines" | grep -q 'openat(AT_FDCWD, "in\.bin", O_RDONLY|O_CLOEXEC' \
+grep -q 'openat(AT_FDCWD, "in\.bin", O_RDONLY|O_CLOEXEC' <<< "$openat_lines" \
     && ok "the fixture opens its input O_RDONLY|O_CLOEXEC" \
     || bad "the fixture's input openat shape is missing"
-printf '%s\n' "$openat_lines" | grep -q 'openat(AT_FDCWD, "out\.bin", O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC' \
+grep -q 'openat(AT_FDCWD, "out\.bin", O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC' <<< "$openat_lines" \
     && ok "the fixture creates its output O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC" \
     || bad "the fixture's output openat shape is missing"
 
@@ -176,7 +176,7 @@ sig_install_count="$(printf '%s\n' "$sig_install_lines" | grep -c '^rt_sigaction
 [ "${sig_install_count:-0}" -ge 1 ] \
     && ok "handler installs are recorded ($sig_install_count)" \
     || bad "no handler install row is recorded"
-printf '%s\n' "$sig_lines" | grep -q 'NULL, {sa_handler=' \
+grep -q 'NULL, {sa_handler=' <<< "$sig_lines" \
     && ok "an rt_sigaction query row is recorded" \
     || bad "no rt_sigaction query row is recorded"
 if printf '%s\n' "$sig_install_lines" | grep -vF 'sa_flags=SA_RESTORER|SA_ONSTACK|SA_RESTART|SA_SIGINFO, sa_restorer=0x' >/dev/null; then
