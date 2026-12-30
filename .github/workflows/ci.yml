@@ -945,10 +945,11 @@ jobs:
           # a failure instead of an owed runtime skip. busybox_applets_check.sh
           # is named for the same reason: its live half needs QEMU and the
           # bare-metal toolchain, both present in this job, so an abort here is
-          # a broken setup, not an owed live cluster. deploy.sh leaves
-          # REQUIRE_RUNTIME unset, so its runtime skips keep their deploy-gate
-          # meaning.
-          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh busybox_applets_check.sh
+          # a broken setup, not an owed live cluster. env_console_input_check.sh
+          # is named for the same reason: its live half needs the built ISO and
+          # QEMU, both present in this job. deploy.sh leaves REQUIRE_RUNTIME
+          # unset, so its runtime skips keep their deploy-gate meaning.
+          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh busybox_applets_check.sh env_console_input_check.sh
         run: bash tests/run_checks.sh --require-all
         working-directory: aerosls2
 
