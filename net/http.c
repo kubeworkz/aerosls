@@ -676,6 +676,95 @@ static int json_str(const char* json, const char* key, char* out, int max) {
     return n;
 }
 
+// Four hex digits of a JSON \uXXXX escape, or -1 when any is not hex.
+static int json_hex4(const char* p) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i];
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return -1;
+        v = (v << 4) | d;
+    }
+    return v;
+}
+
+// Extract "key": "value" and decode JSON string escapes. json_str() above
+// copies raw bytes until the next literal quote, so a body from a real JSON
+// encoder (\" for a quote, \\ for a backslash, \n / \t / \r, \uXXXX) was
+// truncated at an escaped quote and left doubled backslashes. The
+// environment-console input route uses this variant so the command text
+// reaches BusyBox ash byte-for-byte as the client wrote it.
+static int json_str_unescape(const char* json, const char* key, char* out, int max) {
+    char srch[128]; int si = 0;
+    srch[si++] = '"';
+    for (int i = 0; key[i] && si < 120; i++) srch[si++] = key[i];
+    srch[si++] = '"'; srch[si++] = ':'; srch[si] = '\0';
+    const char* p = str_find(json, srch);
+    if (!p) return 0;
+    p += si;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return 0;
+    p++;
+    int n = 0;
+    while (*p && *p != '"' && n < max - 1) {
+        unsigned char c = (unsigned char)*p++;
+        if (c != '\\') { out[n++] = (char)c; continue; }
+        if (!*p) break;
+        char e = *p++;
+        switch (e) {
+        case '"':  out[n++] = '"';  break;
+        case '\\': out[n++] = '\\'; break;
+        case '/':  out[n++] = '/';  break;
+        case 'b':  out[n++] = '\b'; break;
+        case 'f':  out[n++] = '\f'; break;
+        case 'n':  out[n++] = '\n'; break;
+        case 'r':  out[n++] = '\r'; break;
+        case 't':  out[n++] = '\t'; break;
+        case 'u': {
+            int cp = json_hex4(p);
+            if (cp < 0) { out[n++] = 'u'; break; }
+            p += 4;
+            if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
+                int lo = json_hex4(p + 2);
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    p += 6;
+                }
+            }
+            if (cp < 0x80) {
+                if (n < max - 1) out[n++] = (char)cp;
+            } else if (cp < 0x800) {
+                if (n + 2 > max - 1) break;
+                out[n++] = (char)(0xC0 | (cp >> 6));
+                out[n++] = (char)(0x80 | (cp & 0x3F));
+            } else if (cp < 0x10000) {
+                if (n + 3 > max - 1) break;
+                out[n++] = (char)(0xE0 | (cp >> 12));
+                out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                out[n++] = (char)(0x80 | (cp & 0x3F));
+            } else if (cp <= 0x10FFFF) {
+                if (n + 4 > max - 1) break;
+                out[n++] = (char)(0xF0 | (cp >> 18));
+                out[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                out[n++] = (char)(0x80 | (cp & 0x3F));
+            }
+            break;
+        }
+        default:
+            // Invalid JSON escape: keep the backslash and the character.
+            if (n < max - 1) out[n++] = '\\';
+            if (n < max - 1) out[n++] = e;
+            break;
+        }
+    }
+    out[n] = '\0';
+    return n;
+}
+
 // Extract "key": N (integer) from a JSON string
 static int json_int(const char* json, const char* key) {
     char srch[128]; int si = 0;
@@ -3339,7 +3428,7 @@ static int api_partition_env_console_post(const char* body, char* buf, int max,
     }
     char input[512];
     input[0] = '\0';
-    json_str(body, "input", input, (int)sizeof(input));
+    json_str_unescape(body, "input", input, (int)sizeof(input));
 
     int queued = env_console_write(partition, env_id,
                                    (const uint8_t*)input,

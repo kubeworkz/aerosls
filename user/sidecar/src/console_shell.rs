@@ -38,6 +38,7 @@ pub const SHELL_NAME: &str = "busybox.sh.0";
 pub const APPLETS: &[&str] = &[
     "sh", "ash", "echo", "cat", "ls", "wc", "head", "tail", "seq",
     "printf", "true", "false",
+    "grep", "sed", "awk", "sort", "cut", "tr", "uniq", "tee",
 ];
 
 const IMAGE_VBASE: u64 = 0x4000_0000_0000; /* USER_PROC_CODE_BASE */
