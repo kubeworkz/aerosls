@@ -109,7 +109,7 @@
  *   0x94 u32 pi_word     the PI futex word: owner TID + WAITERS bit
  *   0x98 u32 od_start    parent: 1 requests the child's owner-death phase
  *   0x9c u32 od_ready    child: 1 after LOCK_PI, 2 on a bad result
- *   0xa0 u32 od_gate     child's 100 ms wait word before its exit(60)
+ *   0xa0 u32 od_gate     unused gate word (kept for the old wait slot)
  *   0xa4 u32 od_word     the PI word whose owner (the child) dies
  */
 
@@ -501,9 +501,9 @@ _start:
     je      .Lfail
     jmp     .Lod_ready_wait
 .Lod_ready:
-    /* The child owns od_word and is parked in a 100 ms wait on od_gate.
-     * LOCK_PI_PRIVATE parks here; the child's timeout fires, it exits(60),
-     * and the exit glue hands od_word to this waiter with OWNER_DIED set. */
+    /* The child owns od_word and waits for the kernel's FUTEX_WAITERS bit.
+     * LOCK_PI_PRIVATE sets that bit and parks here; the child then exits(60),
+     * and the exit glue hands od_word to this parked waiter with OWNER_DIED. */
     lea     0xa4(%r12), %rdi
     mov     $134, %esi                /* LOCK_PI_PRIVATE */
     xor     %edx, %edx
@@ -828,14 +828,14 @@ _start:
     jmp     .Lod_hold
 .Lod_locked:
     movl    $1, 0x9c(%r12)            /* od_ready = 1 */
-    movq    $0, 0x28(%r12)
-    movq    $100000000, 0x30(%r12)    /* 100 ms relative wait */
-    lea     0xa0(%r12), %rdi
-    mov     $128, %esi                /* WAIT_PRIVATE on od_gate */
-    xor     %edx, %edx
-    lea     0x28(%r12), %r10
-    mov     $202, %eax
-    syscall                           /* -ETIMEDOUT: gives the parent time to park */
+    /* Do not exit on a timer: wait until the parent's LOCK_PI has set the
+     * kernel's FUTEX_WAITERS bit in od_word. On this single CPU the parent
+     * cannot yield between setting that bit and parking, so seeing it here
+     * proves a waiter is parked and makes the owner-death handoff certain. */
+.Lod_wait_parked:
+    movl    0xa4(%r12), %eax
+    testl   $0x80000000, %eax         /* FUTEX_WAITERS must be visible */
+    jz      .Lod_wait_parked
     xor     %edi, %edi
     mov     $60, %eax                 /* exit(60): thread-local death */
     syscall
