@@ -459,19 +459,41 @@ fi
 # count cannot separate their restores. Tying the total to the witnessed
 # returns does: a refused 15 restored by mistake adds a restore with no
 # returning handler behind it, and still goes red.
-nrest="$(grep -acE '\[E7\] rt_sigreturn: restored rip ' "$LOG" 2>/dev/null)"
-sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$LOG" 2>/dev/null)"
-fr_ok="$(grep -acE '^E7FR-OK\r?$' "$LOG" 2>/dev/null)"
-chld_ok="$(grep -acE '^E7CHLD-HANDLER\r?$' "$LOG" 2>/dev/null)"
-chld_futex_ok="$(grep -acE '^E7CHLD-FUTEX-HANDLER\r?$' "$LOG" 2>/dev/null)"
-stdq_done="$(grep -acE '^XSTDQ-DONE-OK\r?$' "$LOG" 2>/dev/null)"
+#
+# Scope the count to ONE complete probe run. When the POSIX sidecar dies,
+# INIT respawns it and the new sidecar runs the whole probe suite again, so a
+# whole-log total can hold a restore whose post-return marker belongs to a run
+# cut in the middle (or a partial extra run). Pick the last complete run: from
+# its SIGRET-NOHAND-OK refusal write (the start of the signal flow) to its
+# final E7FR-OK fault-return marker. A refused-15 restore still appears as an
+# unmatched restore inside that run, so the defect check keeps its teeth.
+bounds="$(awk '
+  { line = $0; sub(/\r$/, "", line) }
+  /\|SIGRET-NOHAND-OK\.\|/ { s = NR }
+  line == "E7FR-OK" { if (s) { rs = s; re = NR } }
+  END { if (re) print rs, re }
+' "$LOG" 2>/dev/null)"
+RUNLOG="$W/run.log"
+if [ -n "$bounds" ]; then
+    rs="${bounds%% *}"
+    re="${bounds##* }"
+    sed -n "${rs},${re}p" "$LOG" > "$RUNLOG" 2>/dev/null
+else
+    cp "$LOG" "$RUNLOG" 2>/dev/null || : > "$RUNLOG"
+fi
+nrest="$(grep -acE '\[E7\] rt_sigreturn: restored rip ' "$RUNLOG" 2>/dev/null)"
+sigret_ok="$(grep -acE '^SIGRET-OK\r?$' "$RUNLOG" 2>/dev/null)"
+fr_ok="$(grep -acE '^E7FR-OK\r?$' "$RUNLOG" 2>/dev/null)"
+chld_ok="$(grep -acE '^E7CHLD-HANDLER\r?$' "$RUNLOG" 2>/dev/null)"
+chld_futex_ok="$(grep -acE '^E7CHLD-FUTEX-HANDLER\r?$' "$RUNLOG" 2>/dev/null)"
+stdq_done="$(grep -acE '^XSTDQ-DONE-OK\r?$' "$RUNLOG" 2>/dev/null)"
 nrest="${nrest:-0}"; sigret_ok="${sigret_ok:-0}"; fr_ok="${fr_ok:-0}"
 chld_ok="${chld_ok:-0}"; chld_futex_ok="${chld_futex_ok:-0}"
 expected=$((sigret_ok + fr_ok + chld_ok + chld_futex_ok + stdq_done))
 if [ "$sigret_ok" -ge 1 ] && [ "$fr_ok" -ge 1 ] && [ "$nrest" -eq "$expected" ]; then
-    ok "one [E7] rt_sigreturn: restored line per returned handler ($nrest restore(s): $sigret_ok SIGRET-OK tkill/RT return(s) + $fr_ok E7FR-OK fault return(s) + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK) — the refused 15 restored nothing"
+    ok "one [E7] rt_sigreturn: restored line per returned handler in the last probe run ($nrest restore(s): $sigret_ok SIGRET-OK tkill/RT return(s) + $fr_ok E7FR-OK fault return(s) + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK) — the refused 15 restored nothing"
 else
-    bad "the log carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK): an extra restore is the refused 15 being restored anyway"
+    bad "the last probe run carries $nrest [E7] rt_sigreturn: restored line(s) but only $expected returned handler(s) ($sigret_ok SIGRET-OK + $fr_ok E7FR-OK + $chld_ok E7CHLD-HANDLER + $chld_futex_ok E7CHLD-FUTEX-HANDLER + $stdq_done XSTDQ-DONE-OK): an extra restore is the refused 15 being restored anyway"
 fi
 
 # …and the refusal came FIRST: the marker was written before the return trip's
