@@ -31,10 +31,18 @@
 #
 # GUARD-KIND: runtime (needs the built ISO + QEMU).
 #
+# Teeth: tests/env_console_input_check_smoke.sh — a fixture with an applet
+# missing must fail the source half, ECI_TOOTH=no-unescape must fail the
+# live cases, and the unmodified guard must pass on the real boot.
+#
 # Env knobs:
 #   ECI_ISO         path to the ISO (default sls_operating_system.iso)
 #   ECI_BOOT_ENTRY  1-based grub menu position (default 3 = unified)
 #   ECI_WINDOW_S    boot wait seconds (default 180)
+#   ECI_CASE_WAIT_S seconds to wait for one case's output (default 25)
+#   ECI_TOOTH       smokes only: no-unescape — send the raw JSON escape text
+#                   (as the old json_str() path delivered it) instead of the
+#                   decoded command, so the live cases must go red.
 #
 # Exit: 0 pass, 1 fail, 2 abort on missing prerequisite.
 set -u
@@ -43,6 +51,7 @@ cd "$(dirname "$0")/.." || exit 1
 ISO="${ECI_ISO:-sls_operating_system.iso}"
 ENTRY="${ECI_BOOT_ENTRY:-3}"
 WINDOW_S="${ECI_WINDOW_S:-180}"
+CASE_WAIT_S="${ECI_CASE_WAIT_S:-25}"
 FIX=user/sidecar/fixtures/busybox_minimal.elf
 SRC=user/sidecar/src/console_shell.rs
 BLD=user/sidecar/fixtures/build_busybox_minimal.sh
@@ -248,10 +257,18 @@ wait_out() {
     return 1
 }
 send() {
-    python3 - "$1" > "$W/body.json" <<'PY'
+    if [ "${ECI_TOOTH:-}" = "no-unescape" ]; then
+        python3 - "$1" > "$W/body.json" <<'PY'
+import json, sys
+raw = json.dumps(sys.argv[1])[1:-1]
+print(json.dumps({"input": raw}))
+PY
+    else
+        python3 - "$1" > "$W/body.json" <<'PY'
 import json, sys
 print(json.dumps({"input": sys.argv[1]}))
 PY
+    fi
     local t
     for t in $(seq 1 20); do
         api "$W/s.json" -X POST -d "$(cat "$W/body.json")" \
@@ -284,7 +301,7 @@ run_case() {
         bad "$name: console refused the line"
         return
     fi
-    if wait_out "$expect" 25 "$start"; then
+    if wait_out "$expect" "$CASE_WAIT_S" "$start"; then
         ok "$name printed expected output"
     else
         bad "$name did not print '$expect' (command: $cmd)"
