@@ -72,8 +72,10 @@ MACAddr  net_my_mac;
  * which this test never actually calls (see header comment) -- defined
  * here purely to satisfy the linker, since tcp_connect()/tcp_accept()/
  * tcp_recv() (which do call it) still live in the same translation unit
- * and must link even though this test never invokes them. */
+ * and must link even though this test never invokes them. lapic_base_addr
+ * backs lapic_read() in that inline function. */
 volatile uint64_t cpu_idle_wait_count = 0;
+uint32_t lapic_base_addr = 0;
 
 static int g_fail = 0;
 #define CHECK(cond, msg) do { \

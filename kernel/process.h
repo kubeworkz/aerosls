@@ -545,6 +545,12 @@ struct ProcessDescriptor {
                                       // (readers compare inequality, never order), never
                                       // reset at slot reuse — a reused slot must not look
                                       // like a task that just ran.
+    uint64_t   switch_tsc;            // TSC sampled at switch-in by proc_build_resume_frame.
+                                      // schedule_ring3 uses it to tell a delayed timer tick
+                                      // from a real slice: a tick that lands within 1 ms of
+                                      // switch-in cannot charge this task a turn, so the task
+                                      // keeps running instead of being rotated out before its
+                                      // first user instruction.
 };
 
 // ─── Syscall numbers ──────────────────────────────────────────────────────────

@@ -149,36 +149,11 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || {
 }
 
 W="$(mktemp -d)"
-SER="$W/serial"
-IMG="$W/disk.img"
 LOG="$W/boot.log"
-qemu-img create -f raw "$IMG" 10G >/dev/null 2>&1
-mkfifo "$SER.in" "$SER.out" 2>/dev/null || true
-cat "$SER.out" > "$LOG" &
-CATPID=$!
-
-ACCEL="${QEMU_ACCEL:-}"
-if [ -z "$ACCEL" ]; then
-    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
-        ACCEL="-accel kvm"
-    else
-        ACCEL="-accel tcg,thread=multi"
-    fi
-fi
-
-qemu_err() { [ -s "$W/qemu.err" ] && sed 's/^/      qemu: /' "$W/qemu.err" >&2; }
-
-qemu-system-x86_64 -cdrom sls_operating_system.iso \
-    -drive id=disk,file="$IMG",if=none,format=raw \
-    -device nvme,drive=disk,serial=slsdev0 \
-    -netdev user,id=net0 \
-    -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
-    -display none -m 4G -smp 4 -boot d -no-reboot \
-    $ACCEL \
-    -serial pipe:"$SER" 2>"$W/qemu.err" &
-QPID=$!
-
-cleanup() { kill ${QPID:-} 2>/dev/null; kill ${CATPID:-} 2>/dev/null; rm -rf ${W:-}; }
+QPID=""
+qemu_err() { :; }
+live_probe_boot "$LOG" || exit $?
+cleanup() { rm -rf ${W:-}; }
 trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
@@ -188,6 +163,21 @@ for _ in $(seq 1 300); do
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
+
+# A kernel yield line can land in the middle of a sidecar write excerpt
+# because the sidecar logs with a serial write that the scheduler can
+# preempt.  Remove the yield line and join its two halves, so the answer
+# stays on one line for the greps below.  Keep the raw log for evidence.
+RAW_LOG="$LOG"
+awk '
+    /\[PROC\] PID [0-9]+ yielded to PID [0-9]+/ {
+        sub(/\[PROC\] PID [0-9]+ yielded to PID [0-9]+\r?$/, "")
+        printf "%s", $0
+        next
+    }
+    { print }
+' "$LOG" > "$W/joined.log"
+LOG="$W/joined.log"
 
 fails=0
 ok()  { echo "ok:   $1"; }
@@ -216,14 +206,27 @@ fi
 
 # $1 = tag, $2 = the syscall number in the sidecar's 8-hex form, $3 = name,
 # $4 = the expected return in 16 hex digits.
+# One sidecar write excerpt may be intact, or its `write ok` words may be
+# garbled by an interleaved yield line while `child=e7.abi.probe...` and
+# the `|tag value` tail stay readable on that line.
+write_excerpt_has() {
+    if grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
+            | grep -aqF "|$1 $2"; then
+        return 0
+    fi
+    if grep -aF "child=e7.abi.probe" "$LOG" \
+            | grep -aqF "|$1 $2"; then
+        return 0
+    fi
+    return 1
+}
 num() {
     if grep -aqF "num=$2 child=e7.abi.probe.0" "$LOG"; then
         ok "$3 ($2): the sidecar logged the forward"
     else
         bad "$3: no 'num=$2 child=e7.abi.probe.0' line — the row did not reach the sidecar"
     fi
-    if grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
-            | grep -aqF "|$1 $4"; then
+    if write_excerpt_has "$1" "$4"; then
         ok "$3 returned $4"
     else
         bad "$3: no write excerpt carrying '|$1 $4' (its answer)"
@@ -261,8 +264,7 @@ num  47  0000002F recvmsg    0000000000000004
 # The write/read/content round trips in the same probe prove the descriptors
 # share real backing, and the field checks prove the payloads' first bytes.
 wrote() {
-    if grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
-            | grep -aqF "|$1 $2"; then
+    if write_excerpt_has "$1" "$2"; then
         ok "$3 returned $2"
     else
         bad "$3: no write excerpt carrying '|$1 $2'"
@@ -291,7 +293,7 @@ if grep -aqF "num=0000006E child=e7.abi.probe.0" "$LOG"; then
 else
     ok "getppid (110): answered kernel-locally without a sidecar forward"
 fi
-gp=$(grep -aF "child=e7.abi.probe.0 write ok" "$LOG" \
+gp=$(grep -aF "child=e7.abi.probe" "$LOG" \
      | grep -aoE '\|110 [0-9a-f]{16}' | head -1 | awk '{print $2}')
 if [ -n "$gp" ] && [ "$gp" != "0000000000000000" ]; then
     ok "getppid returned nonzero parent pid $gp"
@@ -302,7 +304,7 @@ fi
 # The serial is kept on a green run too: it IS the record of what the ten
 # rows answered (evidence/linux_abi_rows_probe_boot.log is this file from the
 # committed run), not only a failure artifact.
-cp "$LOG" "${E7AR_LOG:-/tmp/linux_abi_rows_probe_boot.log}" 2>/dev/null && \
+cp "$RAW_LOG" "${E7AR_LOG:-/tmp/linux_abi_rows_probe_boot.log}" 2>/dev/null && \
     echo "boot log kept at ${E7AR_LOG:-/tmp/linux_abi_rows_probe_boot.log}"
 
 echo ""

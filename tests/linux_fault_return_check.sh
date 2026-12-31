@@ -89,36 +89,11 @@ _iso_rc=$?
 [ "$_iso_rc" -eq 0 ] || exit "$_iso_rc"
 
 W="$(mktemp -d)"
-SER="$W/serial"
-IMG="$W/disk.img"
 LOG="$W/boot.log"
-qemu-img create -f raw "$IMG" 10G >/dev/null 2>&1
-mkfifo "$SER.in" "$SER.out" 2>/dev/null || true
-cat "$SER.out" > "$LOG" &
-CATPID=$!
-
-ACCEL="${QEMU_ACCEL:-}"
-if [ -z "$ACCEL" ]; then
-    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
-        ACCEL="-accel kvm"
-    else
-        ACCEL="-accel tcg,thread=multi"
-    fi
-fi
-
-qemu_err() { [ -s "$W/qemu.err" ] && sed 's/^/      qemu: /' "$W/qemu.err" >&2; }
-
-qemu-system-x86_64 -cdrom sls_operating_system.iso \
-    -drive id=disk,file="$IMG",if=none,format=raw \
-    -device nvme,drive=disk,serial=slsdev0 \
-    -netdev user,id=net0 \
-    -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
-    -display none -m 4G -smp 4 -boot d -no-reboot \
-    $ACCEL \
-    -serial pipe:"$SER" 2>"$W/qemu.err" &
-QPID=$!
-
-cleanup() { kill ${QPID:-} 2>/dev/null; kill ${CATPID:-} 2>/dev/null; rm -rf ${W:-}; }
+QPID=""
+qemu_err() { :; }
+live_probe_boot "$LOG" || exit $?
+cleanup() { rm -rf ${W:-}; }
 trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 

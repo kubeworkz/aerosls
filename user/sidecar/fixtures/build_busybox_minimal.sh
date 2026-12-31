@@ -54,7 +54,12 @@ make install >/dev/null
 awk 'BEGIN { for (i = 0; i < 2000; i++) print "" }' > "$W/answers.txt"
 cd "$W/busybox-1.36.1"
 make allnoconfig < "$W/answers.txt" >/dev/null 2>&1
-for k in STATIC PRINTF ECHO CAT LS WC HEAD TAIL SEQ TRUE FALSE ASH ASH_ECHO; do
+for k in STATIC PRINTF ECHO CAT LS WC HEAD TAIL SEQ TRUE FALSE ASH ASH_ECHO \
+         GREP SED AWK SORT CUT TR UNIQ TEE \
+         MKDIR RM CP MV BASENAME DIRNAME \
+         ENV SLEEP YES UNAME DATE PWD \
+         FIND XARGS CMP MKTEMP STAT REALPATH HOSTNAME \
+         FEATURE_FIND_MAXDEPTH FEATURE_STAT_FORMAT; do
     sed -i "s/^# CONFIG_$k is not set/CONFIG_$k=y/" .config
     grep -q "^CONFIG_$k=y" .config || echo "CONFIG_$k=y" >> .config
 done

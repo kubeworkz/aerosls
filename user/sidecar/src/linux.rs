@@ -2121,16 +2121,18 @@ fn store_view() -> (u64, u64) {
 /// the candidate's three opens under qemu-x86_64 -strace — the flag
 /// contract is the trace, §5.6): O_LARGEFILE rides every musl open and
 /// is a NO-OP on 64-bit (accepted, ignored — named); O_DIRECTORY and
-/// O_CLOEXEC select the dir-open arm and the cloexec bit; everything
-/// NOT in this mask is refused by NAME at open (ENOSYS), never silently
-/// dropped — the trigger the design's flag table named ("widen the flag
-/// word") is consumed right here, by the measurement.
+/// O_CLOEXEC select the dir-open arm and the cloexec bit; O_NONBLOCK is
+/// accepted and has no effect on regular-file reads (date opens
+/// /etc/localtime with it); everything NOT in this mask is refused by
+/// NAME at open (ENOSYS), never silently dropped — the trigger the
+/// design's flag table named ("widen the flag word") is consumed right
+/// here, by the measurement.
 const LO_LARGEFILE: u32 = 0x8000;
 const LO_DIRECTORY: u32 = 0x10000;
 const LO_CLOEXEC: u32 = 0x80000;
 const LO_NONBLOCK: u32 = 0x800;
 const LO_KNOWN: u32 = 0x3 | 0x40 | 0x80 | 0x200 | 0x400
-    | LO_LARGEFILE | LO_DIRECTORY | LO_CLOEXEC;
+    | LO_LARGEFILE | LO_DIRECTORY | LO_CLOEXEC | LO_NONBLOCK;
 
 /// fcntl's four answered commands (the census's fcntl rows are all
 /// F_SETFD(1); F_GETFD/F_GETFL round out the four the design names).
@@ -5773,6 +5775,33 @@ pub fn service<K: Kernel, A: BufferAlloc>(
                     tasks()[i].sig.mask = old;
                 }
             }
+            /* P1-E: a zombie child's wait status is answered before a
+             * pending SIGCHLD handler can turn the wait into -EINTR; the
+             * shell must see the child's exit status, not a signal race. */
+            if pending == PENDING_WAIT {
+                let tag = tasks()[i].fwd[f].pending_tag;
+                let which = tasks()[i].fwd[f].pending_wait_which;
+                let pid_word = tasks()[i].fwd[f].pending_wait_pid;
+                let opts = tasks()[i].fwd[f].pending_wait_opts;
+                let is_waitid = tasks()[i].fwd[f].pending_waitid;
+                let status_ptr = tasks()[i].fwd[f].pending_len != 0;
+                let wnum = if is_waitid { LINUX_WAITID } else { LINUX_WAIT4 };
+                match wait_answer(i, wnum, which, pid_word, opts, status_ptr) {
+                    Answer::Reply(ret, status) => {
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
+                        enosys_log(wnum as u32, &name_buf[..nlen], b" wait wake\n");
+                        reply(k, ch_w, tag, wnum, ret, status);
+                        continue;
+                    }
+                    Answer::ReplyBytes(ret, len, bytes) => {
+                        tasks()[i].fwd[f].pending = PENDING_NONE;
+                        enosys_log(wnum as u32, &name_buf[..nlen], b" wait wake\n");
+                        reply_bytes(k, ch_w, tag, wnum, ret, &bytes[..len]);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(no) = park_interrupt(&tasks()[i].sig) {
                 let tag = tasks()[i].fwd[f].pending_tag;
                 let num = match tasks()[i].fwd[f].pending {
@@ -6774,6 +6803,41 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             let nl = tasks()[i].name_len.min(48);
             nb[..nl].copy_from_slice(&tasks()[i].name[..nl]);
             let _ = retry_file_read_wait(k, vfs, i, f, &nb[..nl], nl);
+        }
+    }
+    /* A child's exit_group handled later in this pass records a zombie that
+     * a parent parked in wait4 earlier in the same pass could not see yet;
+     * answer it now instead of leaving it until the next unrelated wake. */
+    for i in 0..MAX_LINUX_TASKS {
+        for f in 0..MAX_LINUX_FORWARDS {
+            if !tasks()[i].used || !tasks()[i].fwd[f].used
+                || tasks()[i].fwd[f].pending != PENDING_WAIT {
+                continue;
+            }
+            let tag = tasks()[i].fwd[f].pending_tag;
+            let ch_w = tasks()[i].fwd[f].ch_w;
+            let which = tasks()[i].fwd[f].pending_wait_which;
+            let pid_word = tasks()[i].fwd[f].pending_wait_pid;
+            let opts = tasks()[i].fwd[f].pending_wait_opts;
+            let is_waitid = tasks()[i].fwd[f].pending_waitid;
+            let status_ptr = tasks()[i].fwd[f].pending_len != 0;
+            let wnum = if is_waitid { LINUX_WAITID } else { LINUX_WAIT4 };
+            let mut nb = [0u8; 48];
+            let nl = tasks()[i].name_len.min(48);
+            nb[..nl].copy_from_slice(&tasks()[i].name[..nl]);
+            match wait_answer(i, wnum, which, pid_word, opts, status_ptr) {
+                Answer::Reply(ret, status) => {
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
+                    enosys_log(wnum as u32, &nb[..nl], b" wait wake\n");
+                    reply(k, ch_w, tag, wnum, ret, status);
+                }
+                Answer::ReplyBytes(ret, len, bytes) => {
+                    tasks()[i].fwd[f].pending = PENDING_NONE;
+                    enosys_log(wnum as u32, &nb[..nl], b" wait wake\n");
+                    reply_bytes(k, ch_w, tag, wnum, ret, &bytes[..len]);
+                }
+                _ => {}
+            }
         }
     }
 }

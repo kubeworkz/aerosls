@@ -2461,6 +2461,12 @@ static int pick_next_process_in_partition(uint32_t partition_id, int exclude_idx
 //    and rets back into the yield call site, so the Ring-0 foreground loop
 //    continues exactly where it left off.
 //  - otherwise:        iretq to the process's saved ring-3 context.
+static inline uint64_t proc_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 static void proc_build_resume_frame(struct ProcessDescriptor* next, uint64_t* f) {
     /* The CPL-3 entry point (timer IRQ, fault, syscall gate) must not land on
      * the static low .bss interruption_stack: a low-linked ET_EXEC's text can
@@ -2482,6 +2488,7 @@ static void proc_build_resume_frame(struct ProcessDescriptor* next, uint64_t* f)
      * boot I/O that keeps a driver runnable no longer looks like a posture
      * that will never arrive (process.h's field comment). */
     next->switches++;
+    next->switch_tsc = proc_rdtsc();
     for (int i = 0; i < 15; i++) f[i] = 0;
     if (next->resume_sysret) {
         next->resume_sysret = 0;
@@ -2866,8 +2873,24 @@ uint64_t schedule_ring3(uint64_t ctx_rsp) {
     // Save current Ring-3 context from interrupt stack
     uint64_t* dst = (uint64_t*)&current->ring3_ctx;
     for (int i = 0; i < 20; i++) dst[i] = frame[i];
-    current->state = PROC_SUSPENDED;
     current->has_ring3_ctx = 1;   /* ring3_ctx now holds a real frame */
+
+    /* A timer tick can be pending from a long IF=0 kernel path (for example
+     * the yield/refusal diagnostic prints). When it fires immediately after
+     * a switch-in it preempts the new task before its first user instruction;
+     * rotating here would livelock that task behind the process that printed.
+     * If this task was switched in less than 1 ms ago, charge the tick to the
+     * previous slice and resume it as-is. */
+    if (!current->pending_teardown && current->switch_tsc != 0) {
+        uint64_t now = proc_rdtsc();
+        uint64_t hz  = kernel_timer_tsc_hz();
+        uint64_t guard = hz ? hz / 1000 : 1000000ull;
+        if (now >= current->switch_tsc &&
+            now - current->switch_tsc < guard)
+            return ctx_rsp;   /* state stays PROC_RUNNING */
+    }
+
+    current->state = PROC_SUSPENDED;
 
     /* Phase 2: a deferred kill (self-kill / cross-CPU) targeted this
      * process while it was running. Its context is saved above, so it is
