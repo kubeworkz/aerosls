@@ -120,3 +120,94 @@ ensure_fresh_iso() {
     printf '%s %s\n' "$fp" "$iso_sha" > "$stamp" 2>/dev/null || true
     return 0
 }
+
+# One shared default-ISO boot for every live probe/fault guard.
+#
+# These guards all read serial markers from the same default QEMU command line
+# (`-cdrom sls_operating_system.iso ... -smp 4`). Booting that ISO once and
+# reusing the serial log removes twelve redundant multi-minute boots from the
+# kernel-guards job. The cache is keyed by the ISO's sha256 and lives in the
+# system temp dir so guards leave no untracked files behind.
+_live_probe_markers() {
+    printf '%s
+'         E7AR-END E7EP-OK E7EX-OK E7FX-OK E7OA-OK E7TG-LIMIT-OK E7VD-CLOCK-OK         SIGHAND-OK SIGRET-OK XSTDQ-WAIT-OK E7CHLD-FUTEX-WAIT-OK         E7AB-ARM E7AB-LEAP E7AB-OK E7FR-ARM E7FR-OK E7RV-ARM E7RV-OK         E7FH-ARM E7FH-OK E7TD-FAULT-ARM E7TD-GROUP-ARM
+}
+
+live_probe_boot() {
+    local dest="${1:?live_probe_boot needs a destination log path}"
+    local iso="sls_operating_system.iso"
+    local tmp="${TMPDIR:-/tmp}"
+    local sha cache log qerr img accel pid timeout waited missing marker
+    [ -s "$iso" ] || {
+        echo "ABORT: $iso missing — cannot boot the live probe set." >&2
+        return 2
+    }
+    sha="$(sha256sum -- "$iso" | cut -d' ' -f1)"
+    cache="$tmp/aerosls-live-probe-$sha"
+    log="$cache/boot.log"
+    qerr="$cache/qemu.err"
+    img="$cache/disk.img"
+    if [ -s "$log" ] && [ -f "$cache/done" ]; then
+        cp "$log" "$dest"
+        echo "[live-probe] reusing shared boot log $log"
+        return 0
+    fi
+    command -v qemu-system-x86_64 >/dev/null 2>&1 || {
+        echo "ABORT: qemu-system-x86_64 not found — the live half cannot run here." >&2
+        return 2
+    }
+    rm -rf "$cache"
+    mkdir -p "$cache" || return 1
+    qemu-img create -f raw "$img" 10G >/dev/null 2>&1 || {
+        echo "FAIL: qemu-img create failed for the shared probe boot" >&2
+        return 1
+    }
+    accel="${QEMU_ACCEL:-}"
+    if [ -z "$accel" ]; then
+        if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
+            accel="-accel kvm"
+        else
+            accel="-accel tcg,thread=multi"
+        fi
+    fi
+    timeout="${LIVE_PROBE_BOOT_TIMEOUT:-1200}"
+    echo "[live-probe] booting $iso once for all probe guards (wait up to ${timeout}s)"
+    qemu-system-x86_64 -cdrom "$iso"         -drive id=disk,file="$img",if=none,format=raw         -device nvme,drive=disk,serial=slsdev0         -netdev user,id=net0         -device e1000,netdev=net0,mac=52:54:00:12:34:01         -display none -m 4G -smp 4 -boot d -no-reboot         $accel         -serial file:"$log" 2>"$qerr" &
+    pid=$!
+    waited=0
+    while [ "$waited" -lt "$timeout" ]; do
+        missing=0
+        while IFS= read -r marker; do
+            if ! grep -aqF "$marker" "$log" 2>/dev/null; then
+                missing=$((missing + 1))
+                break
+            fi
+        done <<EOF_MARKERS
+$(_live_probe_markers)
+EOF_MARKERS
+        [ "$missing" -eq 0 ] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    missing=0
+    while IFS= read -r marker; do
+        grep -aqF "$marker" "$log" 2>/dev/null || missing=$((missing + 1))
+    done <<EOF_MARKERS
+$(_live_probe_markers)
+EOF_MARKERS
+    if [ "$missing" -eq 0 ]; then
+        echo "[live-probe] shared boot log complete after ${waited}s"
+    else
+        echo "[live-probe] shared boot log incomplete after ${waited}s: ${missing} marker(s) missing (kept at $log)" >&2
+        [ -s "$qerr" ] && sed 's/^/      qemu: /' "$qerr" >&2
+        tail -20 "$log" 2>/dev/null | sed 's/^/      /' >&2
+    fi
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null || true
+    rm -f "$img" "$qerr"
+    [ -s "$log" ] && cp "$log" "$dest"
+    printf '%s %s
+' "$waited" "$missing" > "$cache/done"
+    return 0
+}

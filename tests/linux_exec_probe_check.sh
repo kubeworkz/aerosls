@@ -238,42 +238,16 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || {
 }
 
 W="$(mktemp -d)"
-SER="$W/serial"
-IMG="$W/disk.img"
 LOG="$W/boot.log"
-qemu-img create -f raw "$IMG" 10G >/dev/null 2>&1
-truncate -s 10G "$IMG"
-mkfifo "$SER.in" "$SER.out" 2>/dev/null || true
-cat "$SER.out" > "$LOG" &
-CATPID=$!
-
-ACCEL="${QEMU_ACCEL:-}"
-if [ -z "$ACCEL" ]; then
-    if [ -e /dev/kvm ] && [ -r /dev/kvm ]; then
-        ACCEL="-accel kvm"
-    else
-        ACCEL="-accel tcg,thread=multi"
-    fi
-fi
-
-qemu_err() { [ -s "$W/qemu.err" ] && sed 's/^/      qemu: /' "$W/qemu.err" >&2; }
-
-qemu-system-x86_64 -cdrom sls_operating_system.iso \
-    -drive id=disk,file="$IMG",if=none,format=raw \
-    -device nvme,drive=disk,serial=slsdev0 \
-    -netdev user,id=net0 \
-    -device e1000,netdev=net0,mac=52:54:00:12:34:01 \
-    -display none -m 4G -smp 4 -boot d -no-reboot \
-    $ACCEL \
-    -serial pipe:"$SER" 2>"$W/qemu.err" &
-QPID=$!
-
-cleanup() { kill ${QPID:-} 2>/dev/null; kill ${CATPID:-} 2>/dev/null; rm -rf ${W:-}; }
+QPID=""
+qemu_err() { :; }
+live_probe_boot "$LOG" || exit $?
+cleanup() { rm -rf ${W:-}; }
 trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 saw=0
-for _ in $(seq 1 600); do
+for _ in $(seq 1 300); do
     # Wait for the raw guest line, not just the sidecar's write-ok excerpt:
     # the excerpt appears before exit_group, but the console pump can flush
     # the guest's own E7EX-OK line after TORE.  Stopping on the excerpt left
@@ -307,7 +281,7 @@ marker_lines() { tr -d '\r' < "$LOG" | grep -anFx -- "$1" | cut -d: -f1; }
 resume_line() { grep -anF 'vfork resume:' "$LOG" | grep -F -- "$1" | head -n1 | cut -d: -f1; }
 
 [ "$saw" -eq 1 ] || {
-    echo "FAIL: the exec probe did not reach E7EX-OK in 600s"
+    echo "FAIL: the exec probe did not reach E7EX-OK in 300s"
     qemu_err
     tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}" 2>/dev/null && \
