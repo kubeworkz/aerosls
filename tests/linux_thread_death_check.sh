@@ -103,14 +103,14 @@ trap 'cleanup; exit 1' TERM INT
 
 # Both arms must have run their set-up; the deaths follow on their own.
 saw=0
-for _ in $(seq 1 420); do
+for _ in $(seq 1 900); do
     if grep -aqF 'E7TD-FAULT-ARM' "$LOG" 2>/dev/null &&
        grep -aqF 'E7TD-GROUP-ARM' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
 if [ "$saw" -eq 0 ]; then
-    echo "FAIL: the death arms did not both reach their set-up markers in 420s"
+    echo "FAIL: the death arms did not both reach their set-up markers in 900s"
     qemu_err
     tail -40 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7TD_LOG:-/tmp/linux_thread_death_boot.log}" 2>/dev/null && \

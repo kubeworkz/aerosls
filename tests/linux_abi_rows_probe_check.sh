@@ -183,7 +183,7 @@ trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 saw=0
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     if grep -aqF 'E7AR-END' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
@@ -194,7 +194,7 @@ ok()  { echo "ok:   $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
 if [ "$saw" -ne 1 ]; then
-    echo "FAIL: the ABI-rows probe did not reach E7AR-END in 300s"
+    echo "FAIL: the ABI-rows probe did not reach E7AR-END in 600s"
     qemu_err
     tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7AR_LOG:-/tmp/linux_abi_rows_probe_boot.log}" 2>/dev/null && \

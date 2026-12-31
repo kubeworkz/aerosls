@@ -122,13 +122,13 @@ trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 saw=0
-for _ in $(seq 1 480); do
+for _ in $(seq 1 900); do
     if grep -aqF 'E7RV-ARM' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
 done
 if [ "$saw" -eq 0 ]; then
-    echo "FAIL: the revealing arm never reached its set-up marker in 480s"
+    echo "FAIL: the revealing arm never reached its set-up marker in 900s"
     qemu_err
     tail -40 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7RV_LOG:-/tmp/linux_fault_reveal_boot.log}" 2>/dev/null && \

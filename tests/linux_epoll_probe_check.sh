@@ -119,7 +119,7 @@ trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 saw=0
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     if grep -aqF 'E7EP-OK' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1

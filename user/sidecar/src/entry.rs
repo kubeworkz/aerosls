@@ -989,7 +989,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
                     klog(b"[E7-GATE] stage", crate::e7_firstuser::GATE_IMAGE_BYTES as u32, b"bytes");
                     klog(b"[E7-GATE] heap-used", used as u32, b"");
                     klog(b"[E7-GATE] heap-free", remaining as u32, b"");
-                    let need = (crate::e7_firstuser::USER_RESERVE + 4096) as usize;
+                    let tail = caps.budget_base
+                        + caps.budget_len.saturating_sub(
+                            crate::e7_firstuser::USER_RESERVE,
+                        );
+                    let heap_limit = caps.budget_base + REQ_BUF_ARENA
+                        + caps.budget_len.saturating_sub(REQ_BUF_ARENA)
+                            .saturating_sub(gate_reserve)
+                            .saturating_sub(arena_len);
+                    let need = heap_limit.saturating_sub(tail) as usize + 4096;
                     if remaining < need {
                         klog(b"[E7-GATE] no-headroom", remaining as u32, b"refused");
                         Err(-2)

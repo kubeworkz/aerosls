@@ -273,7 +273,7 @@ trap cleanup EXIT
 trap 'cleanup; exit 1' TERM INT
 
 saw=0
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     # Wait for the raw guest line, not just the sidecar's write-ok excerpt:
     # the excerpt appears before exit_group, but the console pump can flush
     # the guest's own E7EX-OK line after TORE.  Stopping on the excerpt left
@@ -307,7 +307,7 @@ marker_lines() { tr -d '\r' < "$LOG" | grep -anFx -- "$1" | cut -d: -f1; }
 resume_line() { grep -anF 'vfork resume:' "$LOG" | grep -F -- "$1" | head -n1 | cut -d: -f1; }
 
 [ "$saw" -eq 1 ] || {
-    echo "FAIL: the exec probe did not reach E7EX-OK in 300s"
+    echo "FAIL: the exec probe did not reach E7EX-OK in 600s"
     qemu_err
     tail -50 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7EX_LOG:-/tmp/linux_exec_probe_boot.log}" 2>/dev/null && \

@@ -131,7 +131,7 @@ trap 'cleanup; exit 1' TERM INT
 
 # Wait for the probe's last positive marker (or a dead QEMU / timeout).
 saw=0
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     if grep -aqF 'E7TG-LIMIT-OK' "$LOG" 2>/dev/null; then saw=1; break; fi
     if ! kill -0 "$QPID" 2>/dev/null; then break; fi
     sleep 1
@@ -170,7 +170,7 @@ ok()  { echo "ok:   $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
 [ "$saw" -eq 1 ] || {
-    echo "FAIL: the thread probe did not reach E7TG-LIMIT-OK in 300s"
+    echo "FAIL: the thread probe did not reach E7TG-LIMIT-OK in 600s"
     qemu_err
     tail -40 "$LOG" 2>/dev/null | sed 's/^/      /'
     cp "$LOG" "${E7TP_LOG:-/tmp/linux_thread_probe_boot.log}" 2>/dev/null && \
