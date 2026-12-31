@@ -6,7 +6,7 @@
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
 # The guard has two kinds of claims: the fixture and APPLETS list carry the
-# eight added applets, and JSON-escaped text reaches BusyBox ash unchanged.
+# added applets, and JSON-escaped text reaches BusyBox ash unchanged.
 # Each can go vacuous in its own way:
 #
 #   1. TOOTH (missing fixture applet) — a temporary tree holds the guard and
@@ -100,15 +100,8 @@ cp user/sidecar/fixtures/build_busybox_minimal.sh "$ROOT/user/sidecar/fixtures/"
 cat > "$ROOT/user/sidecar/fixtures/busybox_minimal.elf" <<'STUB'
 #!/bin/sh
 case "$(basename "$0")" in
-  grep) exec grep "$@" ;;
-  sed)  exec sed "$@" ;;
   awk)  exit 127 ;;
-  sort) exec sort "$@" ;;
-  cut)  exec cut "$@" ;;
-  tr)   exec tr "$@" ;;
-  uniq) exec uniq "$@" ;;
-  tee)  exec tee "$@" ;;
-  *)    exit 127 ;;
+  *)    n="$(basename "$0")"; exec "$n" "$@" ;;
 esac
 STUB
 out="$(ECI_ISO=/nonexistent/does-not-exist.iso bash "$ROOT/tests/env_console_input_check.sh" 2>&1)"

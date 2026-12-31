@@ -23,7 +23,7 @@ use crate::linux::LINUX_DEFAULT_ENV;
 
 static BUSYBOX: &[u8] = include_bytes!("../fixtures/busybox_minimal.elf");
 
-/// The fixture is 141,088 bytes; reserve 256 KiB at the budget tail.
+/// The fixture is 243,504 bytes; reserve 256 KiB at the budget tail.
 pub const BB_RESERVE: u64 = 256 * 1024;
 
 const IMAGE_VBASE: u64 = 0x4000_0000_0000; /* USER_PROC_CODE_BASE */

@@ -13,9 +13,13 @@
 #
 # Static half:
 #   - the fixture is present and fits the 256 KiB tail reserve;
-#   - console_shell.rs APPLETS lists grep, sed, awk, sort, cut, tr, uniq, tee;
+#   - console_shell.rs APPLETS lists every added applet;
 #   - the fixture builder enables those applets;
 #   - on Linux x86_64, the fixture itself runs each added applet.
+#
+# Added applets: grep, sed, awk, sort, cut, tr, uniq, tee;
+#   mkdir, rm, cp, mv, basename, dirname, env, sleep, yes, uname, date,
+#   pwd, find, xargs, cmp, mktemp, stat, realpath, hostname.
 #
 # Live half:
 #   Boots the unified ISO on a private QEMU port (no live cluster touched),
@@ -25,7 +29,7 @@
 #     - double quotes:   printf 'foo foo\n' | sed "s/foo/BAR/g"
 #     - awk fields:      printf '7 5\n' | awk '{print $1*$2}'
 #     - literal \" and \\ inside a double-quoted argument
-#     - sort, cut, tr, uniq, tee (and tee's file through cat)
+#     - each added applet (text, file, environment and utility commands)
 #   It asserts each expected output appears, no literal \n is left in the
 #   output, and no applet task reports ENOSYS/refusal/fault.
 #
@@ -82,8 +86,10 @@ else
     bad "$FIX is missing/empty"
 fi
 
+ADDED_APPLETS="grep sed awk sort cut tr uniq tee mkdir rm cp mv basename
+dirname env sleep yes uname date pwd find xargs cmp mktemp stat realpath hostname"
 applet_block="$(sed -n '/pub const APPLETS/,/];/p' "$SRC" 2>/dev/null)"
-for a in grep sed awk sort cut tr uniq tee; do
+for a in $ADDED_APPLETS; do
     if grep -qF "\"$a\"" <<< "$applet_block"; then
         ok "console_shell.rs APPLETS lists $a"
     else
@@ -91,18 +97,25 @@ for a in grep sed awk sort cut tr uniq tee; do
     fi
 done
 
-if grep -qF 'GREP SED AWK SORT CUT TR UNIQ TEE' "$BLD" 2>/dev/null; then
-    ok "build_busybox_minimal.sh enables GREP SED AWK SORT CUT TR UNIQ TEE"
-else
-    bad "build_busybox_minimal.sh lost one of the added applet configs"
-fi
+for group in \
+    'GREP SED AWK SORT CUT TR UNIQ TEE' \
+    'MKDIR RM CP MV BASENAME DIRNAME' \
+    'ENV SLEEP YES UNAME DATE PWD' \
+    'FIND XARGS CMP MKTEMP STAT REALPATH HOSTNAME' \
+    'FEATURE_FIND_MAXDEPTH FEATURE_STAT_FORMAT'; do
+    if grep -qF "$group" "$BLD" 2>/dev/null; then
+        ok "build_busybox_minimal.sh enables $group"
+    else
+        bad "build_busybox_minimal.sh lost an added applet config: $group"
+    fi
+done
 
 if [ "$(uname -s 2>/dev/null)" = Linux ] && [ "$(uname -m 2>/dev/null)" = x86_64 ] && [ -s "$FIX" ]; then
     BT="$W/bbhost"
     mkdir -p "$BT"
     cp "$FIX" "$BT/bb"
     chmod +x "$BT/bb"
-    for a in grep sed awk sort cut tr uniq tee; do ln -sf bb "$BT/$a"; done
+    for a in $ADDED_APPLETS; do ln -sf bb "$BT/$a"; done
     if printf 'x\n' | "$BT/grep" x > "$W/h.out" 2>/dev/null && grep -qxF x "$W/h.out" && \
        printf 'x\n' | "$BT/sed" s/x/y/ > "$W/h.out" 2>/dev/null && grep -qxF y "$W/h.out" && \
        "$BT/awk" 'BEGIN{print 7}' > "$W/h.out" 2>/dev/null && grep -qxF 7 "$W/h.out" && \
@@ -112,6 +125,35 @@ if [ "$(uname -s 2>/dev/null)" = Linux ] && [ "$(uname -m 2>/dev/null)" = x86_64
        printf 'a\na\n' | "$BT/uniq" -c > "$W/h.out" 2>/dev/null && grep -qF '2 a' "$W/h.out" && \
        printf 't\n' | "$BT/tee" "$W/h.tee" > /dev/null 2>&1 && grep -qxF t "$W/h.tee"; then
         ok "fixture runs grep, sed, awk, sort, cut, tr, uniq and tee on the host"
+    else
+        bad "fixture failed a host applet run (an applet is missing from the binary)"
+    fi
+    HD="$W/host"
+    mkdir -p "$HD"
+    if "$BT/mkdir" "$HD/d" 2>/dev/null && [ -d "$HD/d" ] && \
+       printf 'CP' > "$HD/f" && "$BT/cp" "$HD/f" "$HD/c" 2>/dev/null && \
+       [ -f "$HD/c" ] && grep -qxF CP "$HD/c" && \
+       "$BT/mv" "$HD/c" "$HD/m" 2>/dev/null && [ -f "$HD/m" ] && \
+       "$BT/rm" -f "$HD/m" "$HD/f" 2>/dev/null && [ ! -e "$HD/m" ] && \
+       "$BT/basename" /a/b/c.txt > "$W/h.out" 2>/dev/null && grep -qxF c.txt "$W/h.out" && \
+       "$BT/dirname" /a/b/c.txt > "$W/h.out" 2>/dev/null && grep -qxF /a/b "$W/h.out" && \
+       "$BT/env" ECI=1 > "$W/h.out" 2>/dev/null && grep -qF 'ECI=1' "$W/h.out" && \
+       "$BT/sleep" 0 2>/dev/null && \
+       "$BT/yes" Y 2>/dev/null | head -n 1 > "$W/h.out" && grep -qxF Y "$W/h.out" && \
+       "$BT/uname" -s > "$W/h.out" 2>/dev/null && grep -qxF Linux "$W/h.out" && \
+       "$BT/date" +%Y > "$W/h.out" 2>/dev/null && [ -s "$W/h.out" ] && \
+       (cd "$HD" && "$BT/pwd" > "$W/h.out" 2>/dev/null) && [ "$(cat "$W/h.out")" = "$HD" ] && \
+       : > "$HD/a" && : > "$HD/b" && \
+       "$BT/find" "$HD" -name a > "$W/h.out" 2>/dev/null && \
+       grep -qF "$HD/a" "$W/h.out" && \
+       printf 'x y\n' | "$BT/xargs" echo > "$W/h.out" 2>/dev/null && \
+       grep -qxF 'x y' "$W/h.out" && \
+       "$BT/cmp" "$HD/a" "$HD/b" 2>/dev/null && \
+       mt="$("$BT/mktemp" 2>/dev/null)" && [ -n "$mt" ] && rm -f "$mt" && \
+       "$BT/stat" -c %s "$HD/a" > "$W/h.out" 2>/dev/null && grep -qxF 0 "$W/h.out" && \
+       "$BT/realpath" "$HD/a" > "$W/h.out" 2>/dev/null && grep -qxF "$HD/a" "$W/h.out" && \
+       [ -n "$("$BT/hostname" 2>/dev/null)" ]; then
+        ok "fixture runs the added file, environment and utility applets on the host"
     else
         bad "fixture failed a host applet run (an applet is missing from the binary)"
     fi
@@ -315,6 +357,25 @@ run_case "tr applet" "printf 'abc\n' | tr a-z A-Z" "ABC"
 run_case "uniq applet" "printf 'a\na\nb\n' | uniq -c" "2 a"
 run_case "tee applet stdout" "printf 'TEE-OK\n' | tee /tmp/eci_tee.out" "TEE-OK"
 run_case "tee applet file via cat" "cat /tmp/eci_tee.out" "TEE-OK"
+run_case "mkdir applet" "mkdir /tmp/eci_dir; find /tmp -maxdepth 1 -name eci_dir" "/tmp/eci_dir"
+run_case "cp applet" "printf CP > /tmp/eci_cp; cp /tmp/eci_cp /tmp/eci_cp2; cat /tmp/eci_cp2" "CP"
+run_case "mv applet" "mv /tmp/eci_cp2 /tmp/eci_mv; cat /tmp/eci_mv" "CP"
+run_case "rm applet" "rm -f /tmp/eci_cp /tmp/eci_mv; cat /tmp/eci_mv" "No such file or directory"
+run_case "basename applet" "basename /a/b/c.txt" "c.txt"
+run_case "dirname applet" "dirname /a/b/c.txt" "/a/b"
+run_case "env applet" "env ECI_VAR=ok" "ECI_VAR=ok"
+run_case "sleep applet" "sleep 1; echo SLEEP-OK" "SLEEP-OK"
+run_case "yes applet" "yes Y | head -n 1" "Y"
+run_case "uname applet" "uname -s" "Linux"
+run_case "date applet" "date +%Y" "2026"
+run_case "pwd applet" "pwd" "/"
+run_case "find applet" "find /tmp -maxdepth 1 -name eci_tee.out" "/tmp/eci_tee.out"
+run_case "xargs applet" "printf 'x\ny\n' | xargs echo" "x y"
+run_case "cmp applet" "printf A > /tmp/eci_a; printf B > /tmp/eci_b; cmp /tmp/eci_a /tmp/eci_b" "differ: char 1"
+run_case "mktemp applet" "mktemp /tmp/eci_tmp.XXXXXX" "/tmp/eci_tmp."
+run_case "stat applet" "printf STAT > /tmp/eci_st; stat -c %s /tmp/eci_st" "4"
+run_case "realpath applet" "realpath /tmp/eci_st" "/tmp/eci_st"
+run_case "hostname applet" "hostname" "aerosls"
 
 case "$OUT" in
     *'\n'*) bad "literal backslash-n appeared in console output (printf escapes were not decoded)" ;;
