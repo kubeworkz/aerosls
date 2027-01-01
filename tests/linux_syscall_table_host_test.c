@@ -173,6 +173,7 @@ int main(void)
         {  87, LSC_FD,    "unlink" },
         {  89, LSC_FD,    "readlink" },
         {  90, LSC_FD,    "chmod" },
+        {  95, LSC_LOCAL, "umask" },
         {  96, LSC_LOCAL, "gettimeofday" },
         /* The Python candidate's credential rows (tools/linux_python_candidate_syscall_census.txt):
          * the sidecar owns identity, so they are sidecar-local. */
@@ -263,7 +264,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows + increment 46's seven timing/socket rows + the guest console's link/chmod/getgroups/utimensat rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows + increment 46's seven timing/socket rows + the guest console's link/chmod/umask/getgroups/utimensat rows");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

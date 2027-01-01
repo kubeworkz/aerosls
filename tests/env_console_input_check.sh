@@ -397,7 +397,7 @@ run_case "chmod applet" "chmod 600 /tmp/eci_touch; stat -c %a /tmp/eci_touch" "6
 run_case "ln applet" "printf LNK > /tmp/eci_ln_a; ln /tmp/eci_ln_a /tmp/eci_ln_b; cat /tmp/eci_ln_b" "LNK"
 run_case "test applet" "test -f /tmp/eci_touch && echo TEST''-OK" "TEST-OK"
 run_case "[ applet" "[ -f /tmp/eci_touch ] && echo BRACKET''-OK" "BRACKET-OK"
-run_case "passwd and group for whoami/id" "mkdir /etc && printf 'root:x:0:0:root:/root:/bin/sh\\n' > /etc/passwd && printf 'root:x:0:\\n' > /etc/group && echo PASSWD''-OK" "PASSWD-OK"
+run_case "passwd and group for whoami/id" "mkdir -p /etc && printf 'root:x:0:0:root:/root:/bin/sh\\n' > /etc/passwd && printf 'root:x:0:\\n' > /etc/group && echo PASSWD''-OK" "PASSWD-OK"
 run_case "whoami applet" "whoami" "root"
 run_case "id applet" "id" "uid=0(root) gid=0(root) groups=0(root)"
 run_case "which applet" "which cat" "/bin/cat"

@@ -822,6 +822,7 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 #define LINUX_LINK        86u   /* guest console ln: hard link old -> new */
 #define LINUX_UNLINK      87u
 #define LINUX_CHMOD       90u   /* guest console chmod: path, mode bits */
+#define LINUX_UMASK       95u   /* per-task mask: mkdir -p saves/restores it */
 #define LINUX_GETGROUPS   115u  /* guest console id: one supplementary gid (0) */
 #define LINUX_GETDENTS64  217u
 #define LINUX_UTIMENSAT   280u  /* guest console touch: path, times ignored */

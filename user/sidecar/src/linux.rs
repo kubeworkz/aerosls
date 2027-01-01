@@ -330,6 +330,11 @@ const LINUX_FTRUNCATE: u64 = 77;
 const LINUX_RENAME: u64 = 82;
 const LINUX_MKDIR: u64 = 83;
 const LINUX_RMDIR: u64 = 84;
+/* umask (95): BusyBox mkdir -p wraps its mkdir calls in umask(0) / umask(old).
+ * The goal is a per-task mask (not a fixed 0 answer) so the restore call gets
+ * the mask the task actually had. Creation modes stay the caller's mode, as
+ * the VFS has always kept them. */
+const LINUX_UMASK: u64 = 95;
 const LINUX_LINK: u64 = 86;
 const LINUX_UNLINK: u64 = 87;
 const LINUX_CHMOD: u64 = 90;
@@ -4790,6 +4795,8 @@ struct LinuxTask {
     brk_mtop: u64,  /* increment 16: the anonymous-map cursor — born at  */
                     /* the limit, descending by every granted non-FIXED  */
                     /* mmap (the kernel's linux_mmap_top is its twin)    */
+    umask: u16,     /* per-task Linux umask: returned by umask(95), reset */
+                    /* to 022 at track, inherited by fork and kept by exec */
     sig: SigState,  /* increment 10: the signal seam's per-task state —  */
                     /* dispositions, mask, pending, and the tid tkill    */
                     /* matches (recorded from this task's OWN 218 echo)  */
@@ -4875,6 +4882,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         brk_limit: 0,
         brk_cur: 0,
         brk_mtop: 0,
+        umask: 0o022,
         sig: SigState::new(),
         gate: false,
         pid: 0,
@@ -4951,6 +4959,7 @@ pub fn track(
          * the limit, and the two can never meet — the kernel stamps
          * linux_mmap_top from the same manifest record. */
         t.brk_mtop = heap_limit;
+        t.umask = 0o022;
         t.gate = gate;
         /* The signal state is born with the task, like the fd table and
          * the ledger below: a reused registry slot must not inherit its
@@ -6411,6 +6420,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             kill_tgkill_answer(k, vfs, i, num, &args, payload, &mut sigstate)
         } else if num == LINUX_NANOSLEEP || num == LINUX_CLOCK_NANOSLEEP {
             sleep_answer(num, &args, payload, now_ns)
+        } else if num == LINUX_UMASK {
+            let old = tasks()[i].umask;
+            tasks()[i].umask = (args[0] as u16) & 0o777;
+            Answer::Reply(old as u64, STATUS_OK)
         } else {
           match num {
             /* M1: the network class's eight numbers route to their own

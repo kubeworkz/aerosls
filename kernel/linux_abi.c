@@ -233,6 +233,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  87, LSC_FD,     0 },   /* unlink */
     {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
     {  90, LSC_FD,     0 },   /* chmod — guest console chmod */
+    {  95, LSC_LOCAL,  0 },   /* umask — sidecar per-task mask (mkdir -p) */
     {  96, LSC_LOCAL,  0 },   /* gettimeofday — sidecar timeval (increment 45) */
     /* The credentials the Python candidate asks for. Nothing kernel-side is
      * read: the sidecar owns identity (procmgr's getuid), so these are
