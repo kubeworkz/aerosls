@@ -3,8 +3,8 @@
 # source-only launcher harness.
 #
 # ─── Why this exists ───────────────────────────────────────────────────────
-# run_guard_smokes.sh globs tests/*_smoke.sh, but ten of the
-# sixty-three need the linked kernel, its objects, or the built ISO
+# run_guard_smokes.sh globs tests/*_smoke.sh, but eleven of the
+# sixty-four need the linked kernel, its objects, or the built ISO
 # (they synthesize tooth inputs and then restore-check against the real
 # image, or boot the ISO under QEMU), so that runner only works on a
 # build host. The other fifty-three are source-only: they need only
@@ -63,8 +63,9 @@ cd "$(dirname "$0")/.."   # repo root
 # markers in run_checks.sh, plus the boot smokes (they boot
 # sls_operating_system.iso under QEMU, which only exists on a build host;
 # kernel-guards runs them for real right after `make x86-iso`). Keep in
-# step with what kernel-guards builds.
-BUILD_SMOKES="code_buffer_budget_smoke.sh kernel_image_end_smoke.sh no_hosted_link_smoke.sh no_tls_relocations_smoke.sh stack_frame_budget_smoke.sh phase5_boot_smoke.sh phase5_e1000_driver_smoke.sh unified_boot_check_smoke.sh env_create_boot_check_smoke.sh env_shell_surface_check_smoke.sh env_console_input_check_smoke.sh"
+# step with what kernel-guards builds. env_console_access_ro_check_smoke.sh
+# builds its own e7_ro_access ISOs with the bare-metal sidecar toolchain.
+BUILD_SMOKES="code_buffer_budget_smoke.sh kernel_image_end_smoke.sh no_hosted_link_smoke.sh no_tls_relocations_smoke.sh stack_frame_budget_smoke.sh phase5_boot_smoke.sh phase5_e1000_driver_smoke.sh unified_boot_check_smoke.sh env_create_boot_check_smoke.sh env_shell_surface_check_smoke.sh env_console_input_check_smoke.sh env_console_access_ro_check_smoke.sh"
 
 shopt -s nullglob
 smokes=(tests/*_smoke.sh)

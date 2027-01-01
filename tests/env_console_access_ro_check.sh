@@ -29,6 +29,11 @@
 # GUARD-KIND: runtime (needs the build toolchain and QEMU, or a prebuilt ISO
 # via RO_ACCESS_ISO).
 #
+# Teeth: tests/env_console_access_ro_check_smoke.sh — it removes the EROFS
+# refusal from Vfs::access, builds a real e7_ro_access ISO from that source,
+# and requires this guard to fail (rc=1) naming the missing ROACCESS-WOK-EROFS
+# marker; the unmodified guard must pass on the real ISO.
+#
 # Env knobs:
 #   RO_ACCESS_ISO          prebuilt ISO path (skip the build when set)
 #   RO_ACCESS_BOOT_ENTRY   1-based grub menu position (default 3 = unified)
