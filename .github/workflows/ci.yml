@@ -947,9 +947,12 @@ jobs:
           # bare-metal toolchain, both present in this job, so an abort here is
           # a broken setup, not an owed live cluster. env_console_input_check.sh
           # is named for the same reason: its live half needs the built ISO and
-          # QEMU, both present in this job. deploy.sh leaves REQUIRE_RUNTIME
-          # unset, so its runtime skips keep their deploy-gate meaning.
-          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh busybox_applets_check.sh env_console_input_check.sh
+          # QEMU, both present in this job. env_console_access_ro_check.sh is
+          # named too: it builds its own e7_ro_access ISO with the bare-metal
+          # toolchain and boots it under QEMU, both present here. deploy.sh
+          # leaves REQUIRE_RUNTIME unset, so its runtime skips keep their
+          # deploy-gate meaning.
+          REQUIRE_RUNTIME: e3_multi_env_boot_check.sh busybox_applets_check.sh env_console_input_check.sh env_console_access_ro_check.sh
         run: bash tests/run_checks.sh --require-all
         working-directory: aerosls2
 

@@ -67,6 +67,8 @@ pub mod console_shell;
 pub mod e7_abi_rows_probe;
 #[cfg(any(feature = "e7_busybox", feature = "e7_busybox_rest"))]
 pub mod e7_busybox;
+#[cfg(feature = "e7_ro_access")]
+pub mod ro_access_probe;
 pub mod e7_candidate;
 pub mod e7_exec_probe;
 pub mod e7_firstuser;

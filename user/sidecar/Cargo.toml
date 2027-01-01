@@ -53,3 +53,8 @@ e7_group_ckpt = []
 # table.
 e7_busybox = []
 e7_busybox_rest = []
+# Test-only read-only aerofs console profile: seed a tenant environment's root
+# with a v1 (read-only) aerofs image and stage the access(21) probe at
+# /tmp/ro_access_probe. Never a shipped profile; selected only by
+# `make x86-iso-ro-access` and tests/env_console_access_ro_check.sh.
+e7_ro_access = []
