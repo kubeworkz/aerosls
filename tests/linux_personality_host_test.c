@@ -1691,6 +1691,15 @@ int main(void)
         CHECK(p.src == 0x1234, "unlink carries one path");
         p = linux_fd_path_plan(LINUX_MKDIR, a);
         CHECK(p.src == 0x1234, "mkdir carries one path");
+        p = linux_fd_path_plan(LINUX_ACCESS, a);
+        CHECK(p.src == 0x1234 && p.two == 0,
+              "access carries one path in args[0]");
+        p = linux_fd_path_plan(LINUX_RMDIR, a);
+        CHECK(p.src == 0x1234 && p.two == 0,
+              "rmdir carries one path in args[0]");
+        p = linux_fd_path_plan(LINUX_UNLINKAT, a);
+        CHECK(p.src == 0x5678 && p.src2 == 0 && p.two == 0,
+              "unlinkat carries its path in args[1] — args[0] is the dirfd, never measured as a string");
         p = linux_fd_path_plan(LINUX_LSTAT, a);
         CHECK(p.src == 0x1234, "lstat carries one path");
         p = linux_fd_path_plan(LINUX_RENAME, a);

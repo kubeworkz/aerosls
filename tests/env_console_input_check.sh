@@ -30,6 +30,8 @@
 #     - awk fields:      printf '7 5\n' | awk '{print $1*$2}'
 #     - literal \" and \\ inside a double-quoted argument
 #     - each added applet (text, file, environment and utility commands)
+#     - directory removal through rmdir (84) and unlinkat (263): rmdir,
+#       rm -r and rm -rf on a directory tree in the guest console
 #   It asserts each expected output appears, no literal \n is left in the
 #   output, and no applet task reports ENOSYS/refusal/fault.
 #
@@ -86,7 +88,7 @@ else
     bad "$FIX is missing/empty"
 fi
 
-ADDED_APPLETS="grep sed awk sort cut tr uniq tee mkdir rm cp mv basename
+ADDED_APPLETS="grep sed awk sort cut tr uniq tee mkdir rmdir rm cp mv basename
 dirname env sleep yes uname date pwd find xargs cmp mktemp stat realpath hostname"
 applet_block="$(sed -n '/pub const APPLETS/,/];/p' "$SRC" 2>/dev/null)"
 for a in $ADDED_APPLETS; do
@@ -99,7 +101,7 @@ done
 
 for group in \
     'GREP SED AWK SORT CUT TR UNIQ TEE' \
-    'MKDIR RM CP MV BASENAME DIRNAME' \
+    'MKDIR RMDIR RM CP MV BASENAME DIRNAME' \
     'ENV SLEEP YES UNAME DATE PWD' \
     'FIND XARGS CMP MKTEMP STAT REALPATH HOSTNAME' \
     'FEATURE_FIND_MAXDEPTH FEATURE_STAT_FORMAT'; do
@@ -361,6 +363,9 @@ run_case "mkdir applet" "mkdir /tmp/eci_dir; find /tmp -maxdepth 1 -name eci_dir
 run_case "cp applet" "printf CP > /tmp/eci_cp; cp /tmp/eci_cp /tmp/eci_cp2; cat /tmp/eci_cp2" "CP"
 run_case "mv applet" "mv /tmp/eci_cp2 /tmp/eci_mv; cat /tmp/eci_mv" "CP"
 run_case "rm applet" "rm -f /tmp/eci_cp /tmp/eci_mv; cat /tmp/eci_mv" "No such file or directory"
+run_case "rmdir applet" "mkdir /tmp/eci_rd; rmdir /tmp/eci_rd; ls /tmp/eci_rd >/dev/null 2>&1 && echo STILL''-THERE || echo RMDIR''-OK" "RMDIR-OK"
+run_case "rm -r directory" "mkdir /tmp/eci_r1; mkdir /tmp/eci_r1/sub; printf X > /tmp/eci_r1/sub/f; yes | rm -r /tmp/eci_r1; ls /tmp/eci_r1 >/dev/null 2>&1 && echo STILL''-THERE || echo RM''-R-OK" "RM-R-OK"
+run_case "rm -rf directory" "mkdir /tmp/eci_r2; mkdir /tmp/eci_r2/sub; printf Y > /tmp/eci_r2/sub/f; rm -rf /tmp/eci_r2; ls /tmp/eci_r2 >/dev/null 2>&1 && echo STILL''-THERE || echo RM''-RF-OK" "RM-RF-OK"
 run_case "basename applet" "basename /a/b/c.txt" "c.txt"
 run_case "dirname applet" "dirname /a/b/c.txt" "/a/b"
 run_case "env applet" "env ECI_VAR=ok" "ECI_VAR=ok"

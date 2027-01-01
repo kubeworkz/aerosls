@@ -3427,16 +3427,19 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
     }
 
     /// Check file accessibility (POSIX `access(2)`).  In v1 this
-    /// simply verifies the path exists; permission bits are not
-    /// enforced.
-    pub fn access(&mut self, task: u32, path: &str, _mode: u32) -> Result<(), Errno> {
+    /// verifies the path exists, and a W_OK (bit 2) request on a
+    /// read-only filesystem is EROFS as Linux answers — for root too.
+    /// Permission bits are not enforced.
+    pub fn access(&mut self, task: u32, path: &str, mode: u32) -> Result<(), Errno> {
         let full = self.full_path(task, path)?;
         let (fs_idx, rel) = self.resolve(&full)?;
-        if rel.is_empty() {
-            return Ok(()); // root always accessible
-        }
         let fs = self.fs_mut(fs_idx)?;
-        fs.lookup(&rel)?;
+        if !rel.is_empty() {
+            fs.lookup(&rel)?;
+        }
+        if mode & 2 != 0 && fs.read_only() {
+            return Err(Errno::ERofs); // W_OK on a read-only filesystem
+        }
         Ok(())
     }
 

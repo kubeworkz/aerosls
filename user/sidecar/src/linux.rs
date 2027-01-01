@@ -324,11 +324,15 @@ const LINUX_STAT: u64 = 4;
 const LINUX_LSTAT: u64 = 6;
 const LINUX_LSEEK: u64 = 8;
 const LINUX_FCNTL: u64 = 72;
+const LINUX_ACCESS: u64 = 21;
 const LINUX_FSYNC: u64 = 74;
 const LINUX_FTRUNCATE: u64 = 77;
 const LINUX_RENAME: u64 = 82;
 const LINUX_MKDIR: u64 = 83;
+const LINUX_RMDIR: u64 = 84;
 const LINUX_UNLINK: u64 = 87;
+const LINUX_UNLINKAT: u64 = 263;
+const LINUX_AT_REMOVEDIR: u32 = 0x200;
 const LINUX_GETDENTS64: u64 = 217;
 /// Increment 45: the syscall-gap batch's fd/local numbers.
 const LINUX_PIPE: u64 = 22;
@@ -2312,8 +2316,8 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     const H: usize = LINUX_SYSCALL_REQ_BYTES;
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
-        LINUX_MKDIR | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT |
-        LINUX_READLINKAT =>
+        LINUX_MKDIR | LINUX_RMDIR | LINUX_UNLINKAT | LINUX_ACCESS
+        | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT | LINUX_READLINKAT =>
             (H + 1, H + LINUX_PATH_CAP + 1),
         LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
@@ -3634,11 +3638,80 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
         /* unlink (87): the VFS's own rules (a directory is EISDIR, a
          * missing name ENOENT — each crosses under its own number now).
          * The census unlinks three pruned backups, all files. */
+        /* access (21): BusyBox rm without -f asks whether the parent
+         * directory is writable before it descends. The VFS answers the
+         * existence check and refuses W_OK on a read-only filesystem
+         * with EROFS, as Linux does — for root too. The guest's only uid
+         * is 0, so R_OK and W_OK are otherwise granted, and X_OK needs
+         * some execute bit set. Any bit above R_OK|W_OK|X_OK is EINVAL. */
+        LINUX_ACCESS => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            let mode = args[1] as u32;
+            if mode & !7 != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            match vfs.access(vt, path, mode) {
+                Ok(()) => {
+                    if mode & 1 == 0 {
+                        return Answer::Reply(0, STATUS_OK);
+                    }
+                    match vfs.stat(vt, path) {
+                        Ok(st) if st.mode & 0o111 != 0 => {
+                            Answer::Reply(0, STATUS_OK)
+                        }
+                        Ok(_) => Answer::Reply(0, E_ACCES),
+                        Err(e) => Answer::Reply(0, cap_of(e)),
+                    }
+                }
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
         LINUX_UNLINK => {
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
             };
             match vfs.unlink(vt, path) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* rmdir (84): the VFS's own rule — directories only, only when
+         * empty (ENOTDIR / ENOTEMPTY cross under their own numbers). */
+        LINUX_RMDIR => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.rmdir(vt, path) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* unlinkat (263): the *at spelling of unlink and rmdir that
+         * musl/BusyBox call (rm -r, rm -rf, rmdir). args[0] is the dirfd
+         * — AT_FDCWD only in v1, checked at 32-bit signed width like
+         * openat, any other dirfd refused by name — args[1] is the
+         * pathname (the kernel attaches it) and args[2] is the flag
+         * word: AT_REMOVEDIR selects rmdir, 0 selects unlink, any other
+         * bit is EINVAL by name. */
+        LINUX_UNLINKAT => {
+            if args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            let flags = args[2] as u32;
+            if flags & !LINUX_AT_REMOVEDIR != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let res = if flags & LINUX_AT_REMOVEDIR != 0 {
+                vfs.rmdir(vt, path)
+            } else {
+                vfs.unlink(vt, path)
+            };
+            match res {
                 Ok(()) => Answer::Reply(0, STATUS_OK),
                 Err(e) => Answer::Reply(0, cap_of(e)),
             }
@@ -6287,7 +6360,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_FSTAT | LINUX_IOCTL | LINUX_READV | LINUX_READLINK
             | LINUX_STAT | LINUX_NEWFSTATAT | LINUX_READLINKAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
-            | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_UNLINK
+            | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_RMDIR
+            | LINUX_ACCESS | LINUX_UNLINK | LINUX_UNLINKAT
             | LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
             | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1
             | LINUX_PIPE | LINUX_PIPE2 | LINUX_DUP | LINUX_DUP2
@@ -7431,10 +7505,11 @@ mod tests {
         let mut fds = console_fds();
         let mut vfs = Vfs::<aerosls_kernel_sim::FakeKernel, TestAlloc>::new();
         let mut net: Option<&mut Box<dyn SocketOps>> = None;
+        let mut sig = SigState::new();
         let payload = b"hello\n";
         let args = [1u64, 0x1000, 2, payload.len() as u64, 0, 0];
         match answer_file(LINUX_WRITEV, &args, &mut fds, 0, &mut vfs,
-                          &mut net, payload, &console, 0, false) {
+                          &mut net, payload, &mut sig, &console, 0, false) {
             Answer::Write(n) => assert_eq!(n, payload.len(),
                 "writev carries the whole gathered payload"),
             other => panic!("writev to console: {:?}", other),
@@ -7443,11 +7518,11 @@ mod tests {
          * zero-byte success when the descriptor is valid. */
         let a = answer_file(LINUX_WRITEV, &[9, 0x1000, 2, 3, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"abc",
-                            &console, 0, false);
+                            &mut sig, &console, 0, false);
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "writev bad fd: {:?}", a);
         let a = answer_file(LINUX_WRITEV, &[1, 0, 0, 0, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"",
-                            &console, 0, false);
+                            &mut sig, &console, 0, false);
         assert!(matches!(a, Answer::Write(0)), "writev zero iov: {:?}", a);
     }
 
@@ -9278,6 +9353,17 @@ mod tests {
                        (LINUX_SYSCALL_REQ_BYTES + 1,
                         LINUX_SYSCALL_REQ_BYTES + LINUX_PATH_CAP + 1));
         }
+        /* The console directory-removal rows carry one path string each
+         * (access shares the one-string payload). */
+        for n in [LINUX_RMDIR, LINUX_UNLINKAT, LINUX_ACCESS] {
+            assert_eq!(expected_req_range(n, &a),
+                       (LINUX_SYSCALL_REQ_BYTES + 1,
+                        LINUX_SYSCALL_REQ_BYTES + LINUX_PATH_CAP + 1));
+        }
+        assert_eq!(LINUX_ACCESS, 21, "access's Linux number");
+        assert_eq!(LINUX_RMDIR, 84, "rmdir's Linux number");
+        assert_eq!(LINUX_UNLINKAT, 263, "unlinkat's Linux number");
+        assert_eq!(LINUX_AT_REMOVEDIR, 0x200, "AT_REMOVEDIR's Linux value");
     }
 
     #[test]

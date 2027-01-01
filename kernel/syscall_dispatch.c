@@ -2010,9 +2010,10 @@ uint64_t do_syscall(uint64_t num, void* arg) {
                     fwd_len += plan.len;
                 } else {
                     /* E7 step 4 (the file class): the path numbers' own
-                     * attach — open/stat/lstat/unlink/mkdir carry one
-                     * NUL-terminated string behind the header, rename
-                     * TWO back to back (the sidecar splits at the first
+                     * attach — open/stat/lstat/unlink/mkdir/rmdir carry
+                     * one NUL-terminated string behind the header (the
+                     * *at forms take it from args[1]), rename TWO back
+                     * to back (the sidecar splits at the first
                      * NUL and validates the second's, its twin of these
                      * bounds). Measured and copied HERE, where the cr3
                      * is in scope, still before the post: a span ring 3

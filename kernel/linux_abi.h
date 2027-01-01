@@ -812,12 +812,19 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 #define LINUX_LSTAT       6u
 #define LINUX_LSEEK       8u
 #define LINUX_FCNTL       72u
+#define LINUX_ACCESS      21u   /* guest console rm without -f: path in
+                                 * args[0], mode bits in args[1]             */
 #define LINUX_FSYNC       74u
 #define LINUX_FTRUNCATE   77u
 #define LINUX_RENAME      82u
 #define LINUX_MKDIR       83u
+#define LINUX_RMDIR       84u   /* guest console rmdir / rm -r: path in args[0] */
 #define LINUX_UNLINK      87u
 #define LINUX_GETDENTS64  217u
+#define LINUX_UNLINKAT    263u  /* guest console rm -r / rm -rf: dirfd
+                                 * in args[0] (AT_FDCWD only), path in
+                                 * args[1], flag word in args[2]          */
+#define LINUX_AT_REMOVEDIR 0x200u
 
 /* Path bytes: the twin of FD_PAYLOAD_CAP, and the shim's NAMED
  * divergence from Linux's PATH_MAX 4096 — a longer path is refused by
@@ -927,8 +934,10 @@ struct LinuxFdReplyPlan {
 };
 
 /* The path plan (the forward's second shape): open/stat/lstat/unlink/
- * mkdir carry ONE pathname out of the child (args[0]), rename TWO
- * (args[0], args[1]). The plan is a pure CLASSIFIER — which registers
+ * mkdir/rmdir carry ONE pathname out of the child (args[0]), the *at
+ * forms put it in args[1] (openat/newfstatat/readlinkat/unlinkat), and
+ * rename carries TWO (args[0], args[1]). The plan is a pure CLASSIFIER —
+ * which registers
  * name paths — because measuring a string touches the child's bytes and
  * needs a cr3. linux_path_measure (below) does the measuring at the
  * attach, still first-trap: a span ring 3 could not read is

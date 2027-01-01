@@ -192,6 +192,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  16, LSC_FD,     0 },   /* ioctl — the Python candidate's census */
     {  19, LSC_FD,     0 },   /* readv — the Python candidate's census */
     {  20, LSC_FD,     0 },   /* writev — scatter/gather; gathered by the kernel */
+    {  21, LSC_FD,     0 },   /* access — guest console rm without -f */
     {  22, LSC_FD,     0 },   /* pipe — increment 45 fd-table gap */
     {  32, LSC_FD,     0 },   /* dup — increment 45 fd-table gap */
     {  33, LSC_FD,     0 },   /* dup2 — increment 45 fd-table gap */
@@ -227,6 +228,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  79, LSC_FD,     0 },   /* getcwd — path resolution; the Python census */
     {  82, LSC_FD,     0 },   /* rename — the .img.partial -> final swap */
     {  83, LSC_FD,     0 },   /* mkdir */
+    {  84, LSC_FD,     0 },   /* rmdir — guest console rm -r / rmdir */
     {  87, LSC_FD,     0 },   /* unlink */
     {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
     {  96, LSC_LOCAL,  0 },   /* gettimeofday — sidecar timeval (increment 45) */
@@ -259,6 +261,8 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 247, LSC_TASK,   0 },   /* waitid — P1-E: child exit status + siginfo */
     { 257, LSC_FD,     0 },   /* openat — the gate's measured path open (I4) */
     { 262, LSC_FD,     0 },   /* newfstatat — M2: ld.so object stat */
+    { 263, LSC_FD,     0 },   /* unlinkat — guest console rm -r / rm -rf:
+                               * unlink or rmdir by the AT_REMOVEDIR flag */
     { 267, LSC_FD,     0 },   /* readlinkat — M2: ld.so path resolution */
     { 273, LSC_THREAD, 0 },   /* set_robust_list — I5: the thread's robust list,
                                * walked and marked at its own exit; the row
@@ -1694,8 +1698,9 @@ struct LinuxFdReplyPlan linux_recvmsg_reply_plan(const uint8_t mh[56],
     return p;
 }
 
-/* The path plan (step 4): open/stat/lstat/unlink/mkdir carry ONE
- * pathname out of the child, rename TWO. The plan stays a pure
+/* The path plan (step 4): open/stat/lstat/unlink/mkdir/rmdir carry ONE
+ * pathname out of the child (the *at forms in args[1]), rename TWO. The
+ * plan stays a pure
  * CLASSIFIER over (num, args) — which register names a path, how many
  * of them — because measuring a string means touching the child's
  * bytes, and that needs the page walker and a cr3. The bytes are
@@ -1711,15 +1716,18 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
     p.refuse = 0;
     if (num != LINUX_RENAME && num != LINUX_OPEN && num != LINUX_OPENAT &&
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
-        num != LINUX_MKDIR && num != LINUX_READLINK && num != LINUX_EXECVE &&
+        num != LINUX_MKDIR && num != LINUX_RMDIR && num != LINUX_UNLINKAT &&
+        num != LINUX_ACCESS && num != LINUX_READLINK && num != LINUX_EXECVE &&
         num != LINUX_NEWFSTATAT && num != LINUX_READLINKAT) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
-    /* openat/newfstatat/readlinkat's args[0] is the dirfd; the pathname is
-     * args[1]. Every other path number names its path in args[0]. */
+    /* openat/newfstatat/readlinkat/unlinkat's args[0] is the dirfd; the
+     * pathname is args[1]. Every other path number names its path in
+     * args[0]. */
     p.src  = (num == LINUX_OPENAT || num == LINUX_NEWFSTATAT ||
-              num == LINUX_READLINKAT) ? args[1] : args[0];
+              num == LINUX_READLINKAT || num == LINUX_UNLINKAT)
+             ? args[1] : args[0];
     p.two  = (num == LINUX_RENAME);
     p.src2 = p.two ? args[1] : 0;
     return p;
