@@ -19,7 +19,8 @@
 #
 # Added applets: grep, sed, awk, sort, cut, tr, uniq, tee;
 #   mkdir, rm, cp, mv, basename, dirname, env, sleep, yes, uname, date,
-#   pwd, find, xargs, cmp, mktemp, stat, realpath, hostname.
+#   pwd, find, xargs, cmp, mktemp, stat, realpath, hostname,
+#   touch, chmod, ln, test, [, whoami, id, which.
 #
 # Live half:
 #   Boots the unified ISO on a private QEMU port (no live cluster touched),
@@ -89,7 +90,8 @@ else
 fi
 
 ADDED_APPLETS="grep sed awk sort cut tr uniq tee mkdir rmdir rm cp mv basename
-dirname env sleep yes uname date pwd find xargs cmp mktemp stat realpath hostname"
+dirname env sleep yes uname date pwd find xargs cmp mktemp stat realpath hostname
+touch chmod ln test [ whoami id which"
 applet_block="$(sed -n '/pub const APPLETS/,/];/p' "$SRC" 2>/dev/null)"
 for a in $ADDED_APPLETS; do
     if grep -qF "\"$a\"" <<< "$applet_block"; then
@@ -104,6 +106,7 @@ for group in \
     'MKDIR RMDIR RM CP MV BASENAME DIRNAME' \
     'ENV SLEEP YES UNAME DATE PWD' \
     'FIND XARGS CMP MKTEMP STAT REALPATH HOSTNAME' \
+    'TOUCH CHMOD LN TEST TEST1 WHOAMI ID WHICH' \
     'FEATURE_FIND_MAXDEPTH FEATURE_STAT_FORMAT'; do
     if grep -qF "$group" "$BLD" 2>/dev/null; then
         ok "build_busybox_minimal.sh enables $group"
@@ -154,7 +157,15 @@ if [ "$(uname -s 2>/dev/null)" = Linux ] && [ "$(uname -m 2>/dev/null)" = x86_64
        mt="$("$BT/mktemp" 2>/dev/null)" && [ -n "$mt" ] && rm -f "$mt" && \
        "$BT/stat" -c %s "$HD/a" > "$W/h.out" 2>/dev/null && grep -qxF 0 "$W/h.out" && \
        "$BT/realpath" "$HD/a" > "$W/h.out" 2>/dev/null && grep -qxF "$HD/a" "$W/h.out" && \
-       [ -n "$("$BT/hostname" 2>/dev/null)" ]; then
+       [ -n "$("$BT/hostname" 2>/dev/null)" ] && \
+       "$BT/touch" "$HD/t" 2>/dev/null && [ -f "$HD/t" ] && \
+       "$BT/chmod" 600 "$HD/t" 2>/dev/null && \
+       "$BT/stat" -c %a "$HD/t" > "$W/h.out" 2>/dev/null && grep -qxF 600 "$W/h.out" && \
+       "$BT/ln" "$HD/t" "$HD/t2" 2>/dev/null && [ -f "$HD/t2" ] && \
+       "$BT/test" -f "$HD/t" 2>/dev/null && "$BT/[" -f "$HD/t" ] 2>/dev/null && \
+       [ -n "$("$BT/whoami" 2>/dev/null)" ] && \
+       "$BT/id" -u > "$W/h.out" 2>/dev/null && [ -s "$W/h.out" ] && \
+       "$BT/which" cat > "$W/h.out" 2>/dev/null && [ -s "$W/h.out" ]; then
         ok "fixture runs the added file, environment and utility applets on the host"
     else
         bad "fixture failed a host applet run (an applet is missing from the binary)"
@@ -381,6 +392,15 @@ run_case "mktemp applet" "mktemp /tmp/eci_tmp.XXXXXX" "/tmp/eci_tmp."
 run_case "stat applet" "printf STAT > /tmp/eci_st; stat -c %s /tmp/eci_st" "4"
 run_case "realpath applet" "realpath /tmp/eci_st" "/tmp/eci_st"
 run_case "hostname applet" "hostname" "aerosls"
+run_case "touch applet" "touch /tmp/eci_touch; ls /tmp/eci_touch" "/tmp/eci_touch"
+run_case "chmod applet" "chmod 600 /tmp/eci_touch; stat -c %a /tmp/eci_touch" "600"
+run_case "ln applet" "printf LNK > /tmp/eci_ln_a; ln /tmp/eci_ln_a /tmp/eci_ln_b; cat /tmp/eci_ln_b" "LNK"
+run_case "test applet" "test -f /tmp/eci_touch && echo TEST''-OK" "TEST-OK"
+run_case "[ applet" "[ -f /tmp/eci_touch ] && echo BRACKET''-OK" "BRACKET-OK"
+run_case "passwd and group for whoami/id" "mkdir /etc && printf 'root:x:0:0:root:/root:/bin/sh\\n' > /etc/passwd && printf 'root:x:0:\\n' > /etc/group && echo PASSWD''-OK" "PASSWD-OK"
+run_case "whoami applet" "whoami" "root"
+run_case "id applet" "id" "uid=0(root) gid=0(root) groups=0(root)"
+run_case "which applet" "which cat" "/bin/cat"
 
 case "$OUT" in
     *'\n'*) bad "literal backslash-n appeared in console output (printf escapes were not decoded)" ;;

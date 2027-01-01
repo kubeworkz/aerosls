@@ -169,8 +169,10 @@ int main(void)
         {  82, LSC_FD,    "rename" },
         {  83, LSC_FD,    "mkdir" },
         {  84, LSC_FD,    "rmdir" },
+        {  86, LSC_FD,    "link" },
         {  87, LSC_FD,    "unlink" },
         {  89, LSC_FD,    "readlink" },
+        {  90, LSC_FD,    "chmod" },
         {  96, LSC_LOCAL, "gettimeofday" },
         /* The Python candidate's credential rows (tools/linux_python_candidate_syscall_census.txt):
          * the sidecar owns identity, so they are sidecar-local. */
@@ -179,6 +181,7 @@ int main(void)
         { 107, LSC_LOCAL, "geteuid" },
         { 108, LSC_LOCAL, "getegid" },
         { 110, LSC_TASK,  "getppid" },
+        { 115, LSC_LOCAL, "getgroups" },
         { 129, LSC_SIG,   "rt_sigqueueinfo" },
         { 131, LSC_SIG,   "sigaltstack" },
         { 158, LSC_MSR,   "arch_prctl" },
@@ -200,6 +203,7 @@ int main(void)
         { 263, LSC_FD,    "unlinkat" },
         { 267, LSC_FD,    "readlinkat" },
         { 273, LSC_THREAD,"set_robust_list" },
+        { 280, LSC_FD,    "utimensat" },
         { 281, LSC_FD,    "epoll_pwait" },
         { 290, LSC_FD,    "eventfd2" },
         { 291, LSC_FD,    "epoll_create1" },
@@ -259,7 +263,7 @@ int main(void)
         CHECK(strcmp(linux_syscall_class_name(LSC_UNKNOWN), "unknown") == 0,
               "LSC_UNKNOWN's name is \"unknown\" (the refusal line's wording)");
         CHECK(linux_syscall_table_len == sizeof(want) / sizeof(want[0]),
-              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows + increment 46's seven timing/socket rows");
+              "the table's length equals the checked rows (27 census numbers + the 4 Go-gate epoll/eventfd rows + clone + the three I2 task rows + I3's futex row + I4's openat row + increment 29's rt_sigreturn + I5's set_robust_list row + M1's eight network rows + the Python census's ten rows + P1-B's clone3 row + P1-E's four fork/vfork/wait4/waitid rows + increment 38's kill/tgkill rows + increment 42's two sigqueueinfo rows + increment 46's seven timing/socket rows + the guest console's link/chmod/getgroups/utimensat rows");
     }
 
     printf("linux_syscall_table_host_test: %d passed, %d failed\n",

@@ -917,6 +917,17 @@ if ! grep -qF 'cmp rax, 131' "$ASM" && \
 else
     bad "R9. the asm fast path claims 131 again (or the sidecar's SS_DISABLE answer/SLS arm is gone) — a Linux sigaltstack(NULL,&old) would become an SLS svc_crash, the old stack_t would stay zeroed, std would skip the guard-page mmap+mprotect, and every other clause could stay green while the real firstuser's guard call silently vanished"
 fi
+if ! grep -qE 'cmp +rax, 115' "$ASM" && \
+   ! grep -qF 'je  .do_sls_grant' "$ASM" && \
+   grep -qF '115 (getgroups in the Linux guest console, grant in the SLS table) is' "$ASM" && \
+   grep -qF 'deliberately NOT routed here, for the same reason as 110 and 131:' "$ASM" && \
+   grep -qF 'case SYS_SLS_GRANT:' "$DISP" && \
+   grep -qF '#define LINUX_GETGROUPS   115u' "$LABH" && \
+   grep -qF 'LINUX_GETGROUPS => {' "$LRS"; then
+    ok "R10. getgroups (115) is NOT in the asm number chain — the personality branch, not the number alone, decides it: a Linux id's getgroups reaches the sidecar's LINUX_GETGROUPS arm instead of becoming an SLS grant, and SLS still reaches SYS_SLS_GRANT through do_syscall's own arm"
+else
+    bad "R10. the asm fast path claims 115 again (or the getgroups answer/SLS arm is gone) — a Linux id's getgroups would become an SLS grant and crash the kernel on the guest pointer, and every other clause could stay green while the live id lookup silently vanished"
+fi
 
 # ─── S. poll (7) — readiness and timed wakeups (E7 increment 24) ───────────
 # The firstuser's last ENOSYS answer is now a REAL call. The kernel copies

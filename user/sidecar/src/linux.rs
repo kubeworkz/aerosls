@@ -330,7 +330,12 @@ const LINUX_FTRUNCATE: u64 = 77;
 const LINUX_RENAME: u64 = 82;
 const LINUX_MKDIR: u64 = 83;
 const LINUX_RMDIR: u64 = 84;
+const LINUX_LINK: u64 = 86;
 const LINUX_UNLINK: u64 = 87;
+const LINUX_CHMOD: u64 = 90;
+const LINUX_GETGROUPS: u64 = 115;
+const LINUX_UTIMENSAT: u64 = 280;
+const LINUX_AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const LINUX_UNLINKAT: u64 = 263;
 const LINUX_AT_REMOVEDIR: u32 = 0x200;
 const LINUX_GETDENTS64: u64 = 217;
@@ -2317,9 +2322,10 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
         LINUX_MKDIR | LINUX_RMDIR | LINUX_UNLINKAT | LINUX_ACCESS
-        | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT | LINUX_READLINKAT =>
+        | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT | LINUX_READLINKAT
+        | LINUX_CHMOD | LINUX_UTIMENSAT =>
             (H + 1, H + LINUX_PATH_CAP + 1),
-        LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
+        LINUX_RENAME | LINUX_LINK => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
     }
 }
@@ -2359,6 +2365,7 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * return value, and none may exceed the caller's own buffer. */
         LINUX_GETCWD => args[0] != 0 && len >= 1 &&
             len <= args[1] as usize && len <= STR_REPLY_CAP,
+        LINUX_GETGROUPS => if args[0] == 0 { len == 0 } else { len == 4 },
         LINUX_READLINK => args[1] != 0 && len <= args[2] as usize &&
             len <= STR_REPLY_CAP,
         LINUX_READLINKAT => args[2] != 0 && args[3] != 0 &&
@@ -3643,7 +3650,10 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * existence check and refuses W_OK on a read-only filesystem
          * with EROFS, as Linux does — for root too. The guest's only uid
          * is 0, so R_OK and W_OK are otherwise granted, and X_OK needs
-         * some execute bit set. Any bit above R_OK|W_OK|X_OK is EINVAL. */
+         * some execute bit set. Any bit above R_OK|W_OK|X_OK is EINVAL.
+         * An armed BusyBox console's /bin/<applet> is a zero-byte PATH
+         * marker, so a read/execute check on it succeeds here just as
+         * stat answers it in the stat arm (which makes `which` work). */
         LINUX_ACCESS => {
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
@@ -3665,8 +3675,70 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                         Err(e) => Answer::Reply(0, cap_of(e)),
                     }
                 }
+                Err(Errno::ENoent)
+                    if applet_exec_fallback(path) && mode & 2 == 0 =>
+                    Answer::Reply(0, STATUS_OK),
                 Err(e) => Answer::Reply(0, cap_of(e)),
             }
+        }
+        /* chmod (90): BusyBox chmod calls chmod(path, mode). The VFS's
+         * own chmod keeps the file-type bits and refuses a read-only
+         * store with EROFS. */
+        LINUX_CHMOD => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.chmod(vt, path, args[1] as u16) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* link (86): BusyBox ln hard link calls link(old, new); the two
+         * paths ride back to back like rename. Ramfs answers hard links;
+         * a v2 aerofs store has no link count and answers ENOSYS. */
+        LINUX_LINK => {
+            let Some((old, new)) = path_pair(payload) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.link(vt, old, new) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* utimensat (280): BusyBox touch asks utimensat(AT_FDCWD, path,
+         * times, flags). The directory fd must be AT_FDCWD, flags only
+         * AT_SYMLINK_NOFOLLOW (a current time is stamped), and the times
+         * pointer is not staged: every successful call sets mtime to the
+         * monotonic clock in seconds. A missing path is ENOENT so touch
+         * takes its open(O_CREAT) path. */
+        LINUX_UTIMENSAT => {
+            if args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            if args[3] as u32 & !LINUX_AT_SYMLINK_NOFOLLOW != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            let secs = (now_ns / 1_000_000_000) as u32;
+            match vfs.utime(vt, path, secs) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* getgroups (115): BusyBox id asks for the supplementary groups.
+         * This side's identity model is one uid/gid (0) and one group. */
+        LINUX_GETGROUPS => {
+            if args[0] == 0 {
+                return Answer::Reply(1, STATUS_OK);
+            }
+            if args[1] == 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[..4].copy_from_slice(&0u32.to_le_bytes());
+            Answer::ReplyBytes(1, 4, b)
         }
         LINUX_UNLINK => {
             let Some(path) = path_arg(payload, 0) else {
@@ -6361,7 +6433,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_STAT | LINUX_NEWFSTATAT | LINUX_READLINKAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_RMDIR
-            | LINUX_ACCESS | LINUX_UNLINK | LINUX_UNLINKAT
+            | LINUX_ACCESS | LINUX_CHMOD | LINUX_LINK | LINUX_UTIMENSAT
+            | LINUX_GETGROUPS | LINUX_UNLINK | LINUX_UNLINKAT
             | LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
             | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1
             | LINUX_PIPE | LINUX_PIPE2 | LINUX_DUP | LINUX_DUP2

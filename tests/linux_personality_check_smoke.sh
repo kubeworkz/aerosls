@@ -1621,6 +1621,14 @@ seed "$W/t187"
 sed -i '/{  20, LSC_FD,     0 }/d' "$W/t187/kernel/linux_abi.c"
 tooth writev-table-row-gone AV "the writev table row was removed" "$W/t187"
 
+# t188: the asm number chain claims 115 (getgroups) again. The exact wall the
+# live id guard run hit: getgroups became an SLS grant and crashed the kernel
+# on the guest pointer. R10 must red by name even though the sidecar arm and
+# SLS dispatcher arm are still present.
+seed "$W/t188"
+sed -i '/je  .do_sls_role_set/a\    cmp rax, 115\n    je  .do_sls_grant' "$W/t188/arch/x86/syscall.asm"
+tooth getgroups-asm-hijack R10 "the asm number chain claims 115 again" "$W/t188"
+
 echo
 echo "linux_personality_check_smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
