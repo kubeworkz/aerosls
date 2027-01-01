@@ -765,7 +765,7 @@ sidecar deliberately still owed. What exists now:
   takes exactly the path it always took.
 
 **Host test** (`tests/linux_personality_host_test.c`, 19 checks at
-increment 2; 313 `CHECK` sites today): the predicate's truth table including
+increment 2; 316 `CHECK` sites today): the predicate's truth table including
 the "an unrecognised personality intercepts nothing" case (§10.3's
 inversion is its sabotage tooth),
 `PROC_PERSONALITY_SLS == 0` (BSS zero-init is the safe default), the
@@ -5031,7 +5031,7 @@ ends. Clause **AD** pins the crossing and its order (the stage is armed
 before the describe, the commit sits after the payload copy, the sidecar's
 ordinary arm has `sig.mask = new_mask;` (the epoll temporary-mask arm
 landed at increment 54 is the other writer)).
-`tests/linux_personality_host_test.c` (249 checks in that run; 313
+`tests/linux_personality_host_test.c` (249 checks in that run; 316
 `CHECK` sites today) carries the prerequisite
 the arm needed: tkill's three payloadless successes are 0-byte successes
 alongside read and getdents64, while a staged struct number still refuses
