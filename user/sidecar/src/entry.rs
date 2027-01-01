@@ -517,11 +517,15 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
      * built-in `sh` applet (boot() skipped init for identity sidecars).
      * Each spawn failure falls back to the built-in shell so the console
      * still works, and logs why. */
+    #[cfg(feature = "e7_ro_access")]
+    let mut ro_shell_vt: Option<u32> = None;
     if caps.identity.is_some() {
         let mut ok = false;
         match crate::console_shell::spawn(&RealKernel, caps.budget_base, caps.budget_len) {
             Ok(sp) => match booted.proc.vfs.add_task() {
                 Ok(vt) => {
+                    #[cfg(feature = "e7_ro_access")]
+                    { ro_shell_vt = Some(vt); }
                     if crate::linux::track(
                         sp.ch_r,
                         sp.ch_w,
@@ -545,6 +549,19 @@ pub extern "C" fn rust_entry(bib_ptr: *const u8) -> ! {
         if !ok {
             booted.proc.spawn_init(aerosls_procmgr::Program::new("sh", crate::applets::sh));
             klog(b"[POSIX] console shell: built-in sh fallback", 0, b"\n");
+        }
+    }
+
+    /* Test-only `e7_ro_access` profile: stage the guest-console probe ELF at
+     * /tmp/ro_access_probe in this environment's VFS. The guard sends that
+     * path to the BusyBox console to prove access(21) W_OK -> EROFS on the
+     * read-only v1 root (seeded by boot.rs). Never compiled when the feature
+     * is off. */
+    #[cfg(feature = "e7_ro_access")]
+    if let Some(vt) = ro_shell_vt {
+        match crate::ro_access_probe::stage(&mut booted.proc.vfs, vt) {
+            Ok(()) => klog(b"[RO-ACCESS] probe staged at /tmp/ro_access_probe", 0, b"\n"),
+            Err(_) => klog(b"[RO-ACCESS] probe stage FAILED", 0, b"\n"),
         }
     }
 

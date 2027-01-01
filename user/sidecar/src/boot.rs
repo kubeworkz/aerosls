@@ -266,6 +266,26 @@ pub fn boot<K: Kernel, A: BufferAlloc>(
                 return Err(BootErr::MountRefused(name));
             }
         }
+        // Test-only `e7_ro_access` profile: a tenant environment's root
+        // ramdisk gets a minimal v1 (read-only) aerofs image, so the mount
+        // below takes the read-only branch instead of formatting v2. The
+        // guard tests/env_console_access_ro_check.sh observes access(21)
+        // W_OK -> EROFS through that environment's guest console. A shipped
+        // build compiles none of this.
+        #[cfg(feature = "e7_ro_access")]
+        if caps.identity.is_some() {
+            let mut b = aerosls_vfs::ImageBuilder::new();
+            b.add_dir("/root", 0o755);
+            let img = b.build();
+            const BS: usize = aerosls_proto::BLOCK_SIZE as usize;
+            for (i, blk) in img.chunks(BS).enumerate() {
+                let mut raw = [0u8; BS];
+                raw[..blk.len()].copy_from_slice(blk);
+                cache.write_block(i as u64, &raw)
+                    .map_err(|_| BootErr::Mount(Errno::EIo))?;
+            }
+            cache.flush().map_err(|_| BootErr::Mount(Errno::EIo))?;
+        }
         // 3. Mount the root aerofs image, formatting it first if the store is
         //    empty (a tenant environment's ramdisk starts as blank
         //    k_alloc_region memory — E3). The pre-seeded system rootfs has a
