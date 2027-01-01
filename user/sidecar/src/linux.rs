@@ -2792,6 +2792,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                    * is measured from (the KERNEL's SYS_SLS_NOW_NS; a fake
                    * kernel's 0 simply never expires a finite wait) */
     gate: bool,   /* increment 21: this is the gate profile's first user */
+    umask: u16,   /* the task's Linux umask, applied to creation modes */
 ) -> Answer {
     /* The descriptor each fd-numbered arm looks up once: EBADF by the
      * slot rule (guard M4's twin over the new table shape). The COPY
@@ -3242,7 +3243,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * plain open refuses a directory with EISDIR by design). Every
          * bit outside the measured set is refused by NAME (ENOSYS) —
          * never silently dropped — and the mode rides to the VFS
-         * untouched (create_file's own umask-less semantics). */
+         * masked by the task's umask (Linux's create rule). */
         LINUX_OPEN | LINUX_OPENAT => {
             /* openat shares open's VFS arm exactly: args[0] is the dirfd
              * (AT_FDCWD only in v1 — any other dirfd is refused by name,
@@ -3296,7 +3297,8 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             let opened = if want_dir {
                 vfs.open_dir(vt, path)
             } else {
-                vfs.open(vt, path, vf, args[base + 2] as u16)
+                let mode = (args[base + 2] as u16) & !umask;
+                vfs.open(vt, path, vf, mode)
             };
             match opened {
                 Ok(vfd) => {
@@ -3642,7 +3644,8 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
             };
-            match vfs.mkdir(vt, path, args[1] as u16) {
+            let mode = (args[1] as u16) & !umask;
+            match vfs.mkdir(vt, path, mode) {
                 Ok(()) => Answer::Reply(0, STATUS_OK),
                 Err(e) => Answer::Reply(0, cap_of(e)),
             }
@@ -6456,7 +6459,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_SETSOCKOPT | LINUX_GETSOCKOPT =>
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
                             &mut net, payload, &mut sigstate, console, now_ns,
-                            tasks()[i].gate),
+                            tasks()[i].gate, tasks()[i].umask),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
           }
         };
@@ -7595,7 +7598,7 @@ mod tests {
         let payload = b"hello\n";
         let args = [1u64, 0x1000, 2, payload.len() as u64, 0, 0];
         match answer_file(LINUX_WRITEV, &args, &mut fds, 0, &mut vfs,
-                          &mut net, payload, &mut sig, &console, 0, false) {
+                          &mut net, payload, &mut sig, &console, 0, false, 0) {
             Answer::Write(n) => assert_eq!(n, payload.len(),
                 "writev carries the whole gathered payload"),
             other => panic!("writev to console: {:?}", other),
@@ -7604,11 +7607,11 @@ mod tests {
          * zero-byte success when the descriptor is valid. */
         let a = answer_file(LINUX_WRITEV, &[9, 0x1000, 2, 3, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"abc",
-                            &mut sig, &console, 0, false);
+                            &mut sig, &console, 0, false, 0);
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "writev bad fd: {:?}", a);
         let a = answer_file(LINUX_WRITEV, &[1, 0, 0, 0, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"",
-                            &mut sig, &console, 0, false);
+                            &mut sig, &console, 0, false, 0);
         assert!(matches!(a, Answer::Write(0)), "writev zero iov: {:?}", a);
     }
 
