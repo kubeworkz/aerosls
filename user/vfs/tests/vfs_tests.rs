@@ -358,6 +358,15 @@ fn aerofs_is_read_only() {
     assert_eq!(vfs.mkdir(0, "/etc/newdir", 0o755), Err(Errno::ERofs));
     assert_eq!(vfs.rmdir(0, "/etc"), Err(Errno::ERofs));
 
+    // access(2): W_OK on the read-only aerofs mount is EROFS (root too);
+    // R_OK succeeds, and the ramfs mount grants W_OK. A missing path is
+    // ENOENT before any permission rule.
+    assert_eq!(vfs.access(0, "/etc/passwd", 2), Err(Errno::ERofs));
+    assert_eq!(vfs.access(0, "/etc", 2), Err(Errno::ERofs));
+    assert_eq!(vfs.access(0, "/etc/passwd", 4), Ok(()));
+    assert_eq!(vfs.access(0, "/tmp", 6), Ok(()));
+    assert_eq!(vfs.access(0, "/nope", 2), Err(Errno::ENoent));
+
     client.kill_driver(0);
     t.join().unwrap();
     let _ = fake;

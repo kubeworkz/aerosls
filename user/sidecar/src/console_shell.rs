@@ -39,7 +39,7 @@ pub const APPLETS: &[&str] = &[
     "sh", "ash", "echo", "cat", "ls", "wc", "head", "tail", "seq",
     "printf", "true", "false",
     "grep", "sed", "awk", "sort", "cut", "tr", "uniq", "tee",
-    "mkdir", "rm", "cp", "mv", "basename", "dirname", "env", "sleep",
+    "mkdir", "rmdir", "rm", "cp", "mv", "basename", "dirname", "env", "sleep",
     "yes", "uname", "date", "pwd", "find", "xargs", "cmp", "mktemp",
     "stat", "realpath", "hostname",
 ];
