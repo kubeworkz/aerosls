@@ -229,9 +229,10 @@ all_regex "$LAC" "D1" "the six TG-1 table rows carry their classes" \
 
 need "$LAH" '#define LINUX_OPENAT      257u' "D2" \
     "openat's number is owned in the ABI header"
-all_fixed "$LAC" "D2b" "openat/newfstatat/readlinkat/unlinkat's pathname is args[1], not the dirfd" \
+all_fixed "$LAC" "D2b" "openat/newfstatat/readlinkat/unlinkat/utimensat's pathname is args[1], not the dirfd" \
     'p.src  = (num == LINUX_OPENAT || num == LINUX_NEWFSTATAT ||' \
-    'num == LINUX_READLINKAT || num == LINUX_UNLINKAT)' \
+    'num == LINUX_READLINKAT || num == LINUX_UNLINKAT ||' \
+    'num == LINUX_UTIMENSAT)' \
     '? args[1] : args[0];'
 need "$LRS" 'const LINUX_AT_FDCWD: i64 = -100;' "D3" \
     "the sidecar names Linux's AT_FDCWD value"
