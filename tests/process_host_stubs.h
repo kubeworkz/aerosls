@@ -303,4 +303,11 @@ __attribute__((weak)) size_t linux_stack_hwm_headroom(const uint8_t *region,
  * that was already in place; tests/syscall_stack_pair_host_test.c links the
  * real frame_pool.c and needs none. */
 
+/* kernel/process.c's scheduling tick guard calls kernel_timer_tsc_hz()
+ * (kernel/timer.c, not linked by tests that include process.c as source).
+ * The guard is only reached on a live timer tick; 0 says "not measured",
+ * which is the state every host test is in. Weak so a test linking the
+ * real timer.c keeps the strong definition. */
+__attribute__((weak)) uint64_t kernel_timer_tsc_hz(void) { return 0; }
+
 #endif /* PROCESS_HOST_STUBS_H */
