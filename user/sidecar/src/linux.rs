@@ -330,7 +330,17 @@ const LINUX_FTRUNCATE: u64 = 77;
 const LINUX_RENAME: u64 = 82;
 const LINUX_MKDIR: u64 = 83;
 const LINUX_RMDIR: u64 = 84;
+/* umask (95): BusyBox mkdir -p wraps its mkdir calls in umask(0) / umask(old).
+ * The goal is a per-task mask (not a fixed 0 answer) so the restore call gets
+ * the mask the task actually had. Creation modes stay the caller's mode, as
+ * the VFS has always kept them. */
+const LINUX_UMASK: u64 = 95;
+const LINUX_LINK: u64 = 86;
 const LINUX_UNLINK: u64 = 87;
+const LINUX_CHMOD: u64 = 90;
+const LINUX_GETGROUPS: u64 = 115;
+const LINUX_UTIMENSAT: u64 = 280;
+const LINUX_AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const LINUX_UNLINKAT: u64 = 263;
 const LINUX_AT_REMOVEDIR: u32 = 0x200;
 const LINUX_GETDENTS64: u64 = 217;
@@ -2317,9 +2327,10 @@ fn expected_req_range(num: u64, args: &[u64; 6]) -> (usize, usize) {
     match num {
         LINUX_OPEN | LINUX_OPENAT | LINUX_STAT | LINUX_LSTAT | LINUX_UNLINK |
         LINUX_MKDIR | LINUX_RMDIR | LINUX_UNLINKAT | LINUX_ACCESS
-        | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT | LINUX_READLINKAT =>
+        | LINUX_READLINK | LINUX_EXECVE | LINUX_NEWFSTATAT | LINUX_READLINKAT
+        | LINUX_CHMOD | LINUX_UTIMENSAT =>
             (H + 1, H + LINUX_PATH_CAP + 1),
-        LINUX_RENAME => (H + 2, H + RECV_ATTACH_CAP),
+        LINUX_RENAME | LINUX_LINK => (H + 2, H + RECV_ATTACH_CAP),
         _ => (expected_req_len(num, args), expected_req_len(num, args)),
     }
 }
@@ -2359,6 +2370,7 @@ fn payload_bound(num: u64, args: &[u64; 6], len: usize) -> bool {
          * return value, and none may exceed the caller's own buffer. */
         LINUX_GETCWD => args[0] != 0 && len >= 1 &&
             len <= args[1] as usize && len <= STR_REPLY_CAP,
+        LINUX_GETGROUPS => if args[0] == 0 { len == 0 } else { len == 4 },
         LINUX_READLINK => args[1] != 0 && len <= args[2] as usize &&
             len <= STR_REPLY_CAP,
         LINUX_READLINKAT => args[2] != 0 && args[3] != 0 &&
@@ -2780,6 +2792,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                    * is measured from (the KERNEL's SYS_SLS_NOW_NS; a fake
                    * kernel's 0 simply never expires a finite wait) */
     gate: bool,   /* increment 21: this is the gate profile's first user */
+    umask: u16,   /* the task's Linux umask, applied to creation modes */
 ) -> Answer {
     /* The descriptor each fd-numbered arm looks up once: EBADF by the
      * slot rule (guard M4's twin over the new table shape). The COPY
@@ -3230,7 +3243,7 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * plain open refuses a directory with EISDIR by design). Every
          * bit outside the measured set is refused by NAME (ENOSYS) —
          * never silently dropped — and the mode rides to the VFS
-         * untouched (create_file's own umask-less semantics). */
+         * masked by the task's umask (Linux's create rule). */
         LINUX_OPEN | LINUX_OPENAT => {
             /* openat shares open's VFS arm exactly: args[0] is the dirfd
              * (AT_FDCWD only in v1 — any other dirfd is refused by name,
@@ -3284,7 +3297,8 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             let opened = if want_dir {
                 vfs.open_dir(vt, path)
             } else {
-                vfs.open(vt, path, vf, args[base + 2] as u16)
+                let mode = (args[base + 2] as u16) & !umask;
+                vfs.open(vt, path, vf, mode)
             };
             match opened {
                 Ok(vfd) => {
@@ -3630,7 +3644,8 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
             };
-            match vfs.mkdir(vt, path, args[1] as u16) {
+            let mode = (args[1] as u16) & !umask;
+            match vfs.mkdir(vt, path, mode) {
                 Ok(()) => Answer::Reply(0, STATUS_OK),
                 Err(e) => Answer::Reply(0, cap_of(e)),
             }
@@ -3643,7 +3658,10 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
          * existence check and refuses W_OK on a read-only filesystem
          * with EROFS, as Linux does — for root too. The guest's only uid
          * is 0, so R_OK and W_OK are otherwise granted, and X_OK needs
-         * some execute bit set. Any bit above R_OK|W_OK|X_OK is EINVAL. */
+         * some execute bit set. Any bit above R_OK|W_OK|X_OK is EINVAL.
+         * An armed BusyBox console's /bin/<applet> is a zero-byte PATH
+         * marker, so a read/execute check on it succeeds here just as
+         * stat answers it in the stat arm (which makes `which` work). */
         LINUX_ACCESS => {
             let Some(path) = path_arg(payload, 0) else {
                 return Answer::Reply(0, E_NOSYS);
@@ -3665,8 +3683,70 @@ fn answer_file<K: Kernel, A: BufferAlloc>(
                         Err(e) => Answer::Reply(0, cap_of(e)),
                     }
                 }
+                Err(Errno::ENoent)
+                    if applet_exec_fallback(path) && mode & 2 == 0 =>
+                    Answer::Reply(0, STATUS_OK),
                 Err(e) => Answer::Reply(0, cap_of(e)),
             }
+        }
+        /* chmod (90): BusyBox chmod calls chmod(path, mode). The VFS's
+         * own chmod keeps the file-type bits and refuses a read-only
+         * store with EROFS. */
+        LINUX_CHMOD => {
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.chmod(vt, path, args[1] as u16) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* link (86): BusyBox ln hard link calls link(old, new); the two
+         * paths ride back to back like rename. Ramfs answers hard links;
+         * a v2 aerofs store has no link count and answers ENOSYS. */
+        LINUX_LINK => {
+            let Some((old, new)) = path_pair(payload) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            match vfs.link(vt, old, new) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* utimensat (280): BusyBox touch asks utimensat(AT_FDCWD, path,
+         * times, flags). The directory fd must be AT_FDCWD, flags only
+         * AT_SYMLINK_NOFOLLOW (a current time is stamped), and the times
+         * pointer is not staged: every successful call sets mtime to the
+         * monotonic clock in seconds. A missing path is ENOENT so touch
+         * takes its open(O_CREAT) path. */
+        LINUX_UTIMENSAT => {
+            if args[0] as u32 as i32 as i64 != LINUX_AT_FDCWD {
+                return Answer::Reply(0, E_NOSYS);
+            }
+            if args[3] as u32 & !LINUX_AT_SYMLINK_NOFOLLOW != 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let Some(path) = path_arg(payload, 0) else {
+                return Answer::Reply(0, E_NOSYS);
+            };
+            let secs = (now_ns / 1_000_000_000) as u32;
+            match vfs.utime(vt, path, secs) {
+                Ok(()) => Answer::Reply(0, STATUS_OK),
+                Err(e) => Answer::Reply(0, cap_of(e)),
+            }
+        }
+        /* getgroups (115): BusyBox id asks for the supplementary groups.
+         * This side's identity model is one uid/gid (0) and one group. */
+        LINUX_GETGROUPS => {
+            if args[0] == 0 {
+                return Answer::Reply(1, STATUS_OK);
+            }
+            if args[1] == 0 {
+                return Answer::Reply(0, E_INVAL);
+            }
+            let mut b = [0u8; FD_PAYLOAD_CAP];
+            b[..4].copy_from_slice(&0u32.to_le_bytes());
+            Answer::ReplyBytes(1, 4, b)
         }
         LINUX_UNLINK => {
             let Some(path) = path_arg(payload, 0) else {
@@ -4718,6 +4798,8 @@ struct LinuxTask {
     brk_mtop: u64,  /* increment 16: the anonymous-map cursor — born at  */
                     /* the limit, descending by every granted non-FIXED  */
                     /* mmap (the kernel's linux_mmap_top is its twin)    */
+    umask: u16,     /* per-task Linux umask: returned by umask(95), reset */
+                    /* to 022 at track, inherited by fork and kept by exec */
     sig: SigState,  /* increment 10: the signal seam's per-task state —  */
                     /* dispositions, mask, pending, and the tid tkill    */
                     /* matches (recorded from this task's OWN 218 echo)  */
@@ -4803,6 +4885,7 @@ fn tasks() -> &'static mut [LinuxTask; MAX_LINUX_TASKS] {
         brk_limit: 0,
         brk_cur: 0,
         brk_mtop: 0,
+        umask: 0o022,
         sig: SigState::new(),
         gate: false,
         pid: 0,
@@ -4879,6 +4962,7 @@ pub fn track(
          * the limit, and the two can never meet — the kernel stamps
          * linux_mmap_top from the same manifest record. */
         t.brk_mtop = heap_limit;
+        t.umask = 0o022;
         t.gate = gate;
         /* The signal state is born with the task, like the fd table and
          * the ledger below: a reused registry slot must not inherit its
@@ -6339,6 +6423,10 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             kill_tgkill_answer(k, vfs, i, num, &args, payload, &mut sigstate)
         } else if num == LINUX_NANOSLEEP || num == LINUX_CLOCK_NANOSLEEP {
             sleep_answer(num, &args, payload, now_ns)
+        } else if num == LINUX_UMASK {
+            let old = tasks()[i].umask;
+            tasks()[i].umask = (args[0] as u16) & 0o777;
+            Answer::Reply(old as u64, STATUS_OK)
         } else {
           match num {
             /* M1: the network class's eight numbers route to their own
@@ -6361,7 +6449,8 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_STAT | LINUX_NEWFSTATAT | LINUX_READLINKAT
             | LINUX_LSTAT | LINUX_LSEEK | LINUX_FCNTL | LINUX_FSYNC
             | LINUX_FTRUNCATE | LINUX_RENAME | LINUX_MKDIR | LINUX_RMDIR
-            | LINUX_ACCESS | LINUX_UNLINK | LINUX_UNLINKAT
+            | LINUX_ACCESS | LINUX_CHMOD | LINUX_LINK | LINUX_UTIMENSAT
+            | LINUX_GETGROUPS | LINUX_UNLINK | LINUX_UNLINKAT
             | LINUX_GETDENTS64 | LINUX_POLL | LINUX_EPOLL_CTL
             | LINUX_EPOLL_PWAIT | LINUX_EVENTFD2 | LINUX_EPOLL_CREATE1
             | LINUX_PIPE | LINUX_PIPE2 | LINUX_DUP | LINUX_DUP2
@@ -6370,7 +6459,7 @@ pub fn service<K: Kernel, A: BufferAlloc>(
             | LINUX_SETSOCKOPT | LINUX_GETSOCKOPT =>
                 answer_file(num, &args, &mut fds, tasks()[i].vfs_task, vfs,
                             &mut net, payload, &mut sigstate, console, now_ns,
-                            tasks()[i].gate),
+                            tasks()[i].gate, tasks()[i].umask),
             _ => answer(num, &args, &fds, &mut mem, &mut sigstate, payload),
           }
         };
@@ -7509,7 +7598,7 @@ mod tests {
         let payload = b"hello\n";
         let args = [1u64, 0x1000, 2, payload.len() as u64, 0, 0];
         match answer_file(LINUX_WRITEV, &args, &mut fds, 0, &mut vfs,
-                          &mut net, payload, &mut sig, &console, 0, false) {
+                          &mut net, payload, &mut sig, &console, 0, false, 0) {
             Answer::Write(n) => assert_eq!(n, payload.len(),
                 "writev carries the whole gathered payload"),
             other => panic!("writev to console: {:?}", other),
@@ -7518,11 +7607,11 @@ mod tests {
          * zero-byte success when the descriptor is valid. */
         let a = answer_file(LINUX_WRITEV, &[9, 0x1000, 2, 3, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"abc",
-                            &mut sig, &console, 0, false);
+                            &mut sig, &console, 0, false, 0);
         assert!(matches!(a, Answer::Reply(0, E_BADF)), "writev bad fd: {:?}", a);
         let a = answer_file(LINUX_WRITEV, &[1, 0, 0, 0, 0, 0],
                             &mut fds, 0, &mut vfs, &mut net, b"",
-                            &mut sig, &console, 0, false);
+                            &mut sig, &console, 0, false, 0);
         assert!(matches!(a, Answer::Write(0)), "writev zero iov: {:?}", a);
     }
 

@@ -819,8 +819,14 @@ struct LinuxSigCopyPlan linux_sig_copy_plan(uint64_t num,
 #define LINUX_RENAME      82u
 #define LINUX_MKDIR       83u
 #define LINUX_RMDIR       84u   /* guest console rmdir / rm -r: path in args[0] */
+#define LINUX_LINK        86u   /* guest console ln: hard link old -> new */
 #define LINUX_UNLINK      87u
+#define LINUX_CHMOD       90u   /* guest console chmod: path, mode bits */
+#define LINUX_UMASK       95u   /* per-task mask: mkdir -p saves/restores it */
+#define LINUX_GETGROUPS   115u  /* guest console id: one supplementary gid (0) */
 #define LINUX_GETDENTS64  217u
+#define LINUX_UTIMENSAT   280u  /* guest console touch: path, times ignored */
+#define LINUX_AT_SYMLINK_NOFOLLOW 0x100u
 #define LINUX_UNLINKAT    263u  /* guest console rm -r / rm -rf: dirfd
                                  * in args[0] (AT_FDCWD only), path in
                                  * args[1], flag word in args[2]          */

@@ -42,6 +42,7 @@ pub const APPLETS: &[&str] = &[
     "mkdir", "rmdir", "rm", "cp", "mv", "basename", "dirname", "env", "sleep",
     "yes", "uname", "date", "pwd", "find", "xargs", "cmp", "mktemp",
     "stat", "realpath", "hostname",
+    "touch", "chmod", "ln", "test", "[", "whoami", "id", "which",
 ];
 
 const IMAGE_VBASE: u64 = 0x4000_0000_0000; /* USER_PROC_CODE_BASE */

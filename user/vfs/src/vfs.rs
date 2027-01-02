@@ -380,6 +380,13 @@ impl<K: Kernel, A: BufferAlloc> Fs<K, A> {
             Fs::Dev(_) => Err(Errno::ERofs),
         }
     }
+    fn utime(&mut self, ino: u64, mtime: u32) -> Result<(), Errno> {
+        match self {
+            Fs::Aerofs(f) => f.utime(ino, mtime),
+            Fs::Ram(f) => f.utime(ino, mtime),
+            Fs::Dev(_) => Err(Errno::ERofs),
+        }
+    }
 }
 
 // ── /dev (devfs) ────────────────────────────────────────────────────────────
@@ -1538,6 +1545,18 @@ impl<K: Kernel, A: BufferAlloc> AerofsFs<K, A> {
         self.op_guard()?;
         let mut inode = self.inode(ino)?;
         inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
+        self.write_inode(ino, &inode)?;
+        self.cache.flush().map_err(map_cache_err)
+    }
+
+    /// Set an inode's modification time; a v1 store is read-only.
+    pub fn utime(&mut self, ino: u64, mtime: u32) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::ERofs);
+        }
+        self.op_guard()?;
+        let mut inode = self.inode(ino)?;
+        inode.mtime = mtime;
         self.write_inode(ino, &inode)?;
         self.cache.flush().map_err(map_cache_err)
     }
@@ -3393,6 +3412,18 @@ impl<K: Kernel, A: BufferAlloc> Vfs<K, A> {
         let fs = self.fs_mut(fs_idx)?;
         let (ino, _) = fs.lookup(&rel)?;
         fs.chmod(ino, mode)
+    }
+
+    /// Set the modification time of a path (the `utimensat` path).
+    pub fn utime(&mut self, task: u32, path: &str, mtime: u32) -> Result<(), Errno> {
+        let full = self.full_path(task, path)?;
+        let (fs_idx, rel) = self.resolve(&full)?;
+        if rel.is_empty() {
+            return Err(Errno::EBusy);
+        }
+        let fs = self.fs_mut(fs_idx)?;
+        let (ino, _) = fs.lookup(&rel)?;
+        fs.utime(ino, mtime)
     }
 
     /// Create a hard link `new_path` to the existing file `old_path`.

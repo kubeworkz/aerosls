@@ -1159,6 +1159,12 @@ SIDECAR_GROUP_CKPT = $(if $(filter 1,$(E7_GROUP_CKPT)),--features aerosls-sideca
 # e7_busybox_rest, so each boot fits the 8-slot tracking table.
 E7_BUSYBOX ?=
 SIDECAR_BUSYBOX = $(if $(filter 1,$(E7_BUSYBOX)),--features aerosls-sidecar/e7_busybox) $(if $(filter 2,$(E7_BUSYBOX)),--features aerosls-sidecar/e7_busybox_rest)
+# Test-only read-only aerofs guest-console profile: seeds a tenant root with a
+# v1 image and stages the access(21) EROFS probe. Never a shipped image;
+# selected only by `make x86-iso-ro-access` and
+# tests/env_console_access_ro_check.sh.
+E7_RO_ACCESS ?=
+SIDECAR_RO_ACCESS = $(if $(filter 1,$(E7_RO_ACCESS)),--features aerosls-sidecar/e7_ro_access)
 SIDECAR_INIT_ELF   ?= user/target/x86_64-unknown-none/release/init
 SIDECAR_DM_ELF     ?= user/target/x86_64-unknown-none/release/dm
 SIDECAR_POSIX_ELF ?= user/target/x86_64-unknown-none/release/posix
@@ -1269,7 +1275,7 @@ selfhost-bootimage:
 	@# aerosls-bootimage directly; a stamp is only for an archive this target
 	@# built.) tests/sidecar_stamp_check.sh clause G holds this line.
 	@$(CARGO) build --quiet --manifest-path user/Cargo.toml -p aerosls-dm -p aerosls-sidecar -p aerosls-ramdisk -p aerosls-network -p aerosls-e1000-driver -p aerosls-wasm \
-		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) $(SIDECAR_BUSYBOX) --target x86_64-unknown-none --release \
+		--features target $(SIDECAR_SLOW_BOOT) $(SIDECAR_M1_NET_PROBE) $(SIDECAR_GO_GATE) $(SIDECAR_GROUP_CKPT) $(SIDECAR_BUSYBOX) $(SIDECAR_RO_ACCESS) --target x86_64-unknown-none --release \
 		--bin dm --bin posix --bin ramdisk --bin network --bin e1000_driver --bin wasm \
 		|| { echo "[SELFHOST] REFUSING to pack and stamp: the sidecars did not build for x86_64-unknown-none." >&2; \
 		     echo "           The stamp attests the packed binaries, and reusing existing ones would make it a lie." >&2; \
@@ -1503,6 +1509,19 @@ x86-iso-busybox:
 	@$(MAKE) selfhost-bootimage E7_BUSYBOX=$(BUSYBOX_SET) SIDECAR_CPIO="$(BUSYBOX_CPIO)"
 	@$(MAKE) x86-iso E7_BUSYBOX=$(BUSYBOX_SET) SIDECAR_CPIO="$(BUSYBOX_CPIO)" X86_ISO="$(BUSYBOX_ISO)"
 	@echo "[ISO-BUSYBOX] $(BUSYBOX_ISO) — posix sidecar built with e7_busybox set $(BUSYBOX_SET)"
+
+# ── Read-only aerofs guest-console access(21) proof profile ───────────────────
+# Never a shipped image: the sidecar seeds a tenant root with a v1 (read-only)
+# aerofs image and stages /tmp/ro_access_probe. The guard
+# tests/env_console_access_ro_check.sh builds and boots this image.
+RO_ACCESS_CPIO ?= sidecars_ro_access.cpio
+RO_ACCESS_ISO  ?= sls_operating_system_ro_access.iso
+
+.PHONY: x86-iso-ro-access
+x86-iso-ro-access:
+	@$(MAKE) selfhost-bootimage E7_RO_ACCESS=1 SIDECAR_CPIO="$(RO_ACCESS_CPIO)"
+	@$(MAKE) x86-iso SIDECAR_CPIO="$(RO_ACCESS_CPIO)" X86_ISO="$(RO_ACCESS_ISO)"
+	@echo "[ISO-RO-ACCESS] $(RO_ACCESS_ISO) — posix sidecar built with e7_ro_access"
 
 # ── SIMI host toolchain ─────────────────────────────────────────────────────
 # Assembler/interpreter/disassembler/JIT-test for SIMI bytecode (tools/simi/).

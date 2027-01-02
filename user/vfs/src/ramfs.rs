@@ -375,6 +375,13 @@ impl RamFs {
         Ok(())
     }
 
+    /// Set the modification time of an inode (the `touch`/`utimensat` path).
+    pub fn utime(&mut self, ino: u64, mtime: u32) -> Result<(), Errno> {
+        let node = self.nodes.get_mut(&ino).ok_or(Errno::ENoent)?;
+        node.mtime = mtime;
+        Ok(())
+    }
+
     pub fn stale(&self) -> bool {
         false
     }

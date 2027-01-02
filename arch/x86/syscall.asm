@@ -111,8 +111,12 @@ syscall_entry_stub:
     je  .do_sls_obj_list
     cmp rax, 114
     je  .do_sls_role_set
-    cmp rax, 115
-    je  .do_sls_grant
+    ; 115 (getgroups in the Linux guest console, grant in the SLS table) is
+    ; deliberately NOT routed here, for the same reason as 110 and 131: the
+    ; asm table runs before do_syscall's personality branch, so a Linux
+    ; task's getgroups became an SLS grant and crashed the kernel on the
+    ; guest pointer. SLS still reaches sys_sls_grant through do_syscall's
+    ; SYS_SLS_GRANT arm.
     cmp rax, 117
     je  .do_sls_select
     cmp rax, 118

@@ -229,8 +229,11 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     {  82, LSC_FD,     0 },   /* rename — the .img.partial -> final swap */
     {  83, LSC_FD,     0 },   /* mkdir */
     {  84, LSC_FD,     0 },   /* rmdir — guest console rm -r / rmdir */
+    {  86, LSC_FD,     0 },   /* link — guest console ln hard link */
     {  87, LSC_FD,     0 },   /* unlink */
     {  89, LSC_FD,     0 },   /* readlink — path resolution; the Python census */
+    {  90, LSC_FD,     0 },   /* chmod — guest console chmod */
+    {  95, LSC_LOCAL,  0 },   /* umask — sidecar per-task mask (mkdir -p) */
     {  96, LSC_LOCAL,  0 },   /* gettimeofday — sidecar timeval (increment 45) */
     /* The credentials the Python candidate asks for. Nothing kernel-side is
      * read: the sidecar owns identity (procmgr's getuid), so these are
@@ -240,6 +243,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
     { 107, LSC_LOCAL,  0 },   /* geteuid — the Python candidate's census */
     { 108, LSC_LOCAL,  0 },   /* getegid — the Python candidate's census */
     { 110, LSC_TASK,   0 },   /* getppid — kernel-local parent pid (increment 45) */
+    { 115, LSC_LOCAL,  0 },   /* getgroups — guest console id: gid 0 */
     { 129, LSC_SIG,    0 },   /* rt_sigqueueinfo — siginfo payload queue (increment 42) */
     { 131, LSC_SIG,    0 },   /* sigaltstack — recorded, never delivered */
     { 158, LSC_MSR,    0 },   /* arch_prctl(ARCH_SET_FS) — §5.3's one MSR */
@@ -268,6 +272,7 @@ const struct LinuxSyscallEntry linux_syscall_table[] = {
                                * walked and marked at its own exit; the row
                                * exists because tools/linux_robust_list_census.txt
                                * measured a real program's call */
+    { 280, LSC_FD,     0 },   /* utimensat — guest console touch */
     { 281, LSC_FD,     0 },   /* epoll_pwait — zero-timeout probe only */
     { 290, LSC_FD,     0 },   /* eventfd2 */
     { 291, LSC_FD,     0 },   /* epoll_create1 */
@@ -1242,6 +1247,19 @@ struct LinuxFdReplyPlan linux_fd_reply_plan(uint64_t num, const uint64_t args[6]
         p.len  = rbytes;
         p.aux  = rbytes;
         p.kind = LINUX_STAGE_RAW;
+    } else if (num == LINUX_GETGROUPS) {
+        /* getgroups(size, list): v1 has one supplementary group (gid 0).
+         * size 0 is the count query and owes no payload; a positive size
+         * writes one gid_t at args[1], so NULL there is first-trap EFAULT. */
+        if (args[0] == 0) return p;
+        if (args[1] == 0) {
+            p.refuse = -LINUX_EFAULT;
+            return p;
+        }
+        p.dst  = args[1];
+        p.len  = 4u;
+        p.aux  = 4u;
+        p.kind = LINUX_STAGE_RAW;
     } else if (num == LINUX_GETCWD) {
         /* getcwd(buf, size): a NUL-terminated path back, count-truth — the
          * return is the bytes written. size 0 is EINVAL and a NULL buffer is
@@ -1718,17 +1736,20 @@ struct LinuxFdPathPlan linux_fd_path_plan(uint64_t num, const uint64_t args[6])
         num != LINUX_STAT && num != LINUX_LSTAT && num != LINUX_UNLINK &&
         num != LINUX_MKDIR && num != LINUX_RMDIR && num != LINUX_UNLINKAT &&
         num != LINUX_ACCESS && num != LINUX_READLINK && num != LINUX_EXECVE &&
-        num != LINUX_NEWFSTATAT && num != LINUX_READLINKAT) {
+        num != LINUX_NEWFSTATAT && num != LINUX_READLINKAT &&
+        num != LINUX_LINK && num != LINUX_CHMOD && num != LINUX_UTIMENSAT) {
         return p;   /* this number carries no path (total function) */
     }
     if (!args) return p;
-    /* openat/newfstatat/readlinkat/unlinkat's args[0] is the dirfd; the
-     * pathname is args[1]. Every other path number names its path in
-     * args[0]. */
+    /* openat/newfstatat/readlinkat/unlinkat/utimensat's args[0] is the
+     * dirfd; the pathname is args[1]. link and rename carry TWO paths,
+     * old in args[0] and new in args[1]. Every other path number names its
+     * path in args[0]. */
     p.src  = (num == LINUX_OPENAT || num == LINUX_NEWFSTATAT ||
-              num == LINUX_READLINKAT || num == LINUX_UNLINKAT)
+              num == LINUX_READLINKAT || num == LINUX_UNLINKAT ||
+              num == LINUX_UTIMENSAT)
              ? args[1] : args[0];
-    p.two  = (num == LINUX_RENAME);
+    p.two  = (num == LINUX_RENAME || num == LINUX_LINK);
     p.src2 = p.two ? args[1] : 0;
     return p;
 }
@@ -2002,6 +2023,8 @@ int linux_reply_shape_ok(uint64_t num, uint64_t ret, uint32_t n)
         num == LINUX_READLINKAT || num == LINUX_READV ||
         num == LINUX_GETRANDOM)
         return ret == (uint64_t)n;
+    if (num == LINUX_GETGROUPS)
+        return ret == 1u && (n == 0 || n == 4u);
     /* getdents64: success; the byte count the child sees is the
      * KERNEL's packing result, never the sidecar's number — so ret is 0
      * here and the deliver overwrites rax with what was packed. */

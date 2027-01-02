@@ -775,7 +775,7 @@ these), and `describe()` as the pure copy it claims (poisoned in, ret and
 status zeroed out, NULL capture defined).
 
 **Source guard** (`tests/linux_personality_check.sh`, 18 clauses when it
-landed, 174 clause ids today, no `GUARD-KIND` — source-only, so it
+landed, 175 clause ids today, no `GUARD-KIND` — source-only, so it
 runs everywhere)
 because none of the wiring is observable without a boot: the six captures at
 their exact offsets and above the stub's first call; the predicate before the
@@ -1017,7 +1017,7 @@ lives on the Phase-5 entry of the same image, and the unified guard's
 absence-assertion is itself the evidence that this is architectural
 placement, not an omission. Alongside: `tests/linux_personality_check.sh`
 29/29 and its smoke 18/18 unchanged in that run — a boot adds an
-observation, not a new clause (174 clause ids and 176 smoke teeth today).
+observation, not a new clause (175 clause ids and 177 smoke teeth today).
 
 **Two environment findings, each with a boot's worth of confusion
 behind them.** (a) The kernel Makefile tracks no header dependencies, so
